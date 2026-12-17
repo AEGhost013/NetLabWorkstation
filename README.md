@@ -468,5 +468,9 @@ install.sh       # usuario netlab + systemd + sudoers del helper de uplink + plu
 .editorconfig    # estilo de indentación/finales de línea por tipo de archivo
 .gitattributes   # normaliza texto a LF y marca binarios
 .gitignore       # excluye target/, estado local, capturas, logs y editores
+AGENTS.md        # guía para agentes de código (seguridad, comandos, convenciones)
+CLAUDE.md        # punto de entrada para Claude Code (importa AGENTS.md)
+.cursor/rules/   # reglas equivalentes para Cursor
+.github/         # instrucciones para GitHub Copilot
 roadmap.md
 ```

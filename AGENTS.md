@@ -1,0 +1,162 @@
+# AGENTS.md — guía para agentes de código
+
+Este archivo describe cómo trabajar en **NetLab Workstation** sin romper el
+aislamiento de red, el estado del usuario ni los tests. Aplica a cualquier
+agente (OpenCode, Codex, Claude Code, Copilot, Cursor, etc.). Si una
+instrucción del usuario contradice este documento, gana el usuario; si algo no
+está claro, pregunta antes de ejecutar acciones destructivas.
+
+## Qué es el proyecto
+
+Aplicación local para crear **laboratorios de red aislados**: cada laboratorio
+es un proceso supervisor dentro de `unshare -Urnm` (user + mount + net
+namespace) que crea bridges, veth, VLAN y taps, y lanza VMs **QEMU/KVM
+directamente** (sin libvirt). El backend es Rust/Axum y sirve una UI en
+español con HTML/CSS/JS embebido; los assets se compilan dentro del binario con
+`rust-embed`. Escucha **solo en `127.0.0.1:8787`**.
+
+No hay Node/React en el proyecto: el frontend son IIFE que amplían
+`window.NL`, y xterm.js/noVNC están vendorizados.
+
+## Mapa del código
+
+| Ruta | Responsabilidad |
+|---|---|
+| `src/main.rs` | CLI (`serve`, `preflight`, `supervisor`, `uplink-helper`), arranque y tracing |
+| `src/server.rs` | Axum, rutas REST, WebSockets, auth/CSRF, CSP, assets embebidos |
+| `src/auth.rs` | Token de sesión, caducidad por inactividad y rotación |
+| `src/manager.rs` | Ciclo de vida de labs, RPC al supervisor, ajustes/ISOs, topologías, uplink |
+| `src/supervisor.rs` | Netns, L2, QEMU, QMP, serial, VNC, snapshots y shell del lab |
+| `src/uplink.rs` | Helper root (vía `sudo -n`) para uplink/NAT autorizado |
+| `src/settings.rs` | Ajustes persistentes (`<home>/settings.json`) |
+| `src/pty.rs` | PTY para shell del laboratorio y del host |
+| `src/protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
+| `src/preflight.rs` | Comprobaciones del entorno (unshare, KVM, módulos, QEMU...) |
+| `src/plugins.rs` | Descubrimiento, validación y ejecución de plugins de integración |
+| `assets/` | UI: `index.html`, `app.css`, JS modular y vendorizados |
+| `tests/integration.rs` | Tests E2E con el binario real y labs descartables |
+| `plugins/wireshark/` | Plugin de referencia (captura en el netns) |
+| `install.sh` | Instalación como servicio systemd, usuario `netlab` y sudoers |
+
+Módulos JS (`assets/`), en orden de carga: `core.js` (estado `window.NL.state`,
+API con token, modales, ISOs), `panels.js` (paneles flotantes),
+`topology.js` (SVG, zoom, posiciones, inspector), `views.js` (tablas, vistas y
+modales), `plugins.js` (vista Plugins), `terminals.js` (xterm/noVNC) y
+`app.js` (orquestación, polling y arranque).
+
+## Reglas de seguridad (no negociables)
+
+- **No tocar la red del host**: nunca modificar `wlan0`, `br0`, bridges, taps o
+  rutas del host. Todo el L2 del laboratorio debe quedar dentro de su netns.
+- **Sin Docker, Podman ni libvirt**: el diseño es netns nativo + QEMU directo.
+  No añadir dependencias de daemons o contenedores.
+- **Uplink solo con autorización explícita** del usuario y a través de
+  `src/uplink.rs` con `sudo -n`; nunca ejecutar reglas `iptables`/`ip` del host
+  desde el backend directamente.
+- **No leer ni modificar estado real del usuario** para pruebas: usa
+  `NETLAB_HOME` temporal (por ejemplo `/tmp/opencode/netlab-test-*`). No borres
+  `~/.netlab-workstation`, discos qcow2 ni capturas sin permiso.
+- **No matar procesos ajenos**: si hay un backend en `8787` o supervisores/QEMU
+  en ejecución, avisa y pide permiso antes de detenerlos.
+- **Secretos**: el token de sesión vive en `<home>/session.token` (0600) y se
+  inyecta en la página; no lo imprimas en logs, no lo commitees y no lo añadas
+  a ejemplos con un valor real.
+- **Rutas**: valida ids, nombres de VM/interfaz/snapshot y componentes de ruta;
+  no introduzcas traversal (`..`, rutas absolutas) al aceptar entrada externa.
+- Los plugins se ejecutan **fuera** del netns, con los permisos del usuario del
+  servicio; trátalos como código local de confianza y documenta sus riesgos.
+
+## Comandos de desarrollo
+
+```bash
+# Compilar y ejecutar en desarrollo con estado aislado
+NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- serve --port 8787
+
+# Comprobaciones obligatorias antes de terminar un cambio
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+for f in assets/*.js; do node --check "$f"; done
+bash -n install.sh plugins/wireshark/run
+
+# Binario de release (incluye los assets embebidos)
+cargo build --release
+
+# Preflight del entorno sin arrancar la UI
+cargo run --release -- preflight
+```
+
+Notas:
+
+- `cargo test` ejecuta tests unitarios y de integración. Los de integración
+  arrancan el binario real en un puerto libre con `NETLAB_HOME` temporal y crean
+  labs descartables (bridges, veth, VLAN, VMs, snapshots y plugins). Si faltan
+  `unshare -Urnm`, QEMU/KVM o requisitos del plugin Wireshark, los casos
+  afectados se omiten o avisan; no los des por fallidos sin leer el motivo.
+- `NETLAB_TEST_ISO=/ruta/iso` hace que el test de VM verifique el arranque por
+  consola serial.
+- `NETLAB_PLUGINS_DIR` (rutas separadas por `:`) permite probar plugins sin
+  tocar `<home>/plugins`; si está definida sustituye a los demás directorios.
+- Los tests de plugins usan `NETLAB_CAPTURE_SECS=1` para acortar la captura.
+- El frontend no tiene build: editar `assets/*.js` y recompilar el binario (los
+  assets van embebidos). Para ver cambios hace falta reiniciar el backend.
+
+## Convenciones de código
+
+### Rust
+
+- Documenta cada módulo con `//!` y los elementos públicos con `///`,
+  explicando contrato, errores y efectos laterales (procesos, red, archivos).
+- `rustfmt` y `clippy -D warnings` deben quedar limpios; evita `unwrap()` en
+  rutas de ejecución y usa `anyhow`/`Context` con mensajes en español.
+- La API convierte errores de validación en 400 y «no encontrado» en 404 en
+  `server.rs`; mantén ese contrato si añades rutas.
+- El estado mutable del supervisor va protegido por su `Mutex`; no bloquees
+  durante operaciones largas si puedes preparar el trabajo antes.
+- Los procesos hijos importantes deben morir con el padre (`PR_SET_PDEATHSIG`)
+  y los QEMU se lanzan desde el hilo persistente (`qemu_spawner`) por ese motivo.
+- Cierra descriptores y elimina sockets/taps en rutas de error y de parada.
+
+### Frontend
+
+- Cada archivo es un IIFE en modo estricto que amplía `window.NL`; no añadas
+  frameworks ni pasos de compilación.
+- Todo dato dinámico debe pasar por `NL.esc()` antes de insertarse como HTML, y
+  las URLs por `encodeURIComponent`/`NL.enc`.
+- La API se llama con `NL.api` (añade el token y gestiona la sesión caducada).
+- Los WebSockets usan `NL.wsUrl` para incluir el token.
+- Mantén la UI, los textos, los comentarios y los mensajes de error en español.
+- No edites `assets/vendor/` ni `assets/novnc/` salvo que actualices la versión
+  vendorizada de forma deliberada y lo documentes.
+
+### Plugins
+
+- Manifiesto: `plugins/<id>/plugin.json` con `id`, `name`, `entry` relativo y
+  ejecutable, `targets` (`lab`/`interface`/`bridge`/`vm`), `requires` y
+  `actions[].timeout_secs` (`0` = sin límite).
+- El ejecutable recibe el contexto por `stdin` (JSON) y variables `NETLAB_*`; no
+  asumas una shell ni un `cwd` concreto.
+- Valida el objetivo contra el estado real del lab y limita la salida (64 KiB
+  por flujo). Documenta requisitos y seguridad en README.
+
+## Git y estilo
+
+- Rama `main`; no hay remoto configurado, **no añadas uno** sin que el usuario
+  dé la URL.
+- Commits atómicos y en español, con cuerpo si el cambio no es trivial.
+- Finales de línea LF (`.gitattributes` + `core.autocrlf=false`); respeta
+  `.editorconfig` (4 espacios en Rust, 2 en JS/HTML/CSS/JSON/shell).
+- No commitear `target/`, `.netlab-workstation/`, `*.pcap`, `plugin-output/`,
+  logs ni temporales. Comprueba `git status --porcelain` antes de commitear.
+- No reescribas historia ni hagas `git push` salvo petición explícita.
+
+## Definición de «terminado»
+
+1. El cambio compila y los comandos de la sección de calidad pasan.
+2. Los tests nuevos cubren la lógica añadida (y los existentes siguen pasando).
+3. La documentación afectada (`README.md`, `roadmap.md`, este archivo y los
+   comentarios `//!`/`///`/JSDoc) está actualizada.
+4. `git status --porcelain` queda limpio tras el commit y no se ha incluido
+   ningún artefacto generado.
+5. Si el cambio afecta al backend en ejecución, avisa de que hay que reiniciarlo
+   para que la UI sirva los assets nuevos.

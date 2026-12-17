@@ -1,0 +1,19 @@
+---
+description: Reglas del proyecto NetLab Workstation (laboratorios de red aislados)
+alwaysApply: true
+---
+
+La guía completa para agentes está en `AGENTS.md`; léela antes de cambiar
+código. Resumen:
+
+- No tocar la red del host (`wlan0`, `br0`, bridges/taps ajenos) ni usar
+  Docker, Podman o libvirt. Los labs viven en `unshare -Urnm` con QEMU directo.
+- Backend Rust/Axum, frontend HTML/CSS/JS sin build que amplía `window.NL`;
+  assets embebidos con `rust-embed`. Todo en español.
+- Escapa datos dinámicos con `NL.esc()`; valida ids, nombres y rutas en el
+  backend.
+- Prueba con `NETLAB_HOME` temporal y no borres estado real del usuario.
+- Antes de terminar: `cargo fmt --check`, `cargo clippy --all-targets -- -D
+  warnings`, `cargo test`, `node --check assets/*.js` y `bash -n install.sh
+  plugins/wireshark/run`.
+- No commitear `target/`, estado local, capturas, logs ni temporales.
