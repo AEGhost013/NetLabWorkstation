@@ -124,7 +124,7 @@
       <td class="mono">${esc(NL.fmtTime(e.ts))}</td>
       <td class="mono">${esc(e.action)}</td>
       <td>${e.ok ? '<span class="badge up">ok</span>' : '<span class="badge error">error</span>'}</td>
-      <td class="mono">${esc(NL.truncate(e.detail, 220))}</td>
+      <td><span class="mono audit-detail">${esc(NL.truncate(e.detail, 220))}</span></td>
     </tr>`).join('');
   };
 

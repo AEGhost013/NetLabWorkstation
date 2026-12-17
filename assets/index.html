@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#060a13" />
   <meta name="netlab-token" content="__NETLAB_TOKEN__" />
   <title>NetLab Workstation</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b1424'/%3E%3Ccircle cx='9' cy='10' r='3' fill='%2322d3ee'/%3E%3Ccircle cx='23' cy='9' r='3' fill='%2334d399'/%3E%3Ccircle cx='16' cy='23' r='3' fill='%2334d399'/%3E%3Cpath d='M11 11l10 10M21 10L11 21' stroke='%2338bdf8' stroke-width='1.6'/%3E%3C/svg%3E" />
@@ -11,8 +12,9 @@
   <link rel="stylesheet" href="/app.css" />
 </head>
 <body>
+  <a class="skip-link" href="#main">Saltar al contenido</a>
   <div class="app">
-    <aside class="sidebar">
+    <aside class="sidebar" id="sidebar" aria-label="Navegación principal">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 32 32" fill="none">
@@ -27,10 +29,13 @@
           <h1>NetLab</h1>
           <span>Workstation</span>
         </div>
+        <button class="icon-btn sidebar-close" id="sidebarClose" type="button" aria-label="Cerrar menú">
+          <svg viewBox="0 0 24 24" fill="none"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
       </div>
 
       <nav class="nav" aria-label="Secciones">
-        <button class="nav-item active" data-view="topology">
+        <button class="nav-item active" data-view="topology" aria-current="page">
           <svg viewBox="0 0 24 24" fill="none"><path d="M5 6h6M13 6h6M5 18h6M13 18h6M8 6v12M16 6v12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="5" cy="6" r="2" fill="currentColor"/><circle cx="19" cy="6" r="2" fill="currentColor"/><circle cx="5" cy="18" r="2" fill="currentColor"/><circle cx="19" cy="18" r="2" fill="currentColor"/></svg>
           <span>Topología</span>
         </button>
@@ -83,16 +88,21 @@
       </div>
     </aside>
 
-    <main class="main">
+    <main class="main" id="main" tabindex="-1">
       <header class="topbar">
-        <div class="topbar-title">
-          <p class="eyebrow" id="eyebrow">NETLAB WORKSTATION</p>
-          <h2 id="pageTitle">Topología</h2>
-          <p class="subtitle" id="pageSub">Crea un laboratorio para empezar</p>
+        <div class="topbar-heading">
+          <button class="icon-btn menu-btn" id="sidebarOpen" type="button" aria-label="Abrir menú" aria-controls="sidebar" aria-expanded="false">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </button>
+          <div class="topbar-title">
+            <p class="eyebrow" id="eyebrow">NETLAB WORKSTATION</p>
+            <h2 id="pageTitle">Topología</h2>
+            <p class="subtitle" id="pageSub">Crea un laboratorio para empezar</p>
+          </div>
         </div>
         <div class="topbar-actions">
-          <div class="refresh-chip" id="refreshChip">
-            <span class="dot"></span>
+          <div class="refresh-chip" id="refreshChip" role="status" aria-live="polite">
+            <span class="dot" aria-hidden="true"></span>
             <span id="refreshText">sin datos</span>
           </div>
           <button class="btn btn-ghost" id="refreshBtn" title="Refrescar ahora">
@@ -123,7 +133,7 @@
       </section>
 
       <section class="lab-view hidden" id="labView">
-        <div class="stats" id="statsRow"></div>
+        <div class="stats" id="statsRow" aria-live="polite"></div>
 
         <section class="view" id="view-topology">
           <div class="workspace">
@@ -135,9 +145,9 @@
                 </div>
                 <div class="canvas-actions">
                   <button class="icon-btn" id="resetLayoutBtn" title="Restablecer disposición de los nodos" aria-label="Restablecer disposición">⟲</button>
-                  <button class="icon-btn" id="zoomOutBtn" title="Alejar">−</button>
-                  <button class="icon-btn" id="zoomInBtn" title="Acercar">+</button>
-                  <button class="icon-btn" id="zoomFitBtn" title="Centrar">⌖</button>
+                  <button class="icon-btn" id="zoomOutBtn" title="Alejar" aria-label="Alejar">−</button>
+                  <button class="icon-btn" id="zoomInBtn" title="Acercar" aria-label="Acercar">+</button>
+                  <button class="icon-btn" id="zoomFitBtn" title="Centrar" aria-label="Centrar topología">⌖</button>
                 </div>
               </div>
               <div class="canvas-wrap" id="canvasWrap">
@@ -312,42 +322,44 @@
         </section>
 
         <section class="view hidden" id="view-settings">
-          <div class="two-col">
-            <div class="card">
-              <div class="card-head"><div><h3>Preflight del sistema</h3><p>Requisitos para laboratorios aislados con KVM.</p></div><button class="btn btn-ghost btn-sm" id="preflightBtn">Revisar</button></div>
-              <ul class="check-list" id="checkList"><li class="muted">Pulsa «Revisar» para ejecutar las comprobaciones.</li></ul>
-            </div>
-            <div class="card">
-              <div class="card-head"><div><h3>Directorio de ISOs</h3><p>Las ISO de este directorio aparecen en el desplegable de cada VM.</p></div></div>
-              <div class="field-row">
-                <input id="isoDirInput" placeholder="/home/netlab/isos" autocomplete="off">
-                <button class="btn btn-primary btn-sm" id="isoDirSaveBtn">Guardar</button>
-                <button class="btn btn-ghost btn-sm" id="isoDirClearBtn" title="Quitar directorio">Quitar</button>
+          <div class="settings-grid">
+            <div class="settings-col">
+              <div class="card">
+                <div class="card-head"><div><h3>Preflight del sistema</h3><p>Requisitos para laboratorios aislados con KVM.</p></div><button class="btn btn-ghost btn-sm" id="preflightBtn">Revisar</button></div>
+                <ul class="check-list" id="checkList"><li class="muted">Pulsa «Revisar» para ejecutar las comprobaciones.</li></ul>
               </div>
-              <p class="form-hint" id="isoDirInfo">Sin directorio configurado.</p>
-              <div class="iso-recent" id="isoRecentList"></div>
-            </div>
-          </div>
-          <div class="two-col">
-            <div class="card">
-              <div class="card-head"><div><h3>Exportar / importar</h3><p>Topología lógica (bridges, veth, VLAN y VMs) en JSON portable.</p></div></div>
-              <div class="insp-actions">
-                <button class="btn btn-ghost btn-sm" id="exportLabBtn">Exportar laboratorio</button>
-                <label class="btn btn-ghost btn-sm file-label">Importar JSON<input type="file" id="importLabInput" accept="application/json,.json" hidden></label>
-              </div>
-              <div class="card-form">
-                <h4>Instantáneas de topología</h4>
-                <div class="inline-fields">
-                  <input id="topoSnapName" placeholder="ej. antes-de-trunk" maxlength="32" autocomplete="off">
-                  <button class="btn btn-ghost btn-sm" id="saveTopoSnapBtn">Guardar instantánea</button>
+              <div class="card">
+                <div class="card-head"><div><h3>Exportar / importar</h3><p>Topología lógica (bridges, veth, VLAN y VMs) en JSON portable.</p></div></div>
+                <div class="insp-actions">
+                  <button class="btn btn-ghost btn-sm" id="exportLabBtn">Exportar laboratorio</button>
+                  <label class="btn btn-ghost btn-sm file-label">Importar JSON<input type="file" id="importLabInput" accept="application/json,.json" hidden></label>
                 </div>
-                <div id="topoSnapList" class="snap-list"><p class="muted">Sin instantáneas guardadas para este laboratorio.</p></div>
+                <div class="card-form">
+                  <h4>Instantáneas de topología</h4>
+                  <div class="inline-fields">
+                    <input id="topoSnapName" placeholder="ej. antes-de-trunk" maxlength="32" autocomplete="off">
+                    <button class="btn btn-ghost btn-sm" id="saveTopoSnapBtn">Guardar instantánea</button>
+                  </div>
+                  <div id="topoSnapList" class="snap-list"><p class="muted">Sin instantáneas guardadas para este laboratorio.</p></div>
+                </div>
               </div>
             </div>
-            <div class="card danger-card">
-              <div class="card-head"><div><h3>Zona de peligro</h3><p>El laboratorio y sus discos se eliminarán.</p></div></div>
-              <p class="muted">Se detendrán las VMs y se borrará el netns, los taps y los discos qcow2. No afecta al host salvo el posible uplink autorizado, que se limpia.</p>
-              <button class="btn btn-danger" id="deleteLabBtn">Eliminar laboratorio</button>
+            <div class="settings-col">
+              <div class="card">
+                <div class="card-head"><div><h3>Directorio de ISOs</h3><p>Las ISO de este directorio aparecen en el desplegable de cada VM.</p></div></div>
+                <div class="field-row">
+                  <input id="isoDirInput" placeholder="/home/netlab/isos" autocomplete="off">
+                  <button class="btn btn-primary btn-sm" id="isoDirSaveBtn">Guardar</button>
+                  <button class="btn btn-ghost btn-sm" id="isoDirClearBtn" title="Quitar directorio">Quitar</button>
+                </div>
+                <p class="form-hint" id="isoDirInfo">Sin directorio configurado.</p>
+                <div class="iso-recent" id="isoRecentList"></div>
+              </div>
+              <div class="card danger-card">
+                <div class="card-head"><div><h3>Zona de peligro</h3><p>El laboratorio y sus discos se eliminarán.</p></div></div>
+                <p class="muted">Se detendrán las VMs y se borrará el netns, los taps y los discos qcow2. No afecta al host salvo el posible uplink autorizado, que se limpia.</p>
+                <button class="btn btn-danger" id="deleteLabBtn">Eliminar laboratorio</button>
+              </div>
             </div>
           </div>
         </section>
@@ -355,9 +367,10 @@
     </main>
   </div>
 
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
   <div id="modalRoot"></div>
   <div id="panelLayer" class="panel-layer"></div>
-  <div id="toastRoot" class="toast-root"></div>
+  <div id="toastRoot" class="toast-root" role="status" aria-live="polite" aria-atomic="false"></div>
   <script src="/vendor/xterm.js"></script>
   <script src="/vendor/addon-fit.js"></script>
   <script src="/core.js"></script>

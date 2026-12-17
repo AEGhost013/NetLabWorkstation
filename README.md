@@ -78,8 +78,15 @@ quedan en disco.
 La topología se refresca cada 2 s; también puedes pulsar *Refrescar*. Arrastra un
 nodo (VM, bridge o interfaz) para colocarlo donde quieras: las aristas lo siguen y la
 posición queda guardada en el navegador (`localStorage`) por laboratorio. Un clic sin
-arrastre selecciona el nodo; el botón ⟲ restablece la disposición automática. El
-arrastre sobre el lienzo vacío sigue moviendo la vista, y la rueda hace zoom.
+arrastre selecciona el nodo y resalta sus enlaces; el botón ⟲ restablece la disposición
+automática. El arrastre sobre el lienzo vacío sigue moviendo la vista, y la rueda hace
+zoom.
+
+La interfaz es adaptable: en pantallas estrechas el menú lateral se convierte en un
+cajón deslizable (botón ☰) y las tarjetas, tablas y modales se apilan. Los modales
+atrapan el foco, se cierran con Escape y devuelven el foco al botón que los abrió; hay
+enlace «Saltar al contenido» y foco visible para navegación por teclado. Si el sistema
+pide reducir movimiento (`prefers-reduced-motion`), se desactivan las animaciones.
 
 ### ISOs recordadas y directorio configurable
 

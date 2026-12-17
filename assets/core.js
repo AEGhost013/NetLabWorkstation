@@ -148,28 +148,39 @@
     if (!root) return;
     const el = document.createElement('div');
     el.className = `toast ${kind}`;
-    el.innerHTML = `<span class="t-mark">${kind === 'ok' ? '✓' : '!'}</span><div class="t-text"><strong>${NL.esc(title)}</strong>${detail ? `<span>${NL.esc(detail)}</span>` : ''}</div>`;
+    el.title = 'Clic para cerrar';
+    el.innerHTML = `<span class="t-mark" aria-hidden="true">${kind === 'ok' ? '✓' : '!'}</span><div class="t-text"><strong>${NL.esc(title)}</strong>${detail ? `<span>${NL.esc(detail)}</span>` : ''}</div>`;
     root.appendChild(el);
-    setTimeout(() => {
+    const dismiss = () => {
+      clearTimeout(el._timer);
       el.style.transition = 'opacity .2s ease, transform .2s ease';
       el.style.opacity = '0';
       el.style.transform = 'translateY(4px)';
       setTimeout(() => el.remove(), 220);
-    }, 4600);
+    };
+    el.addEventListener('click', dismiss);
+    el._timer = setTimeout(dismiss, 4600);
   };
 
   /* ---------------- modal genérico ---------------- */
 
   let modalAbort = null;
+  let modalReturnFocus = null;
+  let modalSeq = 0;
 
-  /** Cierra el modal abierto y cancela sus listeners (AbortController). */
+  /** Cierra el modal abierto, cancela sus listeners y devuelve el foco. */
   NL.closeModal = () => {
+    const root = $('#modalRoot');
+    const hadModal = !!(root && root.firstChild);
     if (modalAbort) {
       modalAbort.abort();
       modalAbort = null;
     }
-    const root = $('#modalRoot');
     if (root) root.innerHTML = '';
+    if (hadModal && modalReturnFocus && typeof modalReturnFocus.focus === 'function') {
+      modalReturnFocus.focus({ preventScroll: true });
+    }
+    modalReturnFocus = null;
   };
 
   /**
@@ -189,15 +200,18 @@
    * @returns {HTMLFormElement}
    */
   NL.openModal = ({ title, desc = '', body = '', submitLabel = 'Guardar', cancelLabel = 'Cancelar', danger = false, wide = false, onSubmit }) => {
+    const opener = document.activeElement;
     NL.closeModal();
+    modalReturnFocus = opener;
     modalAbort = new AbortController();
     const signal = modalAbort.signal;
     const root = $('#modalRoot');
+    const titleId = `modal-title-${++modalSeq}`;
     root.innerHTML = `
       <div class="modal-backdrop">
-        <form class="modal ${wide ? 'modal-wide' : ''}" autocomplete="off">
+        <form class="modal ${wide ? 'modal-wide' : ''}" autocomplete="off" role="dialog" aria-modal="true" aria-labelledby="${titleId}">
           <div class="modal-head">
-            <div><h3>${NL.esc(title)}</h3>${desc ? `<p>${NL.esc(desc)}</p>` : ''}</div>
+            <div><h3 id="${titleId}">${NL.esc(title)}</h3>${desc ? `<p>${NL.esc(desc)}</p>` : ''}</div>
             <button type="button" class="modal-close" data-modal-close aria-label="Cerrar">×</button>
           </div>
           <div class="modal-body">${body}<p class="err-text modal-error" data-modal-error></p></div>
@@ -216,7 +230,26 @@
     }, { signal });
     $$('[data-modal-close]', root).forEach((btn) => btn.addEventListener('click', NL.closeModal, { signal }));
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') NL.closeModal();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        NL.closeModal();
+        return;
+      }
+      if (e.key === 'Tab') {
+        // Retén el foco dentro del modal mientras está abierto.
+        const focusables = $$('button, input, select, textarea, a[href]', form)
+          .filter((el) => !el.disabled && el.offsetParent !== null);
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
     }, { signal });
 
     form.addEventListener('submit', async (e) => {

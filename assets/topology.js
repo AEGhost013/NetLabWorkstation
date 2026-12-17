@@ -215,6 +215,10 @@
         <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
           <path d="M 40 0 L 0 0 0 40" fill="none" stroke="rgba(148,163,184,.065)" stroke-width="1"/>
         </pattern>
+        <linearGradient id="nodeBg" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#14233d"/>
+          <stop offset="1" stop-color="#0c1628"/>
+        </linearGradient>
         <linearGradient id="edgeGrad" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0" stop-color="#34d399" stop-opacity=".75"/>
           <stop offset="1" stop-color="#38bdf8" stop-opacity=".55"/>
@@ -245,7 +249,9 @@
         const b = rectAnchor(target.x, target.y, 78, 28, p.x, p.y);
         const mx = (a.x + b.x) / 2;
         const my = (a.y + b.y) / 2;
-        parts.push(`<line class="topo-edge ${live ? 'live' : ''}" x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}"/>`);
+        const hot = (state.selected?.kind === 'vm' && state.selected.name === v.name) ||
+          (state.selected?.kind === 'bridge' && state.selected.name === nic.bridge);
+        parts.push(`<line class="topo-edge ${live ? 'live' : ''} ${hot ? 'hot' : ''}" x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}"/>`);
         parts.push(`<text class="topo-edge-label" x="${mx.toFixed(1)}" y="${(my - 5).toFixed(1)}" text-anchor="middle" opacity="${live ? '.8' : '.45'}">${esc(truncate(`${nics.length > 1 ? `nic${i} · ` : ''}${nic.tap}`, 24))}</text>`);
       });
     });
@@ -255,7 +261,9 @@
       const p = ifacePos.get(i.name);
       const bp = i.master ? bridgePos.get(i.master) : null;
       if (!p || !bp) return;
-      parts.push(`<line class="topo-edge" x1="${p.x.toFixed(1)}" y1="${(p.y - 18).toFixed(1)}" x2="${bp.x.toFixed(1)}" y2="${(bp.y + 27).toFixed(1)}"/>`);
+      const hot = (state.selected?.kind === 'iface' && state.selected.name === i.name) ||
+        (state.selected?.kind === 'bridge' && state.selected.name === i.master);
+      parts.push(`<line class="topo-edge ${hot ? 'hot' : ''}" x1="${p.x.toFixed(1)}" y1="${(p.y - 18).toFixed(1)}" x2="${bp.x.toFixed(1)}" y2="${(bp.y + 27).toFixed(1)}"/>`);
     });
 
     bridges.forEach((b) => {

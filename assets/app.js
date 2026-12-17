@@ -21,6 +21,30 @@
     settings: 'Ajustes',
   };
 
+  /* ---------------- navegación lateral (drawer en móvil) ---------------- */
+
+  /** Abre el menú lateral en pantallas estrechas. */
+  function openSidebar() {
+    const sidebar = $('#sidebar');
+    if (!sidebar) return;
+    sidebar.classList.add('open');
+    $('#sidebarBackdrop')?.classList.add('open');
+    $('#sidebarOpen')?.setAttribute('aria-expanded', 'true');
+    document.body.classList.add('drawer-open');
+    sidebar.querySelector('.nav-item.active, button')?.focus({ preventScroll: true });
+  }
+
+  /** Cierra el menú lateral y devuelve el foco al botón que lo abrió. */
+  function closeSidebar({ restoreFocus = false } = {}) {
+    const sidebar = $('#sidebar');
+    if (!sidebar || !sidebar.classList.contains('open')) return;
+    sidebar.classList.remove('open');
+    $('#sidebarBackdrop')?.classList.remove('open');
+    $('#sidebarOpen')?.setAttribute('aria-expanded', 'false');
+    document.body.classList.remove('drawer-open');
+    if (restoreFocus) $('#sidebarOpen')?.focus({ preventScroll: true });
+  }
+
   /* ---------------- laboratorios ---------------- */
 
   /** Pinta la lista lateral de laboratorios y su estado vacío. */
@@ -211,7 +235,13 @@
   /** Cambia la vista activa, carga sus datos y pinta lo necesario. */
   function setView(view) {
     state.view = view;
-    $$('.nav-item').forEach((btn) => btn.classList.toggle('active', btn.dataset.view === view));
+    $$('.nav-item').forEach((btn) => {
+      const active = btn.dataset.view === view;
+      btn.classList.toggle('active', active);
+      if (active) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
+    });
+    closeSidebar();
     $$('.view').forEach((el) => el.classList.toggle('hidden', el.id !== `view-${view}`));
     updateHeader();
     if (view === 'topology' && state.data) NL.renderTopology();
@@ -575,6 +605,14 @@
 
   /** Enlaza botones, formularios y delegación global de clics; arranque de la UI. */
   function bindStatic() {
+    $('#sidebarOpen')?.addEventListener('click', openSidebar);
+    $('#sidebarClose')?.addEventListener('click', () => closeSidebar({ restoreFocus: true }));
+    $('#sidebarBackdrop')?.addEventListener('click', () => closeSidebar({ restoreFocus: true }));
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeSidebar({ restoreFocus: true });
+    });
+    // El menú lateral se cierra al elegir un laboratorio en móvil.
+    $('#labList')?.addEventListener('click', () => closeSidebar());
     $('#newLabBtn').addEventListener('click', () => NL.openNewLabModal());
     $('#emptyCreateBtn').addEventListener('click', () => NL.openNewLabModal());
     $('#refreshBtn').addEventListener('click', async () => {

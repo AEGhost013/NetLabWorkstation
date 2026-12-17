@@ -170,6 +170,22 @@ Criterios de aceptación del MVP:
 - [x] README con flujo de calidad (fmt/clippy/tests/`node --check`/`bash -n`),
       convenciones y guía breve para crear plugins.
 
+## Fase 3.4 — Mejora de la interfaz (implementada)
+
+- [x] Pulido visual: jerarquía de tipografía, tarjetas de estadísticas con acento por
+      métrica, superficies de cristal, foco visible, selección de texto y scrollbars
+      consistentes.
+- [x] Topología más legible: nodos con degradado, etiquetas de enlace con contorno,
+      aristas del nodo seleccionado resaltadas y lienzo adaptado a la altura de la vista.
+- [x] Ajustes en dos columnas (preflight, exportar/importar e instantáneas frente a ISOs
+      y zona de peligro).
+- [x] Diseño adaptable con cajón lateral en móvil, tarjetas y tablas compactas; modales
+      con scroll interno, foco atrapado, cierre con Escape y foco devuelto al abridor;
+      toasts descartables con clic; auditoría con detalle ajustado.
+- [x] Accesibilidad: enlace «Saltar al contenido», `aria-current` en la navegación,
+      regiones `aria-live` para estado y avisos, etiquetas en botones de icono y
+      animaciones reducidas si el sistema lo solicita.
+
 ## No objetivos
 
 - Tocar `wlan0`, `br0` o las VMs del host.
