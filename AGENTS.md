@@ -139,6 +139,17 @@ Notas:
 - Valida el objetivo contra el estado real del lab y limita la salida (64 KiB
   por flujo). Documenta requisitos y seguridad en README.
 
+## Licencia
+
+- El proyecto es open source bajo `AGPL-3.0-or-later` (ver `LICENSE` y `Cargo.toml`).
+- No cambies `Cargo.toml` a otra licencia, no elimines `LICENSE` ni los avisos de
+  autoría, y no añadas dependencias incompatibles con AGPL-3.0 (MIT, Apache-2.0,
+  BSD, ISC y MPL-2.0 suelen ser compatibles; GPL-2.0-only no lo es).
+- Las librerías vendorizadas en `assets/vendor/` y `assets/novnc/` mantienen sus
+  licencias originales; no las sustituyas sin conservar sus avisos.
+- Cualquier contribución aceptada se entiende licenciada bajo los mismos términos,
+  salvo pacto escrito con el titular.
+
 ## Git y estilo
 
 - Rama `main`; no hay remoto configurado, **no añadas uno** sin que el usuario

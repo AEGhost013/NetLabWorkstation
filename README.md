@@ -440,6 +440,33 @@ bash -n install.sh plugins/wireshark/run  # sintaxis de los scripts de shell
 
 Consulta [roadmap.md](roadmap.md) para el detalle de fases.
 
+## Licencia
+
+NetLab Workstation se distribuye bajo la **GNU Affero General Public License v3.0 o
+posterior** (`AGPL-3.0-or-later`). El texto completo está en [LICENSE](LICENSE).
+
+Copyright (C) 2026 andyequinteroo@gmail.com.
+
+Esto significa, en resumen:
+
+- Puedes usar, estudiar, modificar y hacer *fork* del proyecto, también en GitHub u
+  otras plataformas de proyectos abiertos.
+- Si distribuyes una versión modificada, o la ofreces como servicio de red (por
+  ejemplo, una instancia alojada de la UI/API), debes publicar el código fuente
+  completo de esa versión bajo la misma licencia y conservar los avisos de autoría.
+- No se permite crear una versión privativa o de código cerrado a partir de este
+  trabajo: cualquier obra derivada que se distribuya o se preste como servicio debe
+  seguir siendo open source bajo AGPL.
+- La licencia **no prohíbe** el uso o la modificación estrictamente privados e
+  internos (sin distribución ni servicio a terceros), porque eso es parte de la
+  definición de open source; tampoco puede impedir por sí sola el uso de IA sobre el
+  código. Si una obra derivada generada con IA se distribuye o se ofrece como
+  servicio, le aplican las mismas obligaciones de copyleft en la medida en que la ley
+  la considere una obra derivada.
+
+Las librerías de terceros incluidas en `assets/vendor/` y `assets/novnc/` conservan
+sus licencias originales (véanse sus archivos `LICENSE`/`*LICENSE*`).
+
 ## Estructura
 
 ```
@@ -479,5 +506,6 @@ AGENTS.md        # guía para agentes de código (seguridad, comandos, convencio
 CLAUDE.md        # punto de entrada para Claude Code (importa AGENTS.md)
 .cursor/rules/   # reglas equivalentes para Cursor
 .github/         # instrucciones para GitHub Copilot
+LICENSE          # GNU AGPL v3.0 (texto completo de la licencia)
 roadmap.md
 ```
