@@ -1,0 +1,29 @@
+{
+  "id": "wireshark",
+  "name": "Wireshark (captura del laboratorio)",
+  "version": "0.1.0",
+  "description": "Plugin de prueba: captura tráfico de un laboratorio aislado con tcpdump dentro de su netns (vía nsenter al supervisor) y lo abre en Wireshark del host. Admite como objetivo el laboratorio completo (any), una interfaz, un bridge o una VM (su primer tap). La acción «Abrir en Wireshark» necesita Wireshark instalado y una sesión gráfica en el entorno del backend; «Captura de prueba» solo necesita tcpdump.",
+  "entry": "run",
+  "targets": ["lab", "interface", "bridge", "vm"],
+  "requires": ["python3", "tcpdump", "nsenter"],
+  "actions": [
+    {
+      "id": "open",
+      "label": "Abrir en Wireshark",
+      "description": "Lanza tcpdump dentro del netns del laboratorio y transmite el pcap en vivo a Wireshark del host (wireshark -k -i -). Se ejecuta hasta cerrar Wireshark o cancelar la ejecución.",
+      "timeout_secs": 0
+    },
+    {
+      "id": "capture",
+      "label": "Captura de prueba (5 s)",
+      "description": "Captura 5 segundos con tcpdump dentro del netns, guarda un .pcap en el directorio del laboratorio y muestra un resumen (sin necesidad de Wireshark).",
+      "timeout_secs": 25
+    },
+    {
+      "id": "diagnose",
+      "label": "Diagnóstico",
+      "description": "Comprueba herramientas (tcpdump, nsenter, Wireshark), sesión gráfica, acceso al netns e interfaz de captura resuelta para el objetivo.",
+      "timeout_secs": 15
+    }
+  ]
+}

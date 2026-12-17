@@ -1,0 +1,170 @@
+mod assets;
+mod auth;
+mod manager;
+mod plugins;
+mod preflight;
+mod protocol;
+mod pty;
+mod server;
+mod settings;
+mod supervisor;
+mod uplink;
+
+use auth::Auth;
+use clap::{Parser, Subcommand};
+use manager::LabManager;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Parser)]
+#[command(
+    name = "netlab-workstation",
+    version,
+    about = "Laboratorios de red aislados con VMs y topología en vivo"
+)]
+struct Cli {
+    /// Directorio de estado (por defecto ~/.netlab-workstation)
+    #[arg(long, global = true, env = "NETLAB_HOME")]
+    home: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Arranca la interfaz web en 127.0.0.1
+    Serve {
+        #[arg(long, default_value_t = 8787)]
+        port: u16,
+        /// No intentar abrir el navegador
+        #[arg(long)]
+        no_open: bool,
+    },
+    /// Comprueba namespaces, KVM, QEMU y módulos del kernel
+    Preflight,
+    /// (interno) Supervisor de un laboratorio dentro de su netns
+    #[command(hide = true)]
+    Supervisor {
+        #[arg(long)]
+        lab: String,
+        #[arg(long)]
+        socket: PathBuf,
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        parent_pid: u32,
+    },
+    /// (interno, root vía sudo) Crea el uplink autorizado de un laboratorio
+    #[command(hide = true)]
+    UplinkHelper {
+        #[arg(long)]
+        lab_pid: Option<u32>,
+        #[arg(long)]
+        lab_id: Option<String>,
+        #[arg(long, default_value = "nluplink0")]
+        host_if: String,
+        #[arg(long)]
+        nat: bool,
+        #[arg(long)]
+        cleanup: bool,
+    },
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    let home = resolve_home(cli.home);
+
+    match cli.command.unwrap_or(Command::Serve {
+        port: 8787,
+        no_open: false,
+    }) {
+        Command::Serve { port, no_open } => {
+            init_tracing();
+            let manager = Arc::new(LabManager::new(home.clone())?);
+            let idle_secs: u64 = std::env::var("NETLAB_IDLE_SECS")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(12 * 3600);
+            let auth = Arc::new(Auth::new(&home, Duration::from_secs(idle_secs))?);
+            if !no_open {
+                open_browser_later(port);
+            }
+            let result = server::run(Arc::clone(&manager), auth, port).await;
+            manager.shutdown_all().await;
+            result?;
+            Ok(())
+        }
+        Command::Preflight => {
+            let checks = preflight::run_checks();
+            let mut failed_required = false;
+            for check in &checks {
+                let mark = if check.ok { "OK  " } else { "FAIL" };
+                println!("[{mark}] {:<38} {}", check.name, check.detail);
+                if !check.ok && check.required {
+                    failed_required = true;
+                }
+            }
+            if failed_required {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        Command::Supervisor {
+            lab,
+            socket,
+            dir,
+            parent_pid,
+        } => {
+            init_tracing();
+            supervisor::run(lab, socket, dir, parent_pid)
+        }
+        Command::UplinkHelper {
+            lab_pid,
+            lab_id,
+            host_if,
+            nat,
+            cleanup,
+        } => uplink::run(uplink::UplinkArgs {
+            lab_pid,
+            lab_id,
+            host_if,
+            nat,
+            cleanup,
+        }),
+    }
+}
+
+fn init_tracing() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .try_init();
+}
+
+fn resolve_home(explicit: Option<PathBuf>) -> PathBuf {
+    if let Some(path) = explicit {
+        return path;
+    }
+    if let Some(path) = std::env::var_os("NETLAB_HOME") {
+        return PathBuf::from(path);
+    }
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    PathBuf::from(home).join(".netlab-workstation")
+}
+
+fn open_browser_later(port: u16) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        let url = format!("http://127.0.0.1:{port}");
+        let _ = std::process::Command::new("xdg-open")
+            .arg(url)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    });
+}

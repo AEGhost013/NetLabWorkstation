@@ -1,0 +1,1445 @@
+use crate::assets;
+use crate::auth::Auth;
+use crate::manager::LabManager;
+use crate::plugins::{JobContext, PluginManager};
+use crate::protocol::*;
+use axum::body::Body;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request as HttpRequest, State};
+use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete as delete_route, get, post};
+use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const ACTION_TIMEOUT: Duration = Duration::from_secs(20);
+
+struct AppState {
+    manager: Arc<LabManager>,
+    auth: Arc<Auth>,
+    plugins: Arc<PluginManager>,
+}
+
+pub struct ApiError(anyhow::Error);
+
+impl From<anyhow::Error> for ApiError {
+    fn from(err: anyhow::Error) -> Self {
+        Self(err)
+    }
+}
+
+impl From<serde_json::Error> for ApiError {
+    fn from(err: serde_json::Error) -> Self {
+        Self(err.into())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let message = self.0.to_string();
+        let status = if message.contains("no encontrado") {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        (status, Json(json!({ "error": message }))).into_response()
+    }
+}
+
+type ApiResult<T> = Result<T, ApiError>;
+
+pub async fn run(manager: Arc<LabManager>, auth: Arc<Auth>, port: u16) -> anyhow::Result<()> {
+    let plugins = Arc::new(PluginManager::new(manager.home_path()));
+    let state = Arc::new(AppState {
+        manager,
+        auth,
+        plugins: Arc::clone(&plugins),
+    });
+
+    let disk_route = get(download_disk)
+        .put(upload_disk)
+        .layer(DefaultBodyLimit::disable());
+
+    let app = Router::new()
+        .route("/", get(index_page))
+        .route("/index.html", get(index_page))
+        .route("/api/health", get(health))
+        .route("/api/preflight", get(preflight))
+        .route("/api/settings", get(get_settings).post(set_settings))
+        .route("/api/isos", get(get_isos))
+        .route("/api/plugins", get(list_plugins))
+        .route("/api/plugins/jobs", get(list_plugin_jobs))
+        .route("/api/plugins/jobs/{job_id}", get(get_plugin_job))
+        .route("/api/plugins/jobs/{job_id}/cancel", post(cancel_plugin_job))
+        .route("/api/plugins/{id}/run", post(run_plugin))
+        .route("/api/labs", get(list_labs).post(create_lab))
+        .route("/api/labs/import", post(import_lab))
+        .route("/api/labs/{id}", delete_route(delete_lab))
+        .route("/api/labs/{id}/state", get(lab_state))
+        .route("/api/labs/{id}/export", get(export_lab))
+        .route(
+            "/api/labs/{id}/topology-snapshots",
+            get(list_topology_snapshots).post(save_topology_snapshot),
+        )
+        .route(
+            "/api/labs/{id}/topology-snapshots/{name}/restore",
+            post(restore_topology_snapshot),
+        )
+        .route("/api/labs/{id}/uplink", post(create_uplink))
+        .route("/api/labs/{id}/bridges", post(add_bridge))
+        .route(
+            "/api/labs/{id}/bridges/{name}",
+            delete_route(delete_bridge),
+        )
+        .route("/api/labs/{id}/links", post(add_link))
+        .route("/api/labs/{id}/links/{name}", delete_route(delete_link))
+        .route("/api/labs/{id}/vlans", post(add_vlan))
+        .route("/api/labs/{id}/vms", post(add_vm))
+        .route("/api/labs/{id}/vms/{name}", delete_route(delete_vm))
+        .route("/api/labs/{id}/vms/{name}/start", post(start_vm))
+        .route("/api/labs/{id}/vms/{name}/stop", post(stop_vm))
+        .route("/api/labs/{id}/vms/{name}/attach", post(attach_vm))
+        .route("/api/labs/{id}/vms/{name}/iso", post(set_vm_iso))
+        .route("/api/labs/{id}/vms/{name}/serial", get(vm_serial))
+        .route("/api/labs/{id}/vms/{name}/disk", disk_route)
+        .route(
+            "/api/labs/{id}/vms/{name}/snapshots",
+            get(list_snapshots).post(create_snapshot),
+        )
+        .route(
+            "/api/labs/{id}/vms/{name}/snapshots/{snap}/restore",
+            post(restore_snapshot),
+        )
+        .route(
+            "/api/labs/{id}/vms/{name}/snapshots/{snap}",
+            delete_route(delete_snapshot),
+        )
+        .route("/ws/labs/{id}/shell", get(ws_lab_shell))
+        .route("/ws/labs/{id}/vms/{name}/serial", get(ws_vm_serial))
+        .route("/ws/labs/{id}/vms/{name}/vnc", get(ws_vm_vnc))
+        .route("/ws/host/shell", get(ws_host_shell))
+        .fallback(static_handler)
+        .layer(DefaultBodyLimit::max(1024 * 1024))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            auth_middleware,
+        ))
+        .layer(middleware::from_fn(security_headers))
+        .with_state(state);
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    println!();
+    println!("  NetLab Workstation  ->  http://{addr}");
+    println!("  Aislamiento: cada laboratorio vive en su propio netns");
+    println!("  Detén con Ctrl+C");
+    println!();
+
+    let result = axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await;
+    plugins.shutdown_all();
+    result?;
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    // Ctrl+C o SIGTERM (systemctl stop): cierre ordenado de supervisores y QEMU.
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("instalando manejador de SIGTERM");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
+    }
+}
+
+/* ---------------- middleware: Host, token y cabeceras ---------------- */
+
+fn host_allowed(host: &str) -> bool {
+    let host = host.trim();
+    host == "127.0.0.1"
+        || host.starts_with("127.0.0.1:")
+        || host == "localhost"
+        || host.starts_with("localhost:")
+        || host == "[::1]"
+        || host.starts_with("[::1]:")
+}
+
+fn origin_allowed(origin: &str) -> bool {
+    let rest = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+        .or_else(|| origin.strip_prefix("ws://"))
+        .or_else(|| origin.strip_prefix("wss://"));
+    match rest {
+        Some(host) => host_allowed(host.trim_end_matches('/')),
+        None => false,
+    }
+}
+
+fn query_param(uri: &axum::http::Uri, key: &str) -> Option<String> {
+    let query = uri.query()?;
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        if k == key {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+async fn auth_middleware(
+    State(app): State<Arc<AppState>>,
+    req: HttpRequest,
+    next: Next,
+) -> Response {
+    let path = req.uri().path().to_string();
+    let protected = (path.starts_with("/api/") && path != "/api/health") || path.starts_with("/ws/");
+    if !protected {
+        return next.run(req).await;
+    }
+
+    // CSRF: si el navegador envía Origin, debe ser loopback (nuestra UI).
+    if let Some(origin) = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+    {
+        if !origin_allowed(origin) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "origen no permitido" })),
+            )
+                .into_response();
+        }
+    }
+    if let Some(site) = req
+        .headers()
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+    {
+        if site != "same-origin" && site != "none" {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "petición cross-site bloqueada" })),
+            )
+                .into_response();
+        }
+    }
+
+    let token = req
+        .headers()
+        .get("x-netlab-token")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+        .or_else(|| query_param(req.uri(), "token"));
+    let token = token.unwrap_or_default();
+    if let Err(err) = app.auth.verify(&token) {
+        let expired = err == crate::auth::AuthError::Expired;
+        let message = if expired {
+            "sesión expirada por inactividad; recarga la página"
+        } else {
+            "token de sesión inválido"
+        };
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": message, "code": if expired { "expired" } else { "invalid" } })),
+        )
+            .into_response();
+    }
+
+    // La actividad explícita del usuario renueva la sesión; el polling no.
+    let method = req.method().clone();
+    let touch = method != Method::GET && method != Method::HEAD && method != Method::OPTIONS;
+    if touch {
+        app.auth.touch();
+    }
+
+    // El terminal del host exige confirmación explícita además del token.
+    if path == "/ws/host/shell" && query_param(req.uri(), "confirm").as_deref() != Some("host") {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "el terminal del host requiere confirmación explícita" })),
+        )
+            .into_response();
+    }
+
+    next.run(req).await
+}
+
+async fn security_headers(request: HttpRequest, next: Next) -> Response {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    if !host_allowed(host) {
+        return (StatusCode::FORBIDDEN, "Host no permitido").into_response();
+    }
+
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        HeaderName::from_static("content-security-policy"),
+        HeaderValue::from_static(
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; font-src 'self' data:; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        ),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-frame-options"),
+        HeaderValue::from_static("DENY"),
+    );
+    headers.insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+/* ---------------- páginas y estáticos ---------------- */
+
+async fn index_page(State(app): State<Arc<AppState>>) -> Response {
+    let Some(file) = assets::get("index.html") else {
+        return (StatusCode::NOT_FOUND, "index.html no embebido").into_response();
+    };
+    let html = String::from_utf8_lossy(&file.data).replace("__NETLAB_TOKEN__", &app.auth.current_token());
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        html,
+    )
+        .into_response()
+}
+
+async fn static_handler(uri: axum::http::Uri) -> Response {
+    let raw = uri.path().trim_start_matches('/');
+    if raw.is_empty() || raw == "index.html" || raw.contains("..") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match assets::get(raw) {
+        Some(file) => {
+            let mut response = Response::new(file.data.to_vec().into());
+            let content_type = HeaderValue::from_str(&assets::mime(raw))
+                .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+            response
+                .headers_mut()
+                .insert(header::CONTENT_TYPE, content_type);
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response
+        }
+        None => (StatusCode::NOT_FOUND, "no encontrado").into_response(),
+    }
+}
+
+/* ---------------- sistema / ajustes / ISOs ---------------- */
+
+async fn health() -> Json<Value> {
+    Json(json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }))
+}
+
+async fn preflight() -> Json<Value> {
+    let checks = tokio::task::spawn_blocking(crate::preflight::run_checks)
+        .await
+        .unwrap_or_default();
+    Json(json!({
+        "checks": checks,
+        "all_required_ok": crate::preflight::all_required_ok(&checks),
+    }))
+}
+
+async fn get_settings(State(app): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
+    let s = app.manager.settings().await;
+    Ok(Json(json!({
+        "iso_dir": s.iso_dir,
+        "recent_count": s.recent_isos.len(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct SettingsBody {
+    iso_dir: Option<String>,
+}
+
+async fn set_settings(
+    State(app): State<Arc<AppState>>,
+    Json(body): Json<SettingsBody>,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    let s = app.manager.set_iso_dir(body.iso_dir).await?;
+    Ok(Json(json!({ "iso_dir": s.iso_dir })))
+}
+
+async fn get_isos(State(app): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
+    let listing = app.manager.iso_listing().await;
+    Ok(Json(serde_json::to_value(listing)?))
+}
+
+/* ---------------- plugins de integración ---------------- */
+
+async fn list_plugins(State(app): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({
+        "plugins": app.plugins.list(),
+        "dirs": app.plugins.dirs(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct PluginTargetBody {
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RunPluginBody {
+    action: String,
+    lab_id: String,
+    #[serde(default)]
+    target: Option<PluginTargetBody>,
+}
+
+fn target_label(kind: &str, name: &str) -> String {
+    if kind == "lab" {
+        "laboratorio completo".to_string()
+    } else {
+        format!("{kind} {name}")
+    }
+}
+
+async fn run_plugin(
+    State(app): State<Arc<AppState>>,
+    Path(plugin_id): Path<String>,
+    Json(body): Json<RunPluginBody>,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    require_id(&body.lab_id)?;
+    if plugin_id.is_empty() || plugin_id.len() > 64 {
+        return Err(anyhow::anyhow!("id de plugin inválido").into());
+    }
+
+    let runtime = app.manager.lab_runtime(&body.lab_id).await?;
+    let state = app.manager.state(&body.lab_id).await?;
+
+    let kind = body
+        .target
+        .as_ref()
+        .and_then(|t| t.kind.clone())
+        .unwrap_or_else(|| "lab".to_string());
+    let raw_name = body
+        .target
+        .as_ref()
+        .and_then(|t| t.name.clone())
+        .unwrap_or_default();
+    let (target_kind, target_name) = match kind.as_str() {
+        "lab" => ("lab".to_string(), String::new()),
+        "interface" => {
+            if !state.interfaces.iter().any(|i| i.name == raw_name) {
+                return Err(anyhow::anyhow!(
+                    "la interfaz «{raw_name}» no existe en este laboratorio"
+                )
+                .into());
+            }
+            ("interface".to_string(), raw_name)
+        }
+        "bridge" => {
+            if !state.bridges.iter().any(|b| b.name == raw_name) {
+                return Err(anyhow::anyhow!(
+                    "el bridge «{raw_name}» no existe en este laboratorio"
+                )
+                .into());
+            }
+            ("bridge".to_string(), raw_name)
+        }
+        "vm" => {
+            if !state.vms.iter().any(|v| v.name == raw_name) {
+                return Err(anyhow::anyhow!(
+                    "la VM «{raw_name}» no existe en este laboratorio"
+                )
+                .into());
+            }
+            ("vm".to_string(), raw_name)
+        }
+        other => {
+            return Err(anyhow::anyhow!("tipo de objetivo inválido: «{other}»").into());
+        }
+    };
+
+    let ctx = JobContext {
+        lab_id: runtime.id.clone(),
+        lab_name: runtime.name.clone(),
+        lab_dir: runtime.dir.clone(),
+        supervisor_pid: runtime.supervisor_pid,
+        state,
+    };
+    let job = app
+        .plugins
+        .start_job(&plugin_id, &body.action, &target_kind, &target_name, &ctx)?;
+    let _ = app
+        .manager
+        .request(
+            &body.lab_id,
+            Request::Record {
+                action: format!("plugin:{}/{}", plugin_id, body.action),
+                ok: true,
+                detail: target_label(&target_kind, &target_name),
+            },
+            Duration::from_secs(3),
+        )
+        .await;
+    Ok(Json(serde_json::to_value(job)?))
+}
+
+#[derive(Deserialize)]
+struct PluginJobsQuery {
+    lab_id: Option<String>,
+}
+
+async fn list_plugin_jobs(
+    State(app): State<Arc<AppState>>,
+    Query(query): Query<PluginJobsQuery>,
+) -> ApiResult<Json<Value>> {
+    if let Some(id) = query.lab_id.as_deref() {
+        require_id(id)?;
+    }
+    let jobs = app.plugins.list_jobs(query.lab_id.as_deref());
+    Ok(Json(json!({ "jobs": jobs })))
+}
+
+fn require_job_id(job_id: &str) -> Result<(), ApiError> {
+    if job_id.is_empty()
+        || job_id.len() > 64
+        || !job_id.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return Err(anyhow::anyhow!("id de ejecución inválido").into());
+    }
+    Ok(())
+}
+
+async fn get_plugin_job(
+    State(app): State<Arc<AppState>>,
+    Path(job_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    require_job_id(&job_id)?;
+    let job = app
+        .plugins
+        .get_job(&job_id)
+        .ok_or_else(|| anyhow::anyhow!("ejecución no encontrada"))?;
+    Ok(Json(serde_json::to_value(job)?))
+}
+
+async fn cancel_plugin_job(
+    State(app): State<Arc<AppState>>,
+    Path(job_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    require_job_id(&job_id)?;
+    let job = app.plugins.cancel_job(&job_id)?;
+    Ok(Json(serde_json::to_value(job)?))
+}
+
+/* ---------------- laboratorios ---------------- */
+
+async fn list_labs(State(app): State<Arc<AppState>>) -> Json<Vec<LabSummary>> {
+    Json(app.manager.list().await)
+}
+
+#[derive(Deserialize)]
+struct CreateLabBody {
+    name: String,
+}
+
+async fn create_lab(
+    State(app): State<Arc<AppState>>,
+    Json(body): Json<CreateLabBody>,
+) -> ApiResult<Json<LabSummary>> {
+    app.auth.touch();
+    Ok(Json(app.manager.create(&body.name).await?))
+}
+
+async fn delete_lab(
+    State(app): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    require_id(&id)?;
+    app.plugins.cancel_lab(&id);
+    app.manager.delete(&id).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn lab_state(
+    State(app): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<LabState>> {
+    require_id(&id)?;
+    Ok(Json(app.manager.state(&id).await?))
+}
+
+async fn export_lab(
+    State(app): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    app.auth.touch();
+    require_id(&id)?;
+    let value = app.manager.export_lab(&id).await?;
+    let body = serde_json::to_vec_pretty(&value)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/json; charset=utf-8".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"netlab-{id}.json\""),
+            ),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct ImportBody {
+    name: Option<String>,
+    config: LabConfig,
+}
+
+async fn import_lab(
+    State(app): State<Arc<AppState>>,
+    Json(body): Json<ImportBody>,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    let name = body
+        .name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Laboratorio importado".to_string());
+    let (summary, warnings) = app.manager.create_from_config(&name, &body.config).await?;
+    Ok(Json(json!({
+        "lab": summary,
+        "warnings": warnings,
+    })))
+}
+
+fn require_id(id: &str) -> Result<(), ApiError> {
+    if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(anyhow::anyhow!("id de laboratorio inválido").into());
+    }
+    Ok(())
+}
+
+/* ---------------- instantáneas de topología y uplink ---------------- */
+
+async fn list_topology_snapshots(
+    State(app): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let _ = app.manager.lab_dir(&id).await?;
+    let snaps = app.manager.list_topology(&id).await;
+    Ok(Json(json!({ "snapshots": snaps })))
+}
+
+#[derive(Deserialize)]
+struct TopologySnapBody {
+    name: String,
+}
+
+async fn save_topology_snapshot(
+    State(app): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<TopologySnapBody>,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    require_id(&id)?;
+    let snap = app.manager.save_topology(&id, &body.name).await?;
+    Ok(Json(serde_json::to_value(snap)?))
+}
+
+async fn restore_topology_snapshot(
+    State(app): State<Arc<AppState>>,
+    Path((id, name)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    require_id(&id)?;
+    let (summary, warnings) = app.manager.restore_topology(&id, &name).await?;
+    Ok(Json(json!({ "lab": summary, "warnings": warnings })))
+}
+
+#[derive(Deserialize)]
+struct UplinkBody {
+    #[serde(default)]
+    nat: bool,
+    host_if: Option<String>,
+}
+
+async fn create_uplink(
+    State(app): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<UplinkBody>,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    require_id(&id)?;
+    let nat = body.nat;
+    match app.manager.uplink(&id, nat, body.host_if).await {
+        Ok(detail) => {
+            let _ = app
+                .manager
+                .request(
+                    &id,
+                    Request::Record {
+                        action: "uplink".into(),
+                        ok: true,
+                        detail: detail.clone(),
+                    },
+                    Duration::from_secs(4),
+                )
+                .await;
+            Ok(Json(json!({ "ok": true, "detail": detail })))
+        }
+        Err(err) => {
+            let _ = app
+                .manager
+                .request(
+                    &id,
+                    Request::Record {
+                        action: "uplink".into(),
+                        ok: false,
+                        detail: err.to_string(),
+                    },
+                    Duration::from_secs(4),
+                )
+                .await;
+            Err(err.into())
+        }
+    }
+}
+
+/* ---------------- bridges, veth, VLANs ---------------- */
+
+#[derive(Deserialize)]
+struct NameBody {
+    name: String,
+}
+
+async fn add_bridge(
+    State(app): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<NameBody>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(&id, Request::AddBridge { name: body.name }, ACTION_TIMEOUT)
+        .await?;
+    Ok(Json(value))
+}
+
+async fn delete_bridge(
+    State(app): State<Arc<AppState>>,
+    Path((id, name)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(&id, Request::DelBridge { name }, ACTION_TIMEOUT)
+        .await?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+struct LinkBody {
+    name: String,
+    peer: String,
+}
+
+async fn add_link(
+    State(app): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<LinkBody>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(
+            &id,
+            Request::AddVeth {
+                name: body.name,
+                peer: body.peer,
+            },
+            ACTION_TIMEOUT,
+        )
+        .await?;
+    Ok(Json(value))
+}
+
+async fn delete_link(
+    State(app): State<Arc<AppState>>,
+    Path((id, name)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(&id, Request::DelLink { name }, ACTION_TIMEOUT)
+        .await?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+struct VlanBody {
+    parent: String,
+    id: u16,
+    name: Option<String>,
+}
+
+async fn add_vlan(
+    State(app): State<Arc<AppState>>,
+    Path(lab): Path<String>,
+    Json(body): Json<VlanBody>,
+) -> ApiResult<Json<Value>> {
+    require_id(&lab)?;
+    let value = app
+        .manager
+        .request(
+            &lab,
+            Request::AddVlan {
+                parent: body.parent,
+                id: body.id,
+                name: body.name,
+            },
+            ACTION_TIMEOUT,
+        )
+        .await?;
+    Ok(Json(value))
+}
+
+/* ---------------- VMs ---------------- */
+
+async fn add_vm(
+    State(app): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(spec): Json<VmSpec>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let iso = spec.iso.clone();
+    let value = app
+        .manager
+        .request(&id, Request::AddVm { spec }, ACTION_TIMEOUT)
+        .await?;
+    if let Some(iso) = iso.filter(|s| !s.trim().is_empty()) {
+        if let Some(path) = value.get("iso").and_then(|v| v.as_str()) {
+            app.manager.remember_iso(path).await;
+        } else {
+            app.manager.remember_iso(&iso).await;
+        }
+    }
+    Ok(Json(value))
+}
+
+async fn start_vm(
+    State(app): State<Arc<AppState>>,
+    Path((id, name)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(&id, Request::StartVm { name }, ACTION_TIMEOUT)
+        .await?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize, Default)]
+struct StopBody {
+    #[serde(default)]
+    force: bool,
+}
+
+async fn stop_vm(
+    State(app): State<Arc<AppState>>,
+    Path((id, name)): Path<(String, String)>,
+    Json(body): Json<StopBody>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(
+            &id,
+            Request::StopVm {
+                name,
+                force: body.force,
+            },
+            ACTION_TIMEOUT,
+        )
+        .await?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+struct AttachBody {
+    bridge: String,
+    #[serde(default)]
+    nic: usize,
+}
+
+async fn attach_vm(
+    State(app): State<Arc<AppState>>,
+    Path((id, name)): Path<(String, String)>,
+    Json(body): Json<AttachBody>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(
+            &id,
+            Request::AttachVm {
+                name,
+                bridge: body.bridge,
+                nic: body.nic,
+            },
+            ACTION_TIMEOUT,
+        )
+        .await?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+struct IsoBody {
+    iso: Option<String>,
+}
+
+async fn set_vm_iso(
+    State(app): State<Arc<AppState>>,
+    Path((id, name)): Path<(String, String)>,
+    Json(body): Json<IsoBody>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let iso = body.iso.clone();
+    let value = app
+        .manager
+        .request(
+            &id,
+            Request::SetVmIso {
+                name,
+                iso: body.iso,
+            },
+            ACTION_TIMEOUT,
+        )
+        .await?;
+    if iso.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false) {
+        if let Some(path) = value.get("iso").and_then(|v| v.as_str()) {
+            app.manager.remember_iso(path).await;
+        }
+    }
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+struct DeleteVmQuery {
+    keep_disk: Option<bool>,
+}
+
+async fn delete_vm(
+    State(app): State<Arc<AppState>>,
+    Path((id, name)): Path<(String, String)>,
+    Query(query): Query<DeleteVmQuery>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(
+            &id,
+            Request::DelVm {
+                name,
+                keep_disk: query.keep_disk.unwrap_or(false),
+            },
+            ACTION_TIMEOUT,
+        )
+        .await?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+struct SerialQuery {
+    tail: Option<usize>,
+}
+
+async fn vm_serial(
+    State(app): State<Arc<AppState>>,
+    Path((id, name)): Path<(String, String)>,
+    Query(query): Query<SerialQuery>,
+) -> ApiResult<Response> {
+    require_id(&id)?;
+    let max = query.tail.unwrap_or(20_000).clamp(1_024, 200_000);
+    let text = app.manager.serial_tail(&id, &name, max).await?;
+    Ok((
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        text,
+    )
+        .into_response())
+}
+
+/* ---------------- snapshots de VM ---------------- */
+
+async fn list_snapshots(
+    State(app): State<Arc<AppState>>,
+    Path((id, name)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(&id, Request::ListSnapshots { name }, ACTION_TIMEOUT)
+        .await?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+struct SnapBody {
+    name: String,
+}
+
+async fn create_snapshot(
+    State(app): State<Arc<AppState>>,
+    Path((id, vm)): Path<(String, String)>,
+    Json(body): Json<SnapBody>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(
+            &id,
+            Request::SnapshotVm {
+                name: vm,
+                snapshot: body.name,
+            },
+            Duration::from_secs(40),
+        )
+        .await?;
+    Ok(Json(value))
+}
+
+async fn restore_snapshot(
+    State(app): State<Arc<AppState>>,
+    Path((id, vm, snap)): Path<(String, String, String)>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(
+            &id,
+            Request::RestoreVm {
+                name: vm,
+                snapshot: snap,
+            },
+            Duration::from_secs(40),
+        )
+        .await?;
+    Ok(Json(value))
+}
+
+async fn delete_snapshot(
+    State(app): State<Arc<AppState>>,
+    Path((id, vm, snap)): Path<(String, String, String)>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(
+            &id,
+            Request::DelSnapshot {
+                name: vm,
+                snapshot: snap,
+            },
+            Duration::from_secs(40),
+        )
+        .await?;
+    Ok(Json(value))
+}
+
+/* ---------------- backup de disco (qcow2) ---------------- */
+
+fn safe_vm(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 24
+        && !name.contains('/')
+        && !name.contains("..")
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+}
+
+async fn disk_of(
+    app: &AppState,
+    id: &str,
+    name: &str,
+) -> Result<PathBuf, ApiError> {
+    if !safe_vm(name) {
+        return Err(anyhow::anyhow!("nombre de VM inválido").into());
+    }
+    let dir = app.manager.lab_dir(id).await?;
+    let path = dir.join("vms").join(name).join("disk.qcow2");
+    if !path.is_file() {
+        return Err(anyhow::anyhow!("la VM {name} no tiene disco").into());
+    }
+    Ok(path)
+}
+
+async fn download_disk(
+    State(app): State<Arc<AppState>>,
+    Path((id, name)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    app.auth.touch();
+    require_id(&id)?;
+    let state = app.manager.state(&id).await?;
+    if let Some(vm) = state.vms.iter().find(|v| v.name == name) {
+        if vm.state == "running" {
+            return Err(anyhow::anyhow!("detén la VM antes de descargar su disco").into());
+        }
+    } else {
+        return Err(anyhow::anyhow!("la VM {name} no existe").into());
+    }
+    let path = disk_of(&app, &id, &name).await?;
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|e| anyhow::anyhow!("leyendo disco: {e}"))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{name}.qcow2\""),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn upload_disk(
+    State(app): State<Arc<AppState>>,
+    Path((id, name)): Path<(String, String)>,
+    body: Body,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    require_id(&id)?;
+    if !safe_vm(&name) {
+        return Err(anyhow::anyhow!("nombre de VM inválido").into());
+    }
+    let state = app.manager.state(&id).await?;
+    match state.vms.iter().find(|v| v.name == name) {
+        Some(vm) if vm.state == "running" => {
+            return Err(anyhow::anyhow!("detén la VM antes de restaurar su disco").into())
+        }
+        Some(_) => {}
+        None => return Err(anyhow::anyhow!("la VM {name} no existe").into()),
+    }
+    let path = disk_of(&app, &id, &name).await?;
+    let tmp = path.with_extension("qcow2.upload");
+    let _ = tokio::fs::remove_file(&tmp).await;
+    let mut file = tokio::fs::File::create(&tmp)
+        .await
+        .map_err(|e| anyhow::anyhow!("creando temporal: {e}"))?;
+    let mut stream = body.into_data_stream();
+    let mut total: u64 = 0;
+    let mut header = Vec::new();
+    let max: u64 = 600 * 1024 * 1024 * 1024;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| anyhow::anyhow!("subiendo disco: {e}"))?;
+        if header.len() < 4 && chunk.len() >= 4 - header.len() {
+            let need = 4 - header.len();
+            header.extend_from_slice(&chunk[..need.min(chunk.len())]);
+        }
+        total += chunk.len() as u64;
+        if total > max {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(anyhow::anyhow!("disco demasiado grande").into());
+        }
+        file.write_all(&chunk)
+            .await
+            .map_err(|e| anyhow::anyhow!("escribiendo disco: {e}"))?;
+    }
+    file.flush().await.ok();
+    drop(file);
+    if header != b"QFI\xfb" {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(anyhow::anyhow!("el archivo no es un disco qcow2 válido").into());
+    }
+    tokio::fs::rename(&tmp, &path)
+        .await
+        .map_err(|e| anyhow::anyhow!("reemplazando disco: {e}"))?;
+    Ok(Json(json!({ "name": name, "bytes": total, "restored": true })))
+}
+
+/* ---------------- WebSockets ---------------- */
+
+async fn ws_lab_shell(
+    ws: WebSocketUpgrade,
+    State(app): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    require_id(&id).ok();
+    app.auth.touch();
+    let dir = match app.manager.lab_dir(&id).await {
+        Ok(d) => d,
+        Err(err) => return (StatusCode::NOT_FOUND, err.to_string()).into_response(),
+    };
+    ws.on_upgrade(move |socket| async move {
+        bridge_unix(socket, dir.join("shell.sock"), app).await;
+    })
+}
+
+async fn ws_vm_serial(
+    ws: WebSocketUpgrade,
+    State(app): State<Arc<AppState>>,
+    Path((id, name)): Path<(String, String)>,
+) -> Response {
+    if require_id(&id).is_err() || !safe_vm(&name) {
+        return (StatusCode::BAD_REQUEST, "parámetros inválidos").into_response();
+    }
+    app.auth.touch();
+    let dir = match app.manager.lab_dir(&id).await {
+        Ok(d) => d,
+        Err(err) => return (StatusCode::NOT_FOUND, err.to_string()).into_response(),
+    };
+    let sock = dir.join("vms").join(&name).join("term.sock");
+    if !sock.exists() {
+        return (
+            StatusCode::CONFLICT,
+            "la VM no está en ejecución (consola serial no disponible)",
+        )
+            .into_response();
+    }
+    ws.on_upgrade(move |socket| async move {
+        bridge_unix(socket, sock, app).await;
+    })
+}
+
+async fn ws_vm_vnc(
+    ws: WebSocketUpgrade,
+    State(app): State<Arc<AppState>>,
+    Path((id, name)): Path<(String, String)>,
+) -> Response {
+    if require_id(&id).is_err() || !safe_vm(&name) {
+        return (StatusCode::BAD_REQUEST, "parámetros inválidos").into_response();
+    }
+    app.auth.touch();
+    let dir = match app.manager.lab_dir(&id).await {
+        Ok(d) => d,
+        Err(err) => return (StatusCode::NOT_FOUND, err.to_string()).into_response(),
+    };
+    let sock = dir.join("vms").join(&name).join("vnc.sock");
+    if !sock.exists() {
+        return (
+            StatusCode::CONFLICT,
+            "la VM no está en ejecución (VNC no disponible)",
+        )
+            .into_response();
+    }
+    ws.on_upgrade(move |socket| async move {
+        bridge_unix(socket, sock, app).await;
+    })
+}
+
+async fn ws_host_shell(
+    ws: WebSocketUpgrade,
+    State(app): State<Arc<AppState>>,
+) -> Response {
+    app.auth.touch();
+    ws.on_upgrade(move |socket| async move {
+        host_shell_session(socket, app).await;
+    })
+}
+
+/// Puente bidireccional WebSocket ↔ socket Unix (shell del lab, serial, VNC).
+async fn bridge_unix(mut ws: WebSocket, path: PathBuf, app: Arc<AppState>) {
+    let stream = match tokio::net::UnixStream::connect(&path).await {
+        Ok(s) => s,
+        Err(err) => {
+            let _ = ws
+                .send(Message::Text(
+                    format!("\r\n[netlab] no se pudo abrir la terminal: {err}\r\n").into(),
+                ))
+                .await;
+            let _ = ws.close().await;
+            return;
+        }
+    };
+    let (mut rd, mut wr) = stream.into_split();
+    let (mut ws_tx, mut ws_rx) = ws.split();
+    let mut buf = vec![0u8; 16384];
+    loop {
+        tokio::select! {
+            res = rd.read(&mut buf) => {
+                match res {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if ws_tx.send(Message::Binary(buf[..n].to_vec().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            msg = ws_rx.next() => {
+                match msg {
+                    Some(Ok(Message::Text(text))) => {
+                        if wr.write_all(text.as_bytes()).await.is_err() { break; }
+                        app.auth.touch();
+                    }
+                    Some(Ok(Message::Binary(data))) => {
+                        if wr.write_all(&data).await.is_err() { break; }
+                        app.auth.touch();
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+        }
+    }
+    let _ = ws_tx.send(Message::Close(None)).await;
+}
+
+/// Terminal interactiva en el HOST (fuera del aislamiento), solo tras
+/// confirmación explícita en la UI y con token válido.
+async fn host_shell_session(mut ws: WebSocket, app: Arc<AppState>) {
+    use std::io::{Read as _, Write as _};
+    let env = crate::pty::shell_env("host:\\w\\$ ");
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    let spawn = tokio::task::spawn_blocking(move || {
+        crate::pty::spawn_shell(
+            "bash",
+            &["--noprofile", "--norc", "-i"],
+            &env,
+            Some(std::path::Path::new(&home)),
+        )
+    })
+    .await;
+    let pty = match spawn {
+        Ok(Ok(p)) => p,
+        Ok(Err(err)) => {
+            let _ = ws
+                .send(Message::Text(
+                    format!("\r\n[netlab] no se pudo iniciar el shell del host: {err}\r\n").into(),
+                ))
+                .await;
+            let _ = ws.close().await;
+            return;
+        }
+        Err(_) => return,
+    };
+    let pid = pty.child.id() as i32;
+    let banner = "\r\n\x1b[33m[AVISO] Shell del HOST (fuera del netns del laboratorio).\x1b[0m\r\nEscribe 'exit' para cerrar.\r\n\r\n";
+    if ws
+        .send(Message::Text(banner.to_string().into()))
+        .await
+        .is_err()
+    {
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+        return;
+    }
+
+    let mut reader = match pty.master.try_clone() {
+        Ok(f) => f,
+        Err(_) => return,
+    };
+    let mut writer = match pty.master.try_clone() {
+        Ok(f) => f,
+        Err(_) => return,
+    };
+    let mut child = pty.child;
+
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if out_tx.blocking_send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+    });
+    let (in_tx, mut in_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
+    std::thread::spawn(move || {
+        while let Some(data) = in_rx.blocking_recv() {
+            if writer.write_all(&data).is_err() {
+                break;
+            }
+        }
+    });
+
+    let (mut ws_tx, mut ws_rx) = ws.split();
+    loop {
+        tokio::select! {
+            chunk = out_rx.recv() => {
+                match chunk {
+                    Some(c) => {
+                        if ws_tx.send(Message::Binary(c.into())).await.is_err() { break; }
+                    }
+                    None => break,
+                }
+            }
+            msg = ws_rx.next() => {
+                match msg {
+                    Some(Ok(Message::Text(text))) => {
+                        if in_tx.send(text.as_bytes().to_vec()).await.is_err() { break; }
+                        app.auth.touch();
+                    }
+                    Some(Ok(Message::Binary(data))) => {
+                        if in_tx.send(data.to_vec()).await.is_err() { break; }
+                        app.auth.touch();
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+        }
+    }
+    drop(in_tx);
+    let _ = ws_tx.send(Message::Close(None)).await;
+    let _ = tokio::task::spawn_blocking(move || {
+        unsafe {
+            libc::kill(pid, libc::SIGHUP);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(800);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                _ if std::time::Instant::now() > deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                _ => std::thread::sleep(std::time::Duration::from_millis(40)),
+            }
+        }
+    })
+    .await;
+}

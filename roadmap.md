@@ -1,0 +1,174 @@
+# NetLab Workstation — Roadmap
+
+> Laboratorio de redes local con aislamiento real: cada laboratorio vive en su propio
+> *user namespace + network namespace*. La aplicación solo ve y administra las
+> interfaces que ella crea. El host no se toca salvo autorización explícita.
+
+## Visión
+
+Una estación de trabajo para prácticas de redes con VMs KVM, topología visual en vivo,
+L2 real (bridges, veth, VLAN 802.1Q, taps) y terminal dentro del laboratorio.
+
+- **Stack:** Rust + Axum, frontend HTML/CSS/JS embebido en el binario.
+- **Puerto:** `127.0.0.1:8787`.
+- **Estado:** `~/.netlab-workstation` (en producción: `/home/netlab/.netlab-workstation`).
+- **Aislamiento:** `unshare -Urnm` por laboratorio; supervisor propio por lab.
+- **VMs:** QEMU directo dentro del netns (sin libvirt ni virt-manager).
+- **Sin Docker:** el daemon y el grupo `docker` quedan fuera del diseño.
+
+## Decisiones de arquitectura
+
+| Tema | Decisión |
+|---|---|
+| Unidad de aislamiento | Un supervisor por laboratorio dentro de user+net+mount namespace |
+| Comunicación | Backend ⇄ supervisor por socket Unix con JSON por línea |
+| Interfaz de red | `ip` (netlink), `sysfs` remontado para no filtrar nombres del host |
+| Hipervisor | `qemu-system-x86_64` con `-accel kvm:tcg`, un tap por NIC, serial multiplexado, QMP y VNC sobre sockets Unix |
+| Frontend | Un solo binario con assets embebidos (`rust-embed`); xterm.js y noVNC vendorizados; topología con nodos arrastrables y posición persistida por lab en `localStorage` |
+| Persistencia | Labs en memoria + discos qcow2, ajustes, ISOs recientes e instantáneas de topología en `~/.netlab-workstation` |
+| Privilegios | Root solo en instalación y en el helper de uplink (`sudo -n` acotado por sudoers) |
+| Auth | Bind localhost + token de sesión rotativo, CSRF, CSP estricta y caducidad por inactividad |
+| Consolas | Paneles flotantes (mover, redimensionar, cerrar, z-order) con xterm.js sobre PTY/WebSocket (lab, host, serial) y noVNC sobre proxy WebSocket→VNC |
+| Plugins | Directorios locales con `plugin.json` + ejecutable; el backend los lanza sin shell con contexto JSON/env, captura salida, impone timeout/cancelación por grupo de procesos y los expone por API y vista propia; nunca se descargan de la red |
+| Contenedores | Podman rootless **no incluido** (Fase 3 «si se aprueba»; no aprobado) |
+
+## Fase 0 — MVP (implementado; pendiente probar el instalador en una instalación real)
+
+Objetivo: crear labs aislados, conectar VMs entre sí y ver los nodos.
+
+- [x] Roadmap y estructura del proyecto
+- [x] Backend Axum con API REST y assets embebidos
+- [x] Supervisor por laboratorio (`unshare -Urnm`, sysfs fresco, `lo`)
+- [x] Bridge por defecto `lab0` y creación de bridges
+- [x] Veth y VLAN 802.1Q dentro del lab
+- [x] VMs KVM: alta por ISO, disco qcow2, arranque/parada, tap al bridge
+- [x] Conexión de VMs al mismo bridge (comunicación L2)
+- [x] Topología SVG en vivo (polling 2 s) + inspector de nodos
+- [x] Consola serial de la VM (lectura del log)
+- [x] Preflight del sistema (unshare, KVM, qemu, módulos)
+- [ ] Instalador systemd con usuario `netlab` (script `install.sh` listo y con sintaxis validada; falta probarlo en una instalación real)
+- [x] README y guía de uso
+
+Criterios de aceptación del MVP:
+
+1. `cargo run -- serve` arranca en `127.0.0.1:8787` sin privilegios.
+2. Crear un lab levanta un supervisor y la UI no muestra interfaces del host.
+3. Crear dos VMs y conectarlas a `lab0` las deja en la misma L2. _(verificado a nivel de taps esclavizados al mismo bridge; falta prueba con un ISO arrancando invitados)_
+4. La topología refleja bridges, VMs y enlaces en ≤ 2 s. _(verificado con polling de 2 s en la UI)_
+5. Detener/eliminar el lab no deja QEMU, taps ni netns vivos.
+
+## Fase 1 — L2 completo y operación (parcial)
+
+> Lo esencial de L2 (múltiples bridges, veth, VLAN, conexión de VM a bridge desde el
+> inspector) está operativo. La persistencia de laboratorios entre reinicios del backend
+> y el resto de extras (estadísticas, rutas/ARP/DNS, plantillas de nodos, auditoría
+> persistente) siguen pendientes.
+
+- Persistencia de laboratorios entre reinicios del backend (reconciliación de procesos).
+- Múltiples bridges y conexión de VM a bridge desde el inspector.
+- Veth entre bridges, VLAN trunks, puertos trunk/access.
+- Estadísticas de tráfico (bytes/paquetes, sparklines).
+- Tabla de rutas, vecinos ARP y DNS del lab.
+- Plantillas de nodos: router, switch, PC Linux.
+- Consola serial mejorada (auto-scroll, descarga, expulsar ISO).
+- Auditoría persistente y visor de eventos.
+
+## Fase 2 — Uplink, terminal y seguridad (implementada)
+
+- [x] Uplink autorizado: subcomando oculto `uplink-helper` ejecutado con `sudo -n`; crea
+      veth host↔netns (`10.213.<hash>.0/30`), ruta por defecto en el lab y NAT opcional
+      (iptables masquerade/forward). Valida root, PID del supervisor del lab, id e ifname.
+      Estado en `/run/netlab-uplink/<lab>.json`; se limpia al borrar el lab.
+- [x] Regla sudoers `NOPASSWD` limitada a `uplink-helper *` (instalada por `install.sh`).
+- [x] Terminal PTY interactiva del lab (`/ws/labs/{id}/shell`) y del host
+      (`/ws/host/shell?confirm=host`, con casilla + confirmación en la UI).
+- [x] Token de sesión por arranque en `<home>/session.token` (0600), inyectado en
+      `index.html`; CSRF (`Origin`/`Sec-Fetch-Site`), CSP estricta sin inline,
+      `X-Frame-Options`, `nosniff`, `no-store`; caducidad por inactividad con rotación de token.
+- [x] Hardening systemd (`ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp`,
+      `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`,
+      `RestrictNamespaces=~user net mount`, `ProtectKernel*`, `ProtectControlGroups`,
+      `ProtectClock`, `UMask=0077`; `NoNewPrivileges=no` solo por el `sudo -n` del helper).
+- [x] Export/import de laboratorios (JSON, con avisos) y backup/restauración de discos
+      qcow2 desde el inspector (descarga con token, subida validando firma qcow2).
+- [x] ISOs recordadas entre reinicios + directorio configurable con desplegable.
+
+## Fase 3 — Laboratorio avanzado (implementada; contenedores no aprobados)
+
+- [x] Múltiples NICs por VM (hasta 8) con bridge y MAC configurables; mover NICs entre
+      bridges desde el inspector; un tap por NIC.
+- [x] VNC/noVNC: QEMU expone `-vnc unix:<vm>/vnc.sock`, proxy WebSocket del backend y
+      cliente noVNC embebido en un panel flotante (ver Fase 3.1).
+- [x] Cloud-init NoCloud (seed `cidata` con `xorriso`) y plantillas de VM (PC mínimo,
+      doble NIC, servidor cloud-init).
+- [x] Instantáneas de VM: en caliente vía QMP→HMP (`savevm`/`loadvm`/`delvm`) y en frío
+      con `qemu-img snapshot`; gestor en el inspector.
+- [x] Instantáneas de topología: guardar/listar/restaurar en un laboratorio nuevo.
+- [x] Tests de integración (`tests/integration.rs`) con laboratorios descartables.
+- [ ] Contenedores rootless (Podman) dentro del netns: **no incluido**; requiere
+      aprobación explícita y no se ha aprobado.
+
+## Fase 3.1 — Paneles flotantes y nodos movibles (implementada)
+
+- [x] Terminales (shell del lab, shell del host, consola serial y VNC) como paneles
+      flotantes independientes: arrastre por cabecera, redimensionado, z-order al
+      enfocar, cierre con × y varios abiertos a la vez.
+- [x] Los paneles siguen visibles al cambiar de vista; al cambiar de laboratorio se
+      cierran los paneles del lab anterior (lab/serial/VNC) y se conserva el shell del host.
+- [x] Nodos de topología (VMs, bridges e interfaces) arrastrables con posiciones libres
+      por laboratorio, aristas que siguen al nodo, clic sin arrastre para seleccionar,
+      persistencia en `localStorage` y botón ⟲ para restablecer la disposición.
+- [x] Pan/zoom del lienzo y polling de 2 s siguen funcionando sin devolver los nodos a
+      su posición automática.
+
+## Fase 3.2 — Plugins de integración (implementada)
+
+- [x] Sistema de plugins en `src/plugins.rs`: descubrimiento en `NETLAB_PLUGINS_DIR`,
+      `<home>/plugins` y `plugins/` del cwd; manifiesto `plugin.json` con `id`, `name`,
+      `version`, `description`, `entry`, `targets` (`lab`/`interface`/`bridge`/`vm`),
+      `requires` (comandos en `PATH`) y `actions` con `timeout_secs` (`0` = sin límite).
+- [x] Validación de manifiestos y del `entry` (relativo, dentro del plugin, ejecutable);
+      plugins inválidos o con requisitos ausentes se listan como no disponibles con sus
+      problemas.
+- [x] Ejecución como proceso hijo sin shell, en sesión/grupo propio (`setsid`), con
+      contexto JSON por stdin y variables `NETLAB_*`; salida stdout/stderr capturada
+      (64 KiB por flujo, con marca de truncado), jobs en memoria (máx. 60) y estados
+      `running`/`succeeded`/`failed`/`timeout`/`cancelled`.
+- [x] Cancelación por grupo de procesos (SIGTERM → SIGKILL tras 1,5 s), cancelación de
+      los jobs del laboratorio al borrarlo y de todos al apagar el backend; registro en
+      auditoría del lab (`plugin:<id>/<acción>`).
+- [x] API autenticada: `GET /api/plugins`, `POST /api/plugins/{id}/run`,
+      `GET /api/plugins/jobs[?lab_id=]`, `GET /api/plugins/jobs/{job_id}`,
+      `POST /api/plugins/jobs/{job_id}/cancel`.
+- [x] Vista *Plugins* en la UI: tarjetas con descripción, requisitos, selector de
+      objetivo, acciones, ejecuciones del laboratorio con salida en vivo, cancelación y
+      refresco de objetivos al cambiar la topología.
+- [x] Plugin de prueba `plugins/wireshark`: `open` (tcpdump en el netns vía
+      `nsenter -U -n --preserve-credentials` → `wireshark -k -i -`), `capture`
+      (captura de 5 s a `.pcap` en el lab) y `diagnose` (herramientas, sesión gráfica,
+      enlaces del netns y taps de VM); objetivos lab/interface/bridge/vm.
+- [x] `install.sh` copia los plugins del repo a `/home/netlab/.netlab-workstation/plugins`.
+- [x] Tests de integración del sistema de plugins y del plugin Wireshark; documentación
+      en README (manifiesto, API, seguridad y limitaciones de la GUI en systemd).
+- [ ] Firma/hashes y aislamiento sandbox de plugins (no incluido: los plugins locales
+      confían en el usuario del servicio, igual que el shell del host).
+
+## No objetivos
+
+- Tocar `wlan0`, `br0` o las VMs del host.
+- Usar el daemon de Docker o libvirt del sistema.
+- Depender de internet para la UI (assets y fuentes del sistema).
+- Exponer la API fuera de `127.0.0.1`.
+
+## Riesgos conocidos
+
+- Userns deshabilitados o módulos `veth`/`8021q` ausentes → preflight lo detecta.
+- ISO sin soporte de consola serial → se requerirá VNC en fase 3.
+- Un QEMU huérfano mantendría el netns vivo → `PR_SET_PDEATHSIG` (desde un hilo lanzador
+  persistente, no desde el hilo efímero de la petición) + parada explícita.
+- `NoNewPrivileges=yes` impediría que `sudo -n` ejecutase el helper de uplink; el
+  servicio lo deja en `no` y compensa con usuario sin privilegios, `ProtectSystem=strict`
+  y una regla sudoers limitada al subcomando `uplink-helper`.
+- El instalador systemd aún no se ha probado en una instalación real como root en esta
+  máquina (el flujo de desarrollo sí se ha probado con `NETLAB_HOME` temporal).
+- Kernel actualizado sin reiniciar → módulos no coinciden (el preflight avisa).

@@ -1,0 +1,107 @@
+use anyhow::{bail, Context, Result};
+use std::ffi::CStr;
+use std::fs::{File, OpenOptions};
+use std::os::fd::FromRawFd;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+
+/// Sesión sobre una pseudo-terminal (PTY) con un proceso hijo interactivo.
+/// El proceso muere con el padre gracias a PR_SET_PDEATHSIG.
+pub struct Pty {
+    pub master: File,
+    pub child: Child,
+}
+
+pub fn spawn_shell(
+    program: &str,
+    args: &[&str],
+    envs: &[(&str, String)],
+    cwd: Option<&Path>,
+) -> Result<Pty> {
+    let master_fd = unsafe {
+        libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC)
+    };
+    if master_fd < 0 {
+        bail!(
+            "posix_openpt falló: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    if unsafe { libc::grantpt(master_fd) } != 0 || unsafe { libc::unlockpt(master_fd) } != 0 {
+        let err = std::io::Error::last_os_error();
+        unsafe { libc::close(master_fd) };
+        bail!("no se pudo preparar la PTY: {err}");
+    }
+    let mut name = [0 as libc::c_char; 128];
+    if unsafe { libc::ptsname_r(master_fd, name.as_mut_ptr(), name.len()) } != 0 {
+        let err = std::io::Error::last_os_error();
+        unsafe { libc::close(master_fd) };
+        bail!("ptsname_r falló: {err}");
+    }
+    let slave_path = unsafe { CStr::from_ptr(name.as_ptr()) }
+        .to_str()
+        .context("ruta de PTY no UTF-8")?
+        .to_string();
+    let slave = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&slave_path)
+        .with_context(|| format!("abriendo {slave_path}"))?;
+
+    let ws = libc::winsize {
+        ws_row: 40,
+        ws_col: 120,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    unsafe {
+        libc::ioctl(master_fd, libc::TIOCSWINSZ, &ws);
+    }
+
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    cmd.stdin(Stdio::from(slave.try_clone()?))
+        .stdout(Stdio::from(slave.try_clone()?))
+        .stderr(Stdio::from(slave));
+
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            libc::ioctl(0, libc::TIOCSCTTY, 0);
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            Ok(())
+        });
+    }
+
+    let child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(err) => {
+            unsafe { libc::close(master_fd) };
+            bail!("no se pudo ejecutar {program}: {err}");
+        }
+    };
+    drop(cmd);
+    let master = unsafe { File::from_raw_fd(master_fd) };
+    Ok(Pty { master, child })
+}
+
+/// Entorno mínimo para un shell interactivo legible sin emulador completo.
+pub fn shell_env(prompt: &str) -> Vec<(&'static str, String)> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    let user = std::env::var("USER").unwrap_or_else(|_| "netlab".into());
+    vec![
+        ("TERM", "dumb".to_string()),
+        ("PS1", prompt.to_string()),
+        ("PROMPT_COMMAND", String::new()),
+        ("HOME", home),
+        ("USER", user),
+        ("LANG", "C.UTF-8".to_string()),
+    ]
+}

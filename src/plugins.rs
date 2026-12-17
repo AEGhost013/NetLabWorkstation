@@ -1,0 +1,815 @@
+//! Plugins de integración: ejecutan herramientas del host (Wireshark, etc.)
+//! con el contexto de un laboratorio.
+//!
+//! Cada plugin es un directorio con `plugin.json` y un ejecutable. El backend
+//! lo lanza como proceso hijo (nunca a través de un shell), le pasa el contexto
+//! por variables de entorno y JSON en stdin, y guarda la salida y el estado de
+//! la ejecución como un "job" consultable desde la UI.
+//!
+//! Los plugins corren FUERA del aislamiento del laboratorio, con los permisos
+//! del usuario del servicio; por eso solo se cargan desde directorios locales
+//! controlados por el usuario y su ejecución exige token y CSRF como el resto
+//! de la API.
+
+use crate::protocol::LabState;
+use anyhow::{anyhow, bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const MAX_OUTPUT: usize = 64 * 1024;
+const MAX_JOBS: usize = 60;
+const KILL_GRACE: Duration = Duration::from_millis(1500);
+const ALLOWED_TARGETS: [&str; 4] = ["lab", "interface", "vm", "bridge"];
+const DEFAULT_TIMEOUT_SECS: u64 = 30;
+
+#[derive(Debug, Clone)]
+pub struct JobContext {
+    pub lab_id: String,
+    pub lab_name: String,
+    pub lab_dir: PathBuf,
+    pub supervisor_pid: u32,
+    pub state: LabState,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ActionManifest {
+    id: String,
+    label: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default = "default_timeout")]
+    timeout_secs: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct Manifest {
+    id: String,
+    name: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    description: String,
+    entry: String,
+    #[serde(default = "default_targets")]
+    targets: Vec<String>,
+    #[serde(default)]
+    actions: Vec<ActionManifest>,
+    #[serde(default)]
+    requires: Vec<String>,
+}
+
+fn default_targets() -> Vec<String> {
+    vec!["lab".to_string()]
+}
+
+fn default_timeout() -> u64 {
+    DEFAULT_TIMEOUT_SECS
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PluginActionInfo {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub timeout_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RequirementInfo {
+    pub name: String,
+    pub found: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PluginInfo {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub targets: Vec<String>,
+    pub actions: Vec<PluginActionInfo>,
+    pub requirements: Vec<RequirementInfo>,
+    pub available: bool,
+    pub problems: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct LoadedPlugin {
+    info: PluginInfo,
+    dir: PathBuf,
+    entry: PathBuf,
+    manifest: Option<Manifest>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PluginJob {
+    pub id: String,
+    pub plugin_id: String,
+    pub action: String,
+    pub lab_id: String,
+    pub target_kind: String,
+    pub target_name: String,
+    pub state: String,
+    pub exit_code: Option<i32>,
+    pub pid: u32,
+    pub started_at: u64,
+    pub finished_at: Option<u64>,
+    pub duration_ms: Option<u64>,
+    pub stdout: String,
+    pub stderr: String,
+    pub truncated: bool,
+    pub error: Option<String>,
+}
+
+struct JobRecord {
+    job: PluginJob,
+    cancel: bool,
+    timed_out: bool,
+}
+
+type SharedJob = Arc<Mutex<JobRecord>>;
+
+pub struct PluginManager {
+    dirs: Vec<PathBuf>,
+    home: PathBuf,
+    jobs: Mutex<HashMap<String, SharedJob>>,
+}
+
+impl PluginManager {
+    pub fn new(home: &Path) -> Self {
+        Self {
+            dirs: plugin_dirs(home),
+            home: home.to_path_buf(),
+            jobs: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Directorios de plugins activos (para diagnóstico/UI).
+    pub fn dirs(&self) -> Vec<String> {
+        self.dirs
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect()
+    }
+
+    pub fn list(&self) -> Vec<PluginInfo> {
+        self.load_all().into_iter().map(|p| p.info).collect()
+    }
+
+    fn load_all(&self) -> Vec<LoadedPlugin> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for dir in &self.dirs {
+            let Ok(read) = fs::read_dir(dir) else {
+                continue;
+            };
+            let mut entries: Vec<_> = read.filter_map(|e| e.ok()).collect();
+            entries.sort_by_key(|e| e.file_name());
+            for entry in entries {
+                let pdir = entry.path();
+                if !pdir.is_dir() {
+                    continue;
+                }
+                if !pdir.join("plugin.json").is_file() {
+                    continue;
+                }
+                let fallback_id = entry.file_name().to_string_lossy().to_string();
+                let loaded = load_one(&pdir, &fallback_id);
+                if seen.insert(loaded.info.id.clone()) {
+                    out.push(loaded);
+                }
+            }
+        }
+        out.sort_by(|a, b| a.info.name.to_lowercase().cmp(&b.info.name.to_lowercase()));
+        out
+    }
+
+    fn find(&self, plugin_id: &str) -> Result<LoadedPlugin> {
+        self.load_all()
+            .into_iter()
+            .find(|p| p.info.id == plugin_id)
+            .ok_or_else(|| anyhow!("plugin no encontrado: {plugin_id}"))
+    }
+
+    /// Valida y arranca un plugin. Devuelve el job ya en estado `running`.
+    pub fn start_job(
+        &self,
+        plugin_id: &str,
+        action_id: &str,
+        target_kind: &str,
+        target_name: &str,
+        ctx: &JobContext,
+    ) -> Result<PluginJob> {
+        let loaded = self.find(plugin_id)?;
+        let manifest = loaded
+            .manifest
+            .clone()
+            .ok_or_else(|| anyhow!("plugin no disponible: {}", loaded.info.problems.join("; ")))?;
+        if !loaded.info.available {
+            let problems: Vec<&str> = loaded.info.problems.iter().map(|s| s.as_str()).collect();
+            bail!("plugin no disponible: {}", problems.join("; "));
+        }
+        if action_id.is_empty() {
+            bail!("acción requerida");
+        }
+        let action = manifest
+            .actions
+            .iter()
+            .find(|a| a.id == action_id)
+            .ok_or_else(|| anyhow!("acción desconocida del plugin: {action_id}"))?;
+        if !manifest.targets.iter().any(|t| t == target_kind) {
+            bail!("el plugin {} no admite el objetivo «{target_kind}»", manifest.id);
+        }
+
+        let now = now_ms();
+        let job_id = uuid::Uuid::new_v4().simple().to_string();
+        let timeout_secs = action.timeout_secs;
+
+        let mut cmd = Command::new(&loaded.entry);
+        cmd.current_dir(&loaded.dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("NETLAB_HOME", &self.home)
+            .env("NETLAB_PLUGIN_DIR", &loaded.dir)
+            .env("NETLAB_PLUGIN_ID", &manifest.id)
+            .env("NETLAB_PLUGIN_NAME", &manifest.name)
+            .env("NETLAB_PLUGIN_ACTION", &action.id)
+            .env("NETLAB_LAB_ID", &ctx.lab_id)
+            .env("NETLAB_LAB_NAME", &ctx.lab_name)
+            .env("NETLAB_LAB_DIR", &ctx.lab_dir)
+            .env("NETLAB_SUPERVISOR_PID", ctx.supervisor_pid.to_string())
+            .env(
+                "NETLAB_NETNS",
+                format!("/proc/{}/ns/net", ctx.supervisor_pid),
+            )
+            .env("NETLAB_TARGET_KIND", target_kind)
+            .env("NETLAB_TARGET_NAME", target_name);
+
+        // Sesión propia para poder terminar el plugin y sus hijos (tcpdump,
+        // Wireshark...) con un único kill(-pid). Sin PDEATHSIG: el spawn ocurre
+        // en un hilo efímero y mataría al plugin inmediatamente.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+
+        let mut child = cmd.spawn().with_context(|| {
+            format!(
+                "no se pudo ejecutar el plugin {} ({})",
+                manifest.id,
+                loaded.entry.display()
+            )
+        })?;
+        let pid = child.id();
+        let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("plugin sin stdin"))?;
+        let stdout = child.stdout.take().ok_or_else(|| anyhow!("plugin sin stdout"))?;
+        let stderr = child.stderr.take().ok_or_else(|| anyhow!("plugin sin stderr"))?;
+
+        let context = json!({
+            "plugin": {
+                "id": manifest.id,
+                "name": manifest.name,
+                "version": manifest.version,
+                "dir": loaded.dir,
+            },
+            "action": action.id,
+            "home": self.home,
+            "target": { "kind": target_kind, "name": target_name },
+            "lab": {
+                "id": ctx.lab_id,
+                "name": ctx.lab_name,
+                "state_dir": ctx.lab_dir,
+                "supervisor_pid": ctx.supervisor_pid,
+                "netns": format!("/proc/{}/ns/net", ctx.supervisor_pid),
+            },
+            "state": ctx.state,
+        });
+        let context_bytes = serde_json::to_vec_pretty(&context)?;
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&context_bytes);
+            let _ = stdin.write_all(b"\n");
+        });
+
+        let job = PluginJob {
+            id: job_id.clone(),
+            plugin_id: manifest.id.clone(),
+            action: action.id.clone(),
+            lab_id: ctx.lab_id.clone(),
+            target_kind: target_kind.to_string(),
+            target_name: target_name.to_string(),
+            state: "running".to_string(),
+            exit_code: None,
+            pid,
+            started_at: now,
+            finished_at: None,
+            duration_ms: None,
+            stdout: String::new(),
+            stderr: String::new(),
+            truncated: false,
+            error: None,
+        };
+        let shared: SharedJob = Arc::new(Mutex::new(JobRecord {
+            job: job.clone(),
+            cancel: false,
+            timed_out: false,
+        }));
+
+        {
+            let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            jobs.insert(job_id.clone(), Arc::clone(&shared));
+            prune_jobs(&mut jobs);
+        }
+
+        let out_job = Arc::clone(&shared);
+        let out_reader = std::thread::spawn(move || read_stream(stdout, out_job, true));
+        let err_job = Arc::clone(&shared);
+        let err_reader = std::thread::spawn(move || read_stream(stderr, err_job, false));
+
+        let worker = JobWorker {
+            job: Arc::clone(&shared),
+            child,
+            pid,
+            timeout_secs,
+            readers: vec![out_reader, err_reader],
+        };
+        std::thread::spawn(move || worker.run());
+
+        Ok(job)
+    }
+
+    pub fn get_job(&self, job_id: &str) -> Option<PluginJob> {
+        let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        jobs.get(job_id).map(|j| lock_job(j).job.clone())
+    }
+
+    pub fn list_jobs(&self, lab_id: Option<&str>) -> Vec<PluginJob> {
+        let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out: Vec<PluginJob> = jobs
+            .values()
+            .filter_map(|j| {
+                let job = lock_job(j).job.clone();
+                if lab_id.map(|id| job.lab_id == id).unwrap_or(true) {
+                    Some(job)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+        out
+    }
+
+    pub fn cancel_job(&self, job_id: &str) -> Result<PluginJob> {
+        let shared = {
+            let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            jobs.get(job_id).cloned()
+        };
+        let Some(shared) = shared else {
+            bail!("ejecución no encontrada: {job_id}");
+        };
+        {
+            let mut rec = lock_job(&shared);
+            if rec.job.state == "running" {
+                rec.cancel = true;
+                kill_group(rec.job.pid, libc::SIGTERM);
+            }
+            Ok(rec.job.clone())
+        }
+    }
+
+    /// Cancela las ejecuciones en curso de un laboratorio (p. ej. al borrarlo).
+    pub fn cancel_lab(&self, lab_id: &str) {
+        let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        for shared in jobs.values() {
+            let mut rec = lock_job(shared);
+            if rec.job.state == "running" && rec.job.lab_id == lab_id {
+                rec.cancel = true;
+                kill_group(rec.job.pid, libc::SIGTERM);
+            }
+        }
+    }
+
+    /// Termina todas las ejecuciones al apagar el backend.
+    pub fn shutdown_all(&self) {
+        let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        for shared in jobs.values() {
+            let mut rec = lock_job(shared);
+            if rec.job.state == "running" {
+                rec.cancel = true;
+                kill_group(rec.job.pid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+struct JobWorker {
+    job: SharedJob,
+    child: Child,
+    pid: u32,
+    timeout_secs: u64,
+    readers: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl JobWorker {
+    fn run(mut self) {
+        let started = Instant::now();
+        let deadline = if self.timeout_secs > 0 {
+            Some(started + Duration::from_secs(self.timeout_secs))
+        } else {
+            None
+        };
+        let mut term_at: Option<Instant> = None;
+        let mut kill_at: Option<Instant> = None;
+        let mut timed_out = false;
+        let mut wait_error: Option<String> = None;
+        let mut exit_status = None;
+
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => {
+                    exit_status = Some(status);
+                    break;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    wait_error = Some(format!("esperando al plugin: {err}"));
+                    break;
+                }
+            }
+
+            let cancel = lock_job(&self.job).cancel;
+            let expired = deadline.map(|d| Instant::now() >= d).unwrap_or(false);
+            if cancel || expired {
+                if expired && !cancel {
+                    timed_out = true;
+                }
+                if term_at.is_none() {
+                    kill_group(self.pid, libc::SIGTERM);
+                    term_at = Some(Instant::now());
+                } else if kill_at.is_none()
+                    && term_at.map(|t| t.elapsed() >= KILL_GRACE).unwrap_or(false)
+                {
+                    kill_group(self.pid, libc::SIGKILL);
+                    kill_at = Some(Instant::now());
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        if exit_status.is_none() && wait_error.is_some() {
+            kill_group(self.pid, libc::SIGKILL);
+            let _ = self.child.wait();
+        }
+        // Drenar stdout/stderr antes de marcar el job como terminado para que
+        // la UI vea la salida completa en el momento en que cambia el estado.
+        for reader in self.readers {
+            let _ = reader.join();
+        }
+
+        let finished = now_ms();
+        let mut rec = lock_job(&self.job);
+        rec.timed_out = timed_out;
+        rec.job.finished_at = Some(finished);
+        rec.job.duration_ms = Some(finished.saturating_sub(rec.job.started_at));
+        if let Some(status) = exit_status {
+            rec.job.exit_code = status.code();
+            if rec.cancel {
+                rec.job.state = "cancelled".to_string();
+                rec.job.error = Some("ejecución cancelada".to_string());
+            } else if rec.timed_out {
+                rec.job.state = "timeout".to_string();
+                rec.job.error = Some(format!(
+                    "tiempo límite agotado ({} s)",
+                    self.timeout_secs
+                ));
+            } else if status.success() {
+                rec.job.state = "succeeded".to_string();
+            } else {
+                rec.job.state = "failed".to_string();
+                let detail = match status.code() {
+                    Some(code) => format!("el plugin terminó con código {code}"),
+                    None => format!(
+                        "el plugin terminó por la señal {}",
+                        status.signal().unwrap_or(0)
+                    ),
+                };
+                rec.job.error = Some(detail);
+            }
+        } else {
+            rec.job.state = "failed".to_string();
+            rec.job.error = wait_error.or_else(|| Some("no se pudo esperar al plugin".to_string()));
+        }
+    }
+}
+
+fn read_stream<R: Read>(mut reader: R, job: SharedJob, is_stdout: bool) {
+    let mut buf = [0u8; 8192];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                let chunk = String::from_utf8_lossy(&buf[..n]).to_string();
+                let mut rec = lock_job(&job);
+                append_limited(&mut rec.job, &chunk, is_stdout);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+}
+
+fn append_limited(job: &mut PluginJob, chunk: &str, is_stdout: bool) {
+    if job.stdout.len() + job.stderr.len() >= MAX_OUTPUT * 2 {
+        if !chunk.is_empty() {
+            job.truncated = true;
+        }
+        return;
+    }
+    let target = if is_stdout {
+        &mut job.stdout
+    } else {
+        &mut job.stderr
+    };
+    if target.len() >= MAX_OUTPUT {
+        if !chunk.is_empty() {
+            job.truncated = true;
+        }
+        return;
+    }
+    let room = MAX_OUTPUT - target.len();
+    if chunk.len() <= room {
+        target.push_str(chunk);
+        return;
+    }
+    let mut cut = room;
+    while cut > 0 && !chunk.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    target.push_str(&chunk[..cut]);
+    job.truncated = true;
+}
+
+fn lock_job(job: &SharedJob) -> std::sync::MutexGuard<'_, JobRecord> {
+    job.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn kill_group(pid: u32, signal: i32) {
+    if pid == 0 {
+        return;
+    }
+    // El plugin es líder de su propia sesión/grupo (setsid), así que -pid
+    // alcanza tanto al intérprete como a sus hijos.
+    unsafe {
+        libc::kill(-(pid as i32), signal);
+    }
+}
+
+fn prune_jobs(jobs: &mut HashMap<String, SharedJob>) {
+    if jobs.len() <= MAX_JOBS {
+        return;
+    }
+    let mut finished: Vec<(u64, String)> = jobs
+        .iter()
+        .filter_map(|(id, shared)| {
+            let rec = lock_job(shared);
+            if rec.job.finished_at.is_some() {
+                Some((rec.job.started_at, id.clone()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    finished.sort();
+    let remove = jobs.len().saturating_sub(MAX_JOBS);
+    for (_, id) in finished.into_iter().take(remove) {
+        jobs.remove(&id);
+    }
+}
+
+fn plugin_dirs(home: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut push = |path: PathBuf| {
+        let key = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if !dirs.iter().any(|p: &PathBuf| {
+            fs::canonicalize(p).unwrap_or_else(|_| p.clone()) == key
+        }) {
+            dirs.push(path);
+        }
+    };
+    if let Ok(raw) = std::env::var("NETLAB_PLUGINS_DIR") {
+        for part in raw.split(':').map(str::trim).filter(|s| !s.is_empty()) {
+            push(PathBuf::from(part));
+        }
+    } else {
+        push(home.join("plugins"));
+        if let Ok(cwd) = std::env::current_dir() {
+            push(cwd.join("plugins"));
+        }
+    }
+    dirs
+}
+
+fn load_one(dir: &Path, fallback_id: &str) -> LoadedPlugin {
+    let manifest_path = dir.join("plugin.json");
+    let manifest = match fs::read_to_string(&manifest_path)
+        .map_err(anyhow::Error::from)
+        .and_then(|text| serde_json::from_str::<Manifest>(&text).map_err(anyhow::Error::from))
+    {
+        Ok(m) => m,
+        Err(err) => {
+            return LoadedPlugin {
+                info: PluginInfo {
+                    id: fallback_id.to_string(),
+                    name: fallback_id.to_string(),
+                    version: String::new(),
+                    description: String::new(),
+                    targets: Vec::new(),
+                    actions: Vec::new(),
+                    requirements: Vec::new(),
+                    available: false,
+                    problems: vec![format!("plugin.json inválido: {err}")],
+                },
+                dir: dir.to_path_buf(),
+                entry: dir.to_path_buf(),
+                manifest: None,
+            };
+        }
+    };
+
+    let mut problems: Vec<String> = Vec::new();
+    let id = if valid_id(&manifest.id) {
+        manifest.id.clone()
+    } else {
+        problems.push(format!(
+            "id inválido «{}» (usa letras, números, . _ -; máx. 32)",
+            manifest.id
+        ));
+        fallback_id.to_string()
+    };
+    if manifest.name.trim().is_empty() || manifest.name.len() > 64 {
+        problems.push("name debe tener entre 1 y 64 caracteres".to_string());
+    }
+    if manifest.description.chars().count() > 500 {
+        problems.push("description demasiado larga (máx. 500)".to_string());
+    }
+
+    // targets
+    let mut targets = Vec::new();
+    for t in &manifest.targets {
+        if !ALLOWED_TARGETS.contains(&t.as_str()) {
+            problems.push(format!("objetivo no soportado: «{t}»"));
+        } else if !targets.contains(t) {
+            targets.push(t.clone());
+        }
+    }
+    if targets.is_empty() {
+        problems.push("targets debe incluir al menos un objetivo válido".to_string());
+    }
+
+    // actions
+    let mut actions: Vec<PluginActionInfo> = Vec::new();
+    let mut action_ids = HashSet::new();
+    for a in &manifest.actions {
+        if !valid_id(&a.id) {
+            problems.push(format!("id de acción inválido: «{}»", a.id));
+            continue;
+        }
+        if !action_ids.insert(a.id.clone()) {
+            problems.push(format!("acción duplicada: «{}»", a.id));
+            continue;
+        }
+        if a.label.trim().is_empty() {
+            problems.push(format!("la acción «{}» no tiene etiqueta", a.id));
+            continue;
+        }
+        actions.push(PluginActionInfo {
+            id: a.id.clone(),
+            label: a.label.clone(),
+            description: a.description.clone(),
+            timeout_secs: a.timeout_secs,
+        });
+    }
+    if manifest.actions.is_empty() {
+        actions.push(PluginActionInfo {
+            id: "run".to_string(),
+            label: "Ejecutar".to_string(),
+            description: String::new(),
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
+        });
+    }
+
+    // entry
+    let entry_rel = Path::new(&manifest.entry);
+    let safe_entry = !manifest.entry.is_empty()
+        && entry_rel
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)));
+    let entry = if safe_entry {
+        dir.join(entry_rel)
+    } else {
+        problems.push("entry debe ser una ruta relativa dentro del plugin".to_string());
+        dir.to_path_buf()
+    };
+    if safe_entry {
+        match fs::metadata(&entry) {
+            Ok(meta) if !meta.is_file() => {
+                problems.push(format!("entry no es un archivo: {}", manifest.entry));
+            }
+            Ok(meta) => {
+                if meta.permissions().mode() & 0o111 == 0 {
+                    problems.push(format!("entry no es ejecutable: {}", manifest.entry));
+                }
+            }
+            Err(_) => problems.push(format!("no existe el entry: {}", manifest.entry)),
+        }
+    }
+
+    // requires
+    let mut requirements = Vec::new();
+    for name in &manifest.requires {
+        if !valid_command(name) {
+            problems.push(format!("requisito inválido: «{name}»"));
+            continue;
+        }
+        let found = find_in_path(name);
+        if !found {
+            problems.push(format!("falta el requisito «{name}» en PATH"));
+        }
+        requirements.push(RequirementInfo {
+            name: name.clone(),
+            found,
+        });
+    }
+
+    // Si no se declaró `requires` para wireshark, el script aún puede avisar;
+    // aquí solo validamos lo declarado en el manifiesto.
+    let info = PluginInfo {
+        id,
+        name: manifest.name.trim().to_string(),
+        version: manifest.version.clone(),
+        description: manifest.description.clone(),
+        targets,
+        actions,
+        requirements,
+        available: problems.is_empty(),
+        problems,
+    };
+    LoadedPlugin {
+        info,
+        dir: dir.to_path_buf(),
+        entry,
+        manifest: Some(manifest),
+    }
+}
+
+fn valid_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 32
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+}
+
+fn valid_command(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+}
+
+fn find_in_path(name: &str) -> bool {
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(name);
+        if let Ok(meta) = fs::metadata(&candidate) {
+            if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}

@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+# Plugin de prueba de NetLab Workstation: Wireshark sobre el netns de un laboratorio.
+#
+# Contexto que recibe del backend (variables de entorno):
+#   NETLAB_PLUGIN_ACTION   open | capture | diagnose
+#   NETLAB_SUPERVISOR_PID  PID del supervisor del laboratorio (dueño de su userns+netns)
+#   NETLAB_TARGET_KIND     lab | interface | bridge | vm
+#   NETLAB_TARGET_NAME     nombre del objetivo (vacío para lab)
+#   NETLAB_LAB_ID, NETLAB_LAB_DIR, NETLAB_HOME, NETLAB_PLUGIN_DIR
+# y por stdin el JSON con el estado del laboratorio (interfaces, bridges, VMs y taps).
+
+set -euo pipefail
+
+die() {
+  echo "wireshark-plugin: $*" >&2
+  exit 1
+}
+
+ACTION="${NETLAB_PLUGIN_ACTION:-}"
+KIND="${NETLAB_TARGET_KIND:-lab}"
+NAME="${NETLAB_TARGET_NAME:-}"
+SUP_PID="${NETLAB_SUPERVISOR_PID:-}"
+LAB_ID="${NETLAB_LAB_ID:-}"
+LAB_DIR="${NETLAB_LAB_DIR:-}"
+CAPTURE_SECS="${NETLAB_CAPTURE_SECS:-5}"
+
+[ -n "$ACTION" ] || die "falta NETLAB_PLUGIN_ACTION"
+[[ "$SUP_PID" =~ ^[0-9]+$ ]] || die "NETLAB_SUPERVISOR_PID inválido: «${SUP_PID}»"
+[ -n "$LAB_DIR" ] || die "falta NETLAB_LAB_DIR"
+[ -e "/proc/$SUP_PID/ns/net" ] || die "el supervisor $SUP_PID del laboratorio $LAB_ID no está en ejecución"
+
+# Estado del laboratorio por stdin (puede venir vacío si se ejecuta a mano).
+STATE_JSON="$(cat || true)"
+
+# Dentro del netns se entra con el uid mapeado del servicio. --preserve-credentials
+# evita que nsenter intente escribir setgroups (denegado en userns sin privilegios).
+enter_netns() {
+  nsenter -t "$SUP_PID" -U -n --preserve-credentials -- "$@"
+}
+
+resolve_iface() {
+  printf '%s' "$STATE_JSON" | python3 -c '
+import json, sys
+
+kind, name = sys.argv[1], sys.argv[2]
+try:
+    doc = json.load(sys.stdin)
+except Exception as exc:
+    print(f"estado del laboratorio ilegible: {exc}", file=sys.stderr)
+    sys.exit(2)
+# El backend envía el contexto completo; se acepta también el estado suelto.
+state = doc.get("state", doc) if isinstance(doc, dict) else {}
+
+if kind == "lab":
+    print("any")
+elif kind == "interface":
+    if not any(i.get("name") == name for i in state.get("interfaces", [])):
+        print(f"la interfaz {name!r} no existe en el laboratorio", file=sys.stderr)
+        sys.exit(2)
+    print(name)
+elif kind == "bridge":
+    if not any(b.get("name") == name for b in state.get("bridges", [])):
+        print(f"el bridge {name!r} no existe en el laboratorio", file=sys.stderr)
+        sys.exit(2)
+    print(name)
+elif kind == "vm":
+    vm = next((v for v in state.get("vms", []) if v.get("name") == name), None)
+    if vm is None:
+        print(f"la VM {name!r} no existe en el laboratorio", file=sys.stderr)
+        sys.exit(2)
+    nics = vm.get("nics") or []
+    tap = nics[0].get("tap") if nics else vm.get("tap")
+    if not tap:
+        print(f"la VM {name!r} no tiene interfaz tap", file=sys.stderr)
+        sys.exit(2)
+    print(tap)
+else:
+    print(f"objetivo no soportado: {kind}", file=sys.stderr)
+    sys.exit(2)
+' "$KIND" "$NAME"
+}
+
+describe_target() {
+  if [ "$KIND" = "lab" ]; then
+    echo "laboratorio completo (any)"
+  else
+    echo "$KIND $NAME"
+  fi
+}
+
+IFACE="$(resolve_iface)"
+TARGET_DESC="$(describe_target)"
+
+diagnose() {
+  echo "Plugin Wireshark de NetLab — diagnóstico"
+  echo "  Acción:            $ACTION"
+  echo "  Laboratorio:       ${LAB_ID:-?} (${NETLAB_LAB_NAME:-sin nombre})"
+  echo "  Objetivo:          $TARGET_DESC"
+  echo "  Interfaz captura:  $IFACE"
+  echo "  Supervisor PID:    $SUP_PID"
+  echo "  Sesión gráfica:    DISPLAY=${DISPLAY:-<vacío>} WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-<vacío>}"
+  echo
+  echo "Herramientas en PATH:"
+  for tool in python3 nsenter tcpdump wireshark; do
+    if command -v "$tool" >/dev/null 2>&1; then
+      echo "  [OK] $tool -> $(command -v "$tool")"
+    else
+      echo "  [--] $tool no encontrado"
+    fi
+  done
+  if command -v wireshark >/dev/null 2>&1; then
+    echo "  Wireshark: $(wireshark --version 2>/dev/null | head -n 1 || true)"
+  else
+    echo "  Wireshark no está instalado (p. ej. paquete wireshark-qt). «Abrir en Wireshark» fallará; «Captura de prueba» sigue disponible."
+  fi
+  if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    echo "  Aviso: el backend no tiene DISPLAY/WAYLAND_DISPLAY; la GUI no se podrá abrir desde el servicio."
+  fi
+  echo
+  echo "Enlace y direcciones visibles dentro del netns del laboratorio:"
+  if enter_netns ip -brief link 2>&1 | sed 's/^/  /'; then
+    :
+  else
+    echo "  [ERROR] no se pudo entrar al netns del supervisor $SUP_PID (¿mismo usuario que creó el userns?)"
+  fi
+  if [ -n "$STATE_JSON" ]; then
+    echo
+    echo "Taps de VM en el estado del laboratorio:"
+    printf '%s' "$STATE_JSON" | python3 -c '
+import json, sys
+try:
+    doc = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+state = doc.get("state", doc) if isinstance(doc, dict) else {}
+for vm in state.get("vms", []):
+    nics = vm.get("nics") or []
+    taps = [n.get("tap") for n in nics if n.get("tap")] or ([vm.get("tap")] if vm.get("tap") else [])
+    name = vm.get("name", "?")
+    print(f"  {name}: " + (", ".join(taps) if taps else "sin tap"))
+' || true
+  fi
+}
+
+open_wireshark() {
+  command -v wireshark >/dev/null 2>&1 \
+    || die "Wireshark no está instalado en PATH (paquete p. ej. wireshark-qt). Usa «Captura de prueba» para guardar un .pcap."
+  if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    die "el backend no tiene DISPLAY ni WAYLAND_DISPLAY; no puede abrir la ventana de Wireshark. Usa «Captura de prueba» y abre el .pcap manualmente."
+  fi
+
+  local err
+  if ! err="$(enter_netns true 2>&1)"; then
+    die "no se pudo entrar al netns del supervisor $SUP_PID: ${err:-error desconocido}"
+  fi
+
+  echo "NetLab → Wireshark: objetivo $TARGET_DESC"
+  echo "Capturando en la interfaz «$IFACE» dentro del netns de ${LAB_ID:-el laboratorio} (tcpdump → Wireshark)."
+  echo "Cierra la ventana de Wireshark o pulsa «Cancelar» en la UI para terminar."
+  echo
+
+  # Wireshark lee el pcap en directo por stdin. El backend mata al grupo de
+  # procesos completo (tcpdump + wireshark + este script) al cancelar.
+  set +e
+  enter_netns tcpdump -i "$IFACE" -U -s 0 -n -w - | wireshark -k -i -
+  local statuses=("${PIPESTATUS[@]}")
+  set -e
+  local td="${statuses[0]:-0}"
+  local wr="${statuses[1]:-0}"
+  echo
+  if [ "$wr" -eq 0 ]; then
+    echo "Wireshark se cerró; captura finalizada (tcpdump=$td)."
+    return 0
+  fi
+  die "Wireshark terminó con código $wr (tcpdump=$td). Si no hay sesión gráfica accesible, usa «Captura de prueba»."
+}
+
+capture_test() {
+  command -v tcpdump >/dev/null 2>&1 || die "falta tcpdump en PATH"
+  local err
+  if ! err="$(enter_netns true 2>&1)"; then
+    die "no se pudo entrar al netns del supervisor $SUP_PID: ${err:-error desconocido}"
+  fi
+
+  local out_dir="$LAB_DIR/plugin-output/wireshark"
+  mkdir -p "$out_dir"
+  local out="$out_dir/captura-$(date +%Y%m%d-%H%M%S).pcap"
+  echo "Capturando ${CAPTURE_SECS}s en la interfaz «$IFACE» ($TARGET_DESC)…"
+
+  set +e
+  enter_netns timeout --preserve-status -s INT "$CAPTURE_SECS" tcpdump -i "$IFACE" -U -s 0 -w "$out" 2>&1 | sed 's/^/  /'
+  local td="${PIPESTATUS[0]:-0}"
+  set -e
+  # tcpdump sale con 0 tras SIGINT; timeout puede devolver 124/130 en algunas versiones.
+  if [ "$td" -ne 0 ] && [ "$td" -ne 124 ] && [ "$td" -ne 130 ]; then
+    die "tcpdump falló con código $td"
+  fi
+  [ -s "$out" ] || die "la captura no generó datos: $out"
+  chmod 0644 "$out" 2>/dev/null || true
+
+  local packets
+  packets="$(tcpdump -nn -r "$out" 2>/dev/null | wc -l | tr -d ' ')"
+  echo
+  echo "Captura guardada: $out"
+  echo "Paquetes capturados: $packets"
+  if [ "$packets" -gt 0 ]; then
+    echo "Primeras líneas del pcap:"
+    tcpdump -nn -r "$out" 2>/dev/null | head -n 10 | sed 's/^/  /'
+  else
+    echo "No hubo tráfico en la interfaz durante la captura (normal en un laboratorio vacío)."
+  fi
+  echo "Puedes abrir el archivo en Wireshark desde el host: wireshark \"$out\""
+}
+
+case "$ACTION" in
+  open) open_wireshark ;;
+  capture) capture_test ;;
+  diagnose) diagnose ;;
+  *) die "acción desconocida: «$ACTION»" ;;
+esac
