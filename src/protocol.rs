@@ -1,3 +1,9 @@
+//! Tipos compartidos entre backend, supervisor y UI.
+//!
+//! Las peticiones backend → supervisor viajan como JSON por línea sobre un
+//! socket Unix (`Request`), y las respuestas son siempre `RpcResponse`. Los
+//! tipos `LabState`, `VmInfo`, etc. son el contrato que consume el frontend.
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -78,6 +84,7 @@ pub enum Request {
     },
 }
 
+/// Definición de un enlace veth dentro del netns del laboratorio.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct VethSpec {
     #[serde(default)]
@@ -86,6 +93,7 @@ pub struct VethSpec {
     pub peer: String,
 }
 
+/// VLAN 802.1Q creada sobre una interfaz padre del laboratorio.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VlanSpec {
     pub parent: String,
@@ -94,6 +102,7 @@ pub struct VlanSpec {
     pub name: Option<String>,
 }
 
+/// Topología lógica exportable de un laboratorio.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct LabConfig {
     #[serde(default)]
@@ -114,6 +123,7 @@ pub struct NicSpec {
     pub mac: Option<String>,
 }
 
+/// Datos para generar el seed ISO de cloud-init (NoCloud).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CloudInit {
     #[serde(default = "default_ci_user")]
@@ -124,10 +134,12 @@ pub struct CloudInit {
     pub ssh_key: Option<String>,
 }
 
+/// Usuario por defecto creado por cloud-init.
 pub fn default_ci_user() -> String {
     "netlab".to_string()
 }
 
+/// Especificación de alta de una VM (la usan la API, los labs y el import).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VmSpec {
     pub name: String,
@@ -161,6 +173,7 @@ fn default_disk() -> u32 {
     8
 }
 
+/// Respuesta del supervisor a una [`Request`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RpcResponse {
     pub ok: bool,
@@ -171,6 +184,7 @@ pub struct RpcResponse {
 }
 
 impl RpcResponse {
+    /// Respuesta correcta con datos opcionales.
     pub fn ok(data: Option<Value>) -> Self {
         Self {
             ok: true,
@@ -178,6 +192,7 @@ impl RpcResponse {
             error: None,
         }
     }
+    /// Respuesta de error con el mensaje para la UI.
     pub fn err(message: impl Into<String>) -> Self {
         Self {
             ok: false,
@@ -187,6 +202,7 @@ impl RpcResponse {
     }
 }
 
+/// Estado de una interfaz de red visible dentro del netns del laboratorio.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Iface {
     pub name: String,
@@ -200,6 +216,7 @@ pub struct Iface {
     pub tx_bytes: u64,
 }
 
+/// Bridge del laboratorio y puertos actualmente enslazados.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BridgeInfo {
     pub name: String,
@@ -207,6 +224,7 @@ pub struct BridgeInfo {
     pub ports: Vec<String>,
 }
 
+/// NIC de una VM tal como la ve el netns (índice, bridge, tap y MAC).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NicInfo {
     pub index: usize,
@@ -215,6 +233,7 @@ pub struct NicInfo {
     pub mac: String,
 }
 
+/// Estado de una VM para la UI y los plugins.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VmInfo {
     pub name: String,
@@ -238,6 +257,7 @@ pub struct VmInfo {
     pub vnc: bool,
 }
 
+/// Evento de auditoría del laboratorio (acciones RPC y plugins).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditEvent {
     pub ts: u64,
@@ -246,6 +266,7 @@ pub struct AuditEvent {
     pub detail: String,
 }
 
+/// Foto completa del laboratorio: interfaces, bridges, VMs y auditoría.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LabState {
     pub lab_id: String,
@@ -256,6 +277,7 @@ pub struct LabState {
     pub generated_at: u64,
 }
 
+/// Resumen de un laboratorio para la lista lateral.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LabSummary {
     pub id: String,
@@ -264,6 +286,7 @@ pub struct LabSummary {
     pub created_at: u64,
 }
 
+/// Segundos desde la época Unix (0 si el reloj está antes de 1970).
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

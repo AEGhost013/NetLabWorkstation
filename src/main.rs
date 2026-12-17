@@ -1,3 +1,16 @@
+//! NetLab Workstation: laboratorios de red aislados con VMs QEMU/KVM y
+//! topología en vivo.
+//!
+//! Un único binario cumple varios roles:
+//! - `serve`: backend Axum en `127.0.0.1` que sirve la UI embebida y la API.
+//! - `preflight`: comprueba namespaces, KVM, QEMU y módulos del kernel.
+//! - `supervisor` (interno): un proceso por laboratorio dentro de
+//!   `unshare -Urnm` que administra bridges, veth, VLAN, taps, QEMU y serial.
+//! - `uplink-helper` (interno, root vía sudo): crea el uplink autorizado y su NAT.
+//!
+//! La UI (HTML/CSS/JS) se incrusta en el binario con `rust-embed`; no hay
+//! servidor de assets ni runtime de Node en ejecución.
+
 mod assets;
 mod auth;
 mod manager;
@@ -18,6 +31,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing_subscriber::EnvFilter;
 
+/// Argumentos de línea de comandos de NetLab Workstation.
 #[derive(Parser)]
 #[command(
     name = "netlab-workstation",
@@ -25,7 +39,7 @@ use tracing_subscriber::EnvFilter;
     about = "Laboratorios de red aislados con VMs y topología en vivo"
 )]
 struct Cli {
-    /// Directorio de estado (por defecto ~/.netlab-workstation)
+    /// Directorio de estado; `NETLAB_HOME` o `~/.netlab-workstation` por defecto.
     #[arg(long, global = true, env = "NETLAB_HOME")]
     home: Option<PathBuf>,
 
@@ -33,10 +47,12 @@ struct Cli {
     command: Option<Command>,
 }
 
+/// Subcomandos; sin subcomando se asume `serve` en el puerto 8787.
 #[derive(Subcommand)]
 enum Command {
     /// Arranca la interfaz web en 127.0.0.1
     Serve {
+        /// Puerto TCP en loopback (por defecto 8787).
         #[arg(long, default_value_t = 8787)]
         port: u16,
         /// No intentar abrir el navegador
@@ -73,6 +89,7 @@ enum Command {
     },
 }
 
+/// Punto de entrada: despacha el subcomando y espera al cierre ordenado en `serve`.
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
@@ -138,6 +155,7 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
+/// Inicializa los logs con `RUST_LOG` (nivel `info` por defecto).
 fn init_tracing() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let _ = tracing_subscriber::fmt()
@@ -146,6 +164,7 @@ fn init_tracing() {
         .try_init();
 }
 
+/// Resuelve el directorio de estado: `--home`, `NETLAB_HOME` o `~/.netlab-workstation`.
 fn resolve_home(explicit: Option<PathBuf>) -> PathBuf {
     if let Some(path) = explicit {
         return path;
@@ -157,6 +176,9 @@ fn resolve_home(explicit: Option<PathBuf>) -> PathBuf {
     PathBuf::from(home).join(".netlab-workstation")
 }
 
+/// Abre `http://127.0.0.1:<puerto>` en el navegador tras un breve retardo,
+/// cuando el servidor ya debería estar escuchando. Es un mejor esfuerzo: si
+/// `xdg-open` no existe o falla, la app sigue funcionando.
 fn open_browser_later(port: u16) {
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(450));

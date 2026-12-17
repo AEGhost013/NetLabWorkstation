@@ -1,3 +1,11 @@
+//! Ciclo de vida de los laboratorios: creación, RPC al supervisor, ajustes,
+//! exportación/importación, instantáneas de topología y uplink autorizado.
+//!
+//! Cada laboratorio es un proceso supervisor lanzado con `unshare -Urnm` que
+//! vive en su propio user+net namespace. El backend no toca la red del host:
+//! solo habla con el supervisor por un socket Unix (`control.sock`) usando
+//! JSON por línea, y para el uplink invoca el helper privilegiado vía sudo.
+
 use crate::protocol::*;
 use crate::settings::{self, IsoListing, Settings};
 use anyhow::{anyhow, bail, Context, Result};
@@ -11,12 +19,14 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::Mutex;
 
+/// Estado del backend: laboratorios activos y preferencias del usuario.
 pub struct LabManager {
     home: PathBuf,
     labs: Mutex<HashMap<String, LabEntry>>,
     settings: Mutex<Settings>,
 }
 
+/// Datos de ejecución de un laboratorio que necesitan los plugins.
 #[derive(Debug, Clone)]
 pub struct LabRuntime {
     pub id: String,
@@ -25,6 +35,7 @@ pub struct LabRuntime {
     pub supervisor_pid: u32,
 }
 
+/// Laboratorio activo: metadatos, socket RPC y proceso supervisor.
 struct LabEntry {
     name: String,
     dir: PathBuf,
@@ -33,6 +44,7 @@ struct LabEntry {
     created_at: u64,
 }
 
+/// Instantánea persistida de la topología lógica de un laboratorio.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TopologySnapshot {
     pub name: String,
@@ -42,6 +54,7 @@ pub struct TopologySnapshot {
     pub config: LabConfig,
 }
 
+/// Resumen de una instantánea para listarla en la UI.
 #[derive(Debug, Clone, Serialize)]
 pub struct TopologySnapshotSummary {
     pub name: String,
@@ -51,6 +64,7 @@ pub struct TopologySnapshotSummary {
 }
 
 impl LabManager {
+    /// Prepara el directorio de estado (labs e instantáneas) y carga los ajustes.
     pub fn new(home: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(home.join("labs"))
             .with_context(|| format!("creando {}", home.display()))?;
@@ -63,16 +77,19 @@ impl LabManager {
         })
     }
 
+    /// Directorio de estado (`<home>`), usado por plugins y ajustes.
     pub fn home_path(&self) -> &Path {
         &self.home
     }
 
     /* ---------------- ajustes / ISOs ---------------- */
 
+    /// Copia actual de los ajustes persistentes.
     pub async fn settings(&self) -> Settings {
         self.settings.lock().await.clone()
     }
 
+    /// Cambia (o limpia, con `None`/vacío) el directorio de ISOs y lo persiste.
     pub async fn set_iso_dir(&self, raw: Option<String>) -> Result<Settings> {
         let mut guard = self.settings.lock().await;
         let new_dir = match raw {
@@ -89,11 +106,13 @@ impl LabManager {
         Ok(next)
     }
 
+    /// Listado de ISOs del directorio configurado y de las recientes.
     pub async fn iso_listing(&self) -> IsoListing {
         let guard = self.settings.lock().await;
         settings::listing(&guard)
     }
 
+    /// Añade una ISO al principio de las recientes y guarda los ajustes.
     pub async fn remember_iso(&self, path: &str) {
         let mut guard = self.settings.lock().await;
         let mut next = guard.clone();
@@ -105,6 +124,7 @@ impl LabManager {
 
     /* ---------------- laboratorios ---------------- */
 
+    /// Lista los laboratorios ordenados por fecha de creación.
     pub async fn list(&self) -> Vec<LabSummary> {
         let mut labs = self.labs.lock().await;
         let mut out: Vec<LabSummary> = labs
@@ -116,14 +136,18 @@ impl LabManager {
                 created_at: entry.created_at,
             })
             .collect();
-        out.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        out.sort_by_key(|a| a.created_at);
         out
     }
 
+    /// Nombre del laboratorio, si existe.
     pub async fn lab_name(&self, lab_id: &str) -> Option<String> {
         self.labs.lock().await.get(lab_id).map(|e| e.name.clone())
     }
 
+    /// Crea un laboratorio nuevo: valida el nombre, prepara su directorio y
+    /// arranca un supervisor dentro de `unshare -Urnm`, esperando a que
+    /// responda al `Ping` inicial.
     pub async fn create(&self, name: &str) -> Result<LabSummary> {
         let name = name.trim();
         if name.is_empty() || name.len() > 48 {
@@ -137,57 +161,7 @@ impl LabManager {
         std::fs::create_dir_all(dir.join("vms"))?;
         let socket = dir.join("control.sock");
         let log_path = dir.join("supervisor.log");
-        let log = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&log_path)?;
-
-        let exe = std::env::current_exe().context("resolviendo el binario actual")?;
-        let mut cmd = Command::new("unshare");
-        cmd.args(["-Urnm", "--fork", "--kill-child"])
-            .arg(&exe)
-            .args(["supervisor", "--lab", &id, "--socket"])
-            .arg(&socket)
-            .arg("--dir")
-            .arg(&dir)
-            .arg("--parent-pid")
-            .arg(std::process::id().to_string())
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(log.try_clone()?))
-            .stderr(Stdio::from(log));
-
-        unsafe {
-            use std::os::unix::process::CommandExt;
-            cmd.pre_exec(|| {
-                // Si el backend muere, el supervisor (y con él QEMU) muere.
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                Ok(())
-            });
-        }
-
-        let mut child = cmd
-            .spawn()
-            .with_context(|| "no se pudo ejecutar `unshare` (¿está instalado?)")?;
-
-        let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            match rpc(&socket, &Request::Ping, Duration::from_millis(800)).await {
-                Ok(_) => break,
-                Err(err) => {
-                    if let Some(status) = child.try_wait()? {
-                        let tail = read_tail(&log_path, 2000);
-                        bail!("el supervisor terminó al arrancar ({status}): {tail}");
-                    }
-                    if Instant::now() > deadline {
-                        let _ = child.kill();
-                        let tail = read_tail(&log_path, 2000);
-                        bail!("el supervisor no respondió: {err}. Log: {tail}");
-                    }
-                    tokio::time::sleep(Duration::from_millis(120)).await;
-                }
-            }
-        }
+        let child = spawn_supervisor(&id, &dir, &socket, &log_path).await?;
 
         let summary = LabSummary {
             id: id.clone(),
@@ -208,6 +182,7 @@ impl LabManager {
         Ok(summary)
     }
 
+    /// Envía una petición RPC al supervisor del laboratorio y espera su respuesta.
     pub async fn request(
         &self,
         lab_id: &str,
@@ -227,24 +202,22 @@ impl LabManager {
         rpc(&socket, &request, timeout).await
     }
 
+    /// Estado completo del laboratorio (interfaces, bridges, VMs, auditoría).
     pub async fn state(&self, lab_id: &str) -> Result<LabState> {
         let value = self
             .request(lab_id, Request::State, Duration::from_secs(10))
             .await?;
-        Ok(serde_json::from_value(value).context("estado del laboratorio inválido")?)
+        serde_json::from_value(value).context("estado del laboratorio inválido")
     }
 
+    /// Apaga el supervisor, limpia el uplink si lo hubiera y borra el
+    /// directorio del laboratorio (incluidos discos y salidas de plugins).
     pub async fn delete(&self, lab_id: &str) -> Result<()> {
         let entry = self.labs.lock().await.remove(lab_id);
         let Some(mut entry) = entry else {
             bail!("laboratorio no encontrado");
         };
-        let _ = rpc(
-            &entry.socket,
-            &Request::Shutdown,
-            Duration::from_secs(4),
-        )
-        .await;
+        let _ = rpc(&entry.socket, &Request::Shutdown, Duration::from_secs(4)).await;
         if entry.child.try_wait().ok().flatten().is_none() {
             let _ = entry.child.kill();
         }
@@ -252,10 +225,10 @@ impl LabManager {
         // Limpia el posible uplink del lab (mejor esfuerzo; requiere sudo configurado).
         self.cleanup_uplink(lab_id).await;
         let _ = std::fs::remove_dir_all(&entry.dir);
-        let _ = entry;
         Ok(())
     }
 
+    /// Directorio de estado del laboratorio, si está activo.
     pub async fn lab_dir(&self, lab_id: &str) -> Result<PathBuf> {
         let labs = self.labs.lock().await;
         labs.get(lab_id)
@@ -289,6 +262,7 @@ impl LabManager {
         })
     }
 
+    /// Últimos `max` bytes del log serial de una VM.
     pub async fn serial_tail(&self, lab_id: &str, vm: &str, max: usize) -> Result<String> {
         if !safe_component(vm) {
             bail!("nombre de VM inválido");
@@ -300,6 +274,7 @@ impl LabManager {
 
     /* ---------------- export / import ---------------- */
 
+    /// Exporta la topología lógica del laboratorio como JSON autodescriptivo.
     pub async fn export_lab(&self, lab_id: &str) -> Result<serde_json::Value> {
         let name = self
             .lab_name(lab_id)
@@ -325,57 +300,12 @@ impl LabManager {
         config: &LabConfig,
     ) -> Result<(LabSummary, Vec<String>)> {
         let summary = self.create(name).await?;
-        let mut warnings: Vec<String> = Vec::new();
-        let action_timeout = Duration::from_secs(20);
-        let replay: Result<()> = async {
-            for bridge in &config.bridges {
-                if bridge == "lab0" {
-                    continue;
-                }
-                self.request(
-                    &summary.id,
-                    Request::AddBridge {
-                        name: bridge.clone(),
-                    },
-                    action_timeout,
-                )
-                .await
-                .with_context(|| format!("creando bridge {bridge}"))?;
-            }
-            for veth in &config.veths {
-                self.request(
-                    &summary.id,
-                    Request::AddVeth {
-                        name: veth.name.clone(),
-                        peer: veth.peer.clone(),
-                    },
-                    action_timeout,
-                )
-                .await
-                .with_context(|| format!("creando veth {}<->{}", veth.name, veth.peer))?;
-            }
-            for vlan in &config.vlans {
-                self.request(
-                    &summary.id,
-                    Request::AddVlan {
-                        parent: vlan.parent.clone(),
-                        id: vlan.id,
-                        name: vlan.name.clone(),
-                    },
-                    action_timeout,
-                )
-                .await
-                .with_context(|| format!("creando VLAN {}.{}", vlan.parent, vlan.id))?;
-            }
-            Ok(())
-        }
-        .await;
-
-        if let Err(err) = replay {
+        if let Err(err) = self.replay_topology(&summary.id, config).await {
             let _ = self.delete(&summary.id).await;
             return Err(err);
         }
 
+        let mut warnings: Vec<String> = Vec::new();
         for vm in &config.vms {
             let mut spec = vm.clone();
             if let Some(iso) = spec.iso.clone() {
@@ -388,7 +318,11 @@ impl LabManager {
                 }
             }
             if let Err(err) = self
-                .request(&summary.id, Request::AddVm { spec: spec.clone() }, action_timeout)
+                .request(
+                    &summary.id,
+                    Request::AddVm { spec: spec.clone() },
+                    Duration::from_secs(20),
+                )
                 .await
             {
                 warnings.push(format!("VM {}: {err}", spec.name));
@@ -397,17 +331,59 @@ impl LabManager {
         Ok((summary, warnings))
     }
 
+    /// Recrea bridges, veth y VLAN de una topología exportada. Los bridges
+    /// `lab0` ya existen en todo laboratorio, así que se omiten.
+    async fn replay_topology(&self, lab_id: &str, config: &LabConfig) -> Result<()> {
+        let timeout = Duration::from_secs(20);
+        for bridge in &config.bridges {
+            if bridge == "lab0" {
+                continue;
+            }
+            self.request(
+                lab_id,
+                Request::AddBridge {
+                    name: bridge.clone(),
+                },
+                timeout,
+            )
+            .await
+            .with_context(|| format!("creando bridge {bridge}"))?;
+        }
+        for veth in &config.veths {
+            self.request(
+                lab_id,
+                Request::AddVeth {
+                    name: veth.name.clone(),
+                    peer: veth.peer.clone(),
+                },
+                timeout,
+            )
+            .await
+            .with_context(|| format!("creando veth {}<->{}", veth.name, veth.peer))?;
+        }
+        for vlan in &config.vlans {
+            self.request(
+                lab_id,
+                Request::AddVlan {
+                    parent: vlan.parent.clone(),
+                    id: vlan.id,
+                    name: vlan.name.clone(),
+                },
+                timeout,
+            )
+            .await
+            .with_context(|| format!("creando VLAN {}.{}", vlan.parent, vlan.id))?;
+        }
+        Ok(())
+    }
+
     /* ---------------- instantáneas de topología ---------------- */
 
     fn topology_dir(&self, lab_id: &str) -> PathBuf {
         self.home.join("topology-snapshots").join(lab_id)
     }
 
-    pub async fn save_topology(
-        &self,
-        lab_id: &str,
-        name: &str,
-    ) -> Result<TopologySnapshotSummary> {
+    pub async fn save_topology(&self, lab_id: &str, name: &str) -> Result<TopologySnapshotSummary> {
         validate_snapshot_name(name)?;
         let lab_name = self
             .lab_name(lab_id)
@@ -433,6 +409,8 @@ impl LabManager {
         Ok(summary_of(&snap))
     }
 
+    /// Lista las instantáneas de topología guardadas para un laboratorio,
+    /// de la más reciente a la más antigua.
     pub async fn list_topology(&self, lab_id: &str) -> Vec<TopologySnapshotSummary> {
         let dir = self.topology_dir(lab_id);
         let mut out = Vec::new();
@@ -450,10 +428,11 @@ impl LabManager {
                 }
             }
         }
-        out.sort_by(|a, b| b.saved_at.cmp(&a.saved_at));
+        out.sort_by_key(|snap| std::cmp::Reverse(snap.saved_at));
         out
     }
 
+    /// Crea un laboratorio nuevo a partir de una instantánea de topología.
     pub async fn restore_topology(
         &self,
         lab_id: &str,
@@ -461,8 +440,8 @@ impl LabManager {
     ) -> Result<(LabSummary, Vec<String>)> {
         validate_snapshot_name(name)?;
         let path = self.topology_dir(lab_id).join(format!("{name}.json"));
-        let bytes = std::fs::read(&path)
-            .with_context(|| format!("no existe la instantánea {name}"))?;
+        let bytes =
+            std::fs::read(&path).with_context(|| format!("no existe la instantánea {name}"))?;
         let snap: TopologySnapshot =
             serde_json::from_slice(&bytes).context("instantánea de topología inválida")?;
         let new_name = format!("{} (restaurado)", snap.lab_name);
@@ -471,12 +450,9 @@ impl LabManager {
 
     /* ---------------- uplink autorizado ---------------- */
 
-    pub async fn uplink(
-        &self,
-        lab_id: &str,
-        nat: bool,
-        host_if: Option<String>,
-    ) -> Result<String> {
+    /// Autoriza un uplink ejecutando el helper root vía `sudo -n`.
+    /// Devuelve la salida del helper (resumen de interfaces creadas).
+    pub async fn uplink(&self, lab_id: &str, nat: bool, host_if: Option<String>) -> Result<String> {
         let dir = self.lab_dir(lab_id).await?;
         let pid: u32 = std::fs::read_to_string(dir.join("supervisor.pid"))
             .context("el supervisor del laboratorio no está listo")?
@@ -525,6 +501,7 @@ impl LabManager {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
+    /// Limpia el uplink de un laboratorio si existe (mejor esfuerzo, sin fallar).
     async fn cleanup_uplink(&self, lab_id: &str) {
         let Ok(exe) = std::env::current_exe() else {
             return;
@@ -533,14 +510,7 @@ impl LabManager {
         let lab = lab_id.to_string();
         let _ = tokio::task::spawn_blocking(move || {
             Command::new("sudo")
-                .args([
-                    "-n",
-                    &exe,
-                    "uplink-helper",
-                    "--cleanup",
-                    "--lab-id",
-                    &lab,
-                ])
+                .args(["-n", &exe, "uplink-helper", "--cleanup", "--lab-id", &lab])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -549,15 +519,11 @@ impl LabManager {
         .await;
     }
 
+    /// Apaga ordenadamente todos los supervisores (al detener el backend).
     pub async fn shutdown_all(&self) {
         let mut labs = self.labs.lock().await;
-        for (_, entry) in labs.iter_mut() {
-            let _ = rpc(
-                &entry.socket,
-                &Request::Shutdown,
-                Duration::from_secs(2),
-            )
-            .await;
+        for entry in labs.values_mut() {
+            let _ = rpc(&entry.socket, &Request::Shutdown, Duration::from_secs(2)).await;
             if entry.child.try_wait().ok().flatten().is_none() {
                 let _ = entry.child.kill();
             }
@@ -568,11 +534,68 @@ impl LabManager {
 }
 
 impl Drop for LabManager {
+    /// Red de seguridad: mata los supervisores que sigan vivos al soltar el gestor.
     fn drop(&mut self) {
         let labs = self.labs.get_mut();
-        for (_, entry) in labs.iter_mut() {
+        for entry in labs.values_mut() {
             let _ = entry.child.kill();
             let _ = entry.child.wait();
+        }
+    }
+}
+
+/// Lanza el supervisor de un laboratorio bajo `unshare -Urnm` y espera a que
+/// responda al `Ping` (hasta 8 s). Si no arranca, devuelve el final del log.
+async fn spawn_supervisor(id: &str, dir: &Path, socket: &Path, log_path: &Path) -> Result<Child> {
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(log_path)?;
+
+    let exe = std::env::current_exe().context("resolviendo el binario actual")?;
+    let mut cmd = Command::new("unshare");
+    cmd.args(["-Urnm", "--fork", "--kill-child"])
+        .arg(&exe)
+        .args(["supervisor", "--lab", id, "--socket"])
+        .arg(socket)
+        .arg("--dir")
+        .arg(dir)
+        .arg("--parent-pid")
+        .arg(std::process::id().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(log));
+
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            // Si el backend muere, el supervisor (y con él QEMU) muere.
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+
+    let mut child = cmd
+        .spawn()
+        .with_context(|| "no se pudo ejecutar `unshare` (¿está instalado?)")?;
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        match rpc(socket, &Request::Ping, Duration::from_millis(800)).await {
+            Ok(_) => return Ok(child),
+            Err(err) => {
+                if let Some(status) = child.try_wait()? {
+                    let tail = read_tail(log_path, 2000);
+                    bail!("el supervisor terminó al arrancar ({status}): {tail}");
+                }
+                if Instant::now() > deadline {
+                    let _ = child.kill();
+                    let tail = read_tail(log_path, 2000);
+                    bail!("el supervisor no respondió: {err}. Log: {tail}");
+                }
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
         }
     }
 }
@@ -586,6 +609,7 @@ fn summary_of(snap: &TopologySnapshot) -> TopologySnapshotSummary {
     }
 }
 
+/// Valida el nombre de una instantánea (1–32 caracteres seguros para archivo).
 fn validate_snapshot_name(name: &str) -> Result<()> {
     if name.is_empty() || name.len() > 32 {
         bail!("el nombre de la instantánea debe tener entre 1 y 32 caracteres");
@@ -599,11 +623,9 @@ fn validate_snapshot_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-async fn rpc(
-    socket: &Path,
-    request: &Request,
-    timeout: Duration,
-) -> Result<serde_json::Value> {
+/// Petición RPC de una línea por el socket Unix del supervisor, con timeout
+/// total (conexión + envío + respuesta).
+async fn rpc(socket: &Path, request: &Request, timeout: Duration) -> Result<serde_json::Value> {
     let socket = socket.to_path_buf();
     let request = request.clone();
     let fut = async move {
@@ -622,7 +644,8 @@ async fn rpc(
         if line.trim().is_empty() {
             bail!("el supervisor cerró la conexión sin responder");
         }
-        let response: RpcResponse = serde_json::from_str(line.trim()).context("respuesta inválida del supervisor")?;
+        let response: RpcResponse =
+            serde_json::from_str(line.trim()).context("respuesta inválida del supervisor")?;
         if !response.ok {
             bail!(response.error.unwrap_or_else(|| "error desconocido".into()));
         }
@@ -634,13 +657,16 @@ async fn rpc(
         .map_err(|_| anyhow!("tiempo de espera agotado hablando con el supervisor"))?
 }
 
+/// Como [`read_tail_result`], pero devuelve cadena vacía si el archivo falla.
 fn read_tail(path: &Path, max: usize) -> String {
     read_tail_result(path, max).unwrap_or_default()
 }
 
+/// Lee los últimos `max` bytes de `path` (puede cortar un carácter UTF-8;
+/// se sustituye por U+FFFD con `from_utf8_lossy`).
 fn read_tail_result(path: &Path, max: usize) -> Result<String> {
-    let mut file = std::fs::File::open(path)
-        .with_context(|| format!("abriendo {}", path.display()))?;
+    let mut file =
+        std::fs::File::open(path).with_context(|| format!("abriendo {}", path.display()))?;
     let len = file.metadata()?.len();
     let start = len.saturating_sub(max as u64);
     file.seek(SeekFrom::Start(start))?;
@@ -649,6 +675,7 @@ fn read_tail_result(path: &Path, max: usize) -> Result<String> {
     Ok(String::from_utf8_lossy(&buf).to_string())
 }
 
+/// `true` si `value` es seguro como componente de ruta (sin `/`, `..` ni vacío).
 fn safe_component(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 32

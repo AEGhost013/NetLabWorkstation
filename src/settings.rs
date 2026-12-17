@@ -1,3 +1,8 @@
+//! Ajustes persistentes del usuario (`<home>/settings.json`).
+//!
+//! Solo guarda preferencias no sensibles: el directorio de ISOs configurado y
+//! las últimas ISOs usadas. La escritura es atómica (tmp + rename).
+
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -5,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 const MAX_RECENT: usize = 8;
 
+/// Preferencias persistentes; los campos ausentes se toleran por compatibilidad.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Settings {
     #[serde(default)]
@@ -13,6 +19,7 @@ pub struct Settings {
     pub recent_isos: Vec<String>,
 }
 
+/// Entrada de ISO para el desplegable de la UI.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IsoEntry {
     pub name: String,
@@ -21,6 +28,7 @@ pub struct IsoEntry {
     pub exists: bool,
 }
 
+/// Resultado de listar las ISOs del directorio y las recientes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IsoListing {
     pub iso_dir: Option<String>,
@@ -30,6 +38,7 @@ pub struct IsoListing {
     pub error: Option<String>,
 }
 
+/// Carga `settings.json`; si no existe o está dañado devuelve los valores por defecto.
 pub fn load(home: &Path) -> Settings {
     let path = home.join("settings.json");
     fs::read(&path)
@@ -38,6 +47,7 @@ pub fn load(home: &Path) -> Settings {
         .unwrap_or_default()
 }
 
+/// Guarda `settings.json` de forma atómica (tmp + rename).
 pub fn save(home: &Path, settings: &Settings) -> Result<()> {
     let path = home.join("settings.json");
     let tmp = home.join("settings.json.tmp");
@@ -47,6 +57,8 @@ pub fn save(home: &Path, settings: &Settings) -> Result<()> {
     Ok(())
 }
 
+/// Valida que `raw` sea un directorio absoluto, existente y legible; devuelve
+/// su ruta canónica (resuelve symlinks y `..`).
 pub fn validate_iso_dir(raw: &str) -> Result<PathBuf> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -69,6 +81,8 @@ pub fn validate_iso_dir(raw: &str) -> Result<PathBuf> {
     Ok(canon)
 }
 
+/// Lista las ISO (`*.iso`, sin distinguir mayúsculas) de un directorio,
+/// ordenadas por nombre. Las entradas ilegibles o que no son archivos se omiten.
 pub fn scan_dir(dir: &Path) -> Vec<IsoEntry> {
     let mut out = Vec::new();
     let Ok(rd) = fs::read_dir(dir) else {
@@ -96,10 +110,12 @@ pub fn scan_dir(dir: &Path) -> Vec<IsoEntry> {
             exists: true,
         });
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
 
+/// Construye el listado que consume la UI combinando el directorio configurado
+/// y las ISOs recientes, marcando las que ya no existen.
 pub fn listing(settings: &Settings) -> IsoListing {
     let mut isos = Vec::new();
     let mut error = None;

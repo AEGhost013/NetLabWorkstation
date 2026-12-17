@@ -14,6 +14,10 @@ use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_netlab-workstation");
 
+/// `(status, cabeceras, cuerpo)` de una respuesta HTTP cruda.
+type HttpResponse = (u16, Vec<(String, String)>, Vec<u8>);
+
+/// Servidor real de prueba con su `NETLAB_HOME` temporal y su token de sesión.
 struct Server {
     child: Child,
     port: u16,
@@ -85,7 +89,7 @@ impl Server {
         token: Option<&str>,
         body: Option<&[u8]>,
         headers: &[(&str, &str)],
-    ) -> std::io::Result<(u16, Vec<(String, String)>, Vec<u8>)> {
+    ) -> std::io::Result<HttpResponse> {
         raw_request(self.port, method, path, token, body, headers)
     }
 
@@ -96,9 +100,9 @@ impl Server {
         } else {
             &[]
         };
-        let (status, _, body) =
-            self.request(method, path, Some(&self.token), bytes.as_deref(), extra)
-                .expect("petición HTTP");
+        let (status, _, body) = self
+            .request(method, path, Some(&self.token), bytes.as_deref(), extra)
+            .expect("petición HTTP");
         let value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         (status, value)
     }
@@ -149,7 +153,7 @@ fn raw_request(
     token: Option<&str>,
     body: Option<&[u8]>,
     headers: &[(&str, &str)],
-) -> std::io::Result<(u16, Vec<(String, String)>, Vec<u8>)> {
+) -> std::io::Result<HttpResponse> {
     let mut stream = TcpStream::connect(("127.0.0.1", port))?;
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
@@ -228,10 +232,25 @@ fn auth_and_security_headers() {
     let server = Server::start("auth");
 
     // La salud es pública; el resto exige token.
-    assert_eq!(server.request("GET", "/api/health", None, None, &[]).unwrap().0, 200);
-    assert_eq!(server.request("GET", "/api/labs", None, None, &[]).unwrap().0, 401);
     assert_eq!(
-        server.request("GET", "/api/labs", Some("token-falso"), None, &[]).unwrap().0,
+        server
+            .request("GET", "/api/health", None, None, &[])
+            .unwrap()
+            .0,
+        200
+    );
+    assert_eq!(
+        server
+            .request("GET", "/api/labs", None, None, &[])
+            .unwrap()
+            .0,
+        401
+    );
+    assert_eq!(
+        server
+            .request("GET", "/api/labs", Some("token-falso"), None, &[])
+            .unwrap()
+            .0,
         401
     );
     let (status, _, body) = server.request("GET", "/api/labs", None, None, &[]).unwrap();
@@ -240,10 +259,22 @@ fn auth_and_security_headers() {
     assert_eq!(err["code"], "invalid");
 
     // Token válido por cabecera y por query.
-    assert_eq!(server.request("GET", "/api/labs", Some(&server.token), None, &[]).unwrap().0, 200);
     assert_eq!(
         server
-            .request("GET", &format!("/api/labs?token={}", server.token), None, None, &[])
+            .request("GET", "/api/labs", Some(&server.token), None, &[])
+            .unwrap()
+            .0,
+        200
+    );
+    assert_eq!(
+        server
+            .request(
+                "GET",
+                &format!("/api/labs?token={}", server.token),
+                None,
+                None,
+                &[]
+            )
             .unwrap()
             .0,
         200
@@ -304,7 +335,10 @@ fn auth_and_security_headers() {
     let (status, headers, body) = server.request("GET", "/", None, None, &[]).unwrap();
     assert_eq!(status, 200);
     let html = String::from_utf8_lossy(&body);
-    assert!(html.contains(&server.token), "index.html debe inyectar el token");
+    assert!(
+        html.contains(&server.token),
+        "index.html debe inyectar el token"
+    );
     let csp = headers
         .iter()
         .find(|(k, _)| k == "content-security-policy")
@@ -313,7 +347,10 @@ fn auth_and_security_headers() {
     assert!(csp.contains("default-src 'self'"));
     assert!(csp.contains("frame-ancestors 'none'"));
     assert_eq!(
-        headers.iter().find(|(k, _)| k == "x-frame-options").map(|(_, v)| v.as_str()),
+        headers
+            .iter()
+            .find(|(k, _)| k == "x-frame-options")
+            .map(|(_, v)| v.as_str()),
         Some("DENY")
     );
 
@@ -334,7 +371,13 @@ fn auth_and_security_headers() {
             "asset {asset}"
         );
     }
-    assert_eq!(server.request("GET", "/no-existe.js", None, None, &[]).unwrap().0, 404);
+    assert_eq!(
+        server
+            .request("GET", "/no-existe.js", None, None, &[])
+            .unwrap()
+            .0,
+        404
+    );
 }
 
 #[test]
@@ -347,12 +390,23 @@ fn lab_topology_lifecycle() {
 
     let id = server.create_lab("Integración topo");
     let state = server.wait_lab(&id, "bridge lab0", |s| {
-        s["bridges"].as_array().map(|b| b.iter().any(|x| x["name"] == "lab0")).unwrap_or(false)
+        s["bridges"]
+            .as_array()
+            .map(|b| b.iter().any(|x| x["name"] == "lab0"))
+            .unwrap_or(false)
     });
-    assert!(state["interfaces"].as_array().unwrap().iter().any(|i| i["name"] == "lo"));
+    assert!(state["interfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["name"] == "lo"));
 
     // Red: bridge extra, veth y VLAN.
-    let (status, _) = server.api("POST", &format!("/api/labs/{id}/bridges"), Some(json!({ "name": "sw1" })));
+    let (status, _) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/bridges"),
+        Some(json!({ "name": "sw1" })),
+    );
     assert_eq!(status, 200);
     let (status, _) = server.api(
         "POST",
@@ -390,7 +444,11 @@ fn lab_topology_lifecycle() {
     assert_eq!(vm["nics"][1]["mac"], "52:54:00:aa:bb:01");
     assert_eq!(vm["cloud_init"], true);
     let seed = PathBuf::from(vm["disk"].as_str().unwrap()).with_file_name("cloud-init/seed.iso");
-    assert!(seed.is_file(), "seed cloud-init generado en {}", seed.display());
+    assert!(
+        seed.is_file(),
+        "seed cloud-init generado en {}",
+        seed.display()
+    );
     assert!(seed.metadata().unwrap().len() > 2048);
 
     // Mover una NIC de bridge desde el inspector.
@@ -405,7 +463,10 @@ fn lab_topology_lifecycle() {
     });
     assert_eq!(moved["nic"], 0);
     assert_eq!(moved["bridge"], "sw1");
-    assert!(state["vms"][0]["nics"][0]["mac"].as_str().unwrap().starts_with("52:54:00:"));
+    assert!(state["vms"][0]["nics"][0]["mac"]
+        .as_str()
+        .unwrap()
+        .starts_with("52:54:00:"));
 
     // Fijar y retirar ISO.
     let iso = temp_file("fake.iso", b"no-es-una-iso-real");
@@ -436,7 +497,10 @@ fn lab_topology_lifecycle() {
     let imported_id = imported["lab"]["id"].as_str().unwrap().to_string();
     assert_ne!(imported_id, id);
     let state = server.wait_lab(&imported_id, "VM importada", |s| {
-        s["vms"].as_array().map(|v| v.len() == 1 && v[0]["name"] == "pc-1").unwrap_or(false)
+        s["vms"]
+            .as_array()
+            .map(|v| v.len() == 1 && v[0]["name"] == "pc-1")
+            .unwrap_or(false)
     });
     assert_eq!(state["vms"][0]["nics"].as_array().unwrap().len(), 2);
 
@@ -457,7 +521,10 @@ fn lab_topology_lifecycle() {
     );
     assert_eq!(status, 200, "restaurar topología: {restored}");
     assert_ne!(restored["lab"]["id"], id);
-    assert!(restored["lab"]["name"].as_str().unwrap().contains("restaurado"));
+    assert!(restored["lab"]["name"]
+        .as_str()
+        .unwrap()
+        .contains("restaurado"));
     let restored_id = restored["lab"]["id"].as_str().unwrap().to_string();
     server.wait_lab(&restored_id, "VM de topología restaurada", |s| {
         s["vms"].as_array().map(|v| v.len() == 1).unwrap_or(false)
@@ -499,7 +566,10 @@ fn vm_console_snapshots_and_disk() {
     let server = Server::start("vm");
     let id = server.create_lab("Integración VM");
     server.wait_lab(&id, "bridge lab0", |s| {
-        s["bridges"].as_array().map(|b| b.iter().any(|x| x["name"] == "lab0")).unwrap_or(false)
+        s["bridges"]
+            .as_array()
+            .map(|b| b.iter().any(|x| x["name"] == "lab0"))
+            .unwrap_or(false)
     });
 
     // ISO opcional: si NETLAB_TEST_ISO apunta a una ISO real se usa para que la
@@ -526,30 +596,54 @@ fn vm_console_snapshots_and_disk() {
 
     // El disco está en el formato qcow2 y empieza por la firma QFI\xfb.
     let (status, _, disk) = server
-        .request("GET", &format!("/api/labs/{id}/vms/vm1/disk?token={}", server.token), None, None, &[])
+        .request(
+            "GET",
+            &format!("/api/labs/{id}/vms/vm1/disk?token={}", server.token),
+            None,
+            None,
+            &[],
+        )
         .unwrap();
     assert_eq!(status, 200);
     assert_eq!(&disk[..4], b"QFI\xfb");
 
     // Arrancar y comprobar que el proceso QEMU sigue vivo (PDEATHSIG correcto).
-    let (status, started) = server.api("POST", &format!("/api/labs/{id}/vms/vm1/start"), Some(json!({})));
+    let (status, started) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/vms/vm1/start"),
+        Some(json!({})),
+    );
     assert_eq!(status, 200, "arrancar: {started}");
     let state = server.wait_lab(&id, "VM running", |s| {
-        s["vms"].as_array().map(|v| !v.is_empty() && v[0]["state"] == "running").unwrap_or(false)
+        s["vms"]
+            .as_array()
+            .map(|v| !v.is_empty() && v[0]["state"] == "running")
+            .unwrap_or(false)
     });
     assert_eq!(state["vms"][0]["vnc"], true);
     std::thread::sleep(Duration::from_millis(900));
-    let state = server.wait_lab(&id, "VM sigue running", |s| s["vms"][0]["state"] == "running");
+    let state = server.wait_lab(&id, "VM sigue running", |s| {
+        s["vms"][0]["state"] == "running"
+    });
     assert!(state["vms"][0]["error"].is_null());
 
     // Consola serial (log y socket del hub).
     let (status, _, serial) = server
-        .request("GET", &format!("/api/labs/{id}/vms/vm1/serial"), Some(&server.token), None, &[])
+        .request(
+            "GET",
+            &format!("/api/labs/{id}/vms/vm1/serial"),
+            Some(&server.token),
+            None,
+            &[],
+        )
         .unwrap();
     assert_eq!(status, 200);
     let serial_text = String::from_utf8_lossy(&serial);
     if iso_arg.is_string() {
-        assert!(serial_text.contains("ISOLINUX"), "la consola serial no muestra el arranque: {serial_text}");
+        assert!(
+            serial_text.contains("ISOLINUX"),
+            "la consola serial no muestra el arranque: {serial_text}"
+        );
     }
 
     // Snapshots en caliente (HMP vía QMP).
@@ -567,26 +661,36 @@ fn vm_console_snapshots_and_disk() {
         .iter()
         .filter_map(|v| v.as_str())
         .collect();
-    assert_eq!(names, vec!["snap1"], "solo debe aparecer el snapshot real, no el texto de la cabecera");
+    assert_eq!(
+        names,
+        vec!["snap1"],
+        "solo debe aparecer el snapshot real, no el texto de la cabecera"
+    );
     let (status, restored) = server.api(
         "POST",
         &format!("/api/labs/{id}/vms/vm1/snapshots/snap1/restore"),
         Some(json!({})),
     );
     assert_eq!(status, 200, "restaurar snapshot: {restored}");
-    let (status, _) = server.api("DELETE", &format!("/api/labs/{id}/vms/vm1/snapshots/snap1"), None);
+    let (status, _) = server.api(
+        "DELETE",
+        &format!("/api/labs/{id}/vms/vm1/snapshots/snap1"),
+        None,
+    );
     assert_eq!(status, 200);
     let (_, list) = server.api("GET", &format!("/api/labs/{id}/vms/vm1/snapshots"), None);
     assert_eq!(list["snapshots"].as_array().unwrap().len(), 0);
 
     // Un disco no se puede restaurar con la VM encendida.
-    let (status, _, _) = server.request(
-        "PUT",
-        &format!("/api/labs/{id}/vms/vm1/disk"),
-        Some(&server.token),
-        Some(&disk),
-        &[("Content-Type", "application/octet-stream")],
-    ).unwrap();
+    let (status, _, _) = server
+        .request(
+            "PUT",
+            &format!("/api/labs/{id}/vms/vm1/disk"),
+            Some(&server.token),
+            Some(&disk),
+            &[("Content-Type", "application/octet-stream")],
+        )
+        .unwrap();
     assert_eq!(status, 400);
 
     // Detener y restaurar el disco descargado.
@@ -598,26 +702,35 @@ fn vm_console_snapshots_and_disk() {
     assert_eq!(status, 200, "detener: {stopped}");
     server.wait_lab(&id, "VM stopped", |s| s["vms"][0]["state"] == "stopped");
 
-    let (status, _, uploaded) = server.request(
-        "PUT",
-        &format!("/api/labs/{id}/vms/vm1/disk"),
-        Some(&server.token),
-        Some(&disk),
-        &[("Content-Type", "application/octet-stream")],
-    ).unwrap();
-    assert_eq!(status, 200, "subir disco: {}", String::from_utf8_lossy(&uploaded));
+    let (status, _, uploaded) = server
+        .request(
+            "PUT",
+            &format!("/api/labs/{id}/vms/vm1/disk"),
+            Some(&server.token),
+            Some(&disk),
+            &[("Content-Type", "application/octet-stream")],
+        )
+        .unwrap();
+    assert_eq!(
+        status,
+        200,
+        "subir disco: {}",
+        String::from_utf8_lossy(&uploaded)
+    );
     let uploaded: Value = serde_json::from_slice(&uploaded).unwrap_or(Value::Null);
     assert_eq!(uploaded["restored"], true);
     assert_eq!(uploaded["bytes"], disk.len() as u64);
 
     // Un archivo que no es qcow2 se rechaza sin tocar el disco.
-    let (status, _, _) = server.request(
-        "PUT",
-        &format!("/api/labs/{id}/vms/vm1/disk"),
-        Some(&server.token),
-        Some(b"esto no es un qcow2"),
-        &[],
-    ).unwrap();
+    let (status, _, _) = server
+        .request(
+            "PUT",
+            &format!("/api/labs/{id}/vms/vm1/disk"),
+            Some(&server.token),
+            Some(b"esto no es un qcow2"),
+            &[],
+        )
+        .unwrap();
     assert_eq!(status, 400);
 
     // Snapshot en frío (qemu-img) y arranque de nuevo tras restaurar disco.
@@ -629,16 +742,24 @@ fn vm_console_snapshots_and_disk() {
     assert_eq!(status, 200, "snapshot en frío: {created}");
     let (_, list) = server.api("GET", &format!("/api/labs/{id}/vms/vm1/snapshots"), None);
     assert_eq!(list["snapshots"], json!(["frio"]));
-    let (status, _) = server.api("POST", &format!("/api/labs/{id}/vms/vm1/start"), Some(json!({})));
+    let (status, _) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/vms/vm1/start"),
+        Some(json!({})),
+    );
     assert_eq!(status, 200);
-    server.wait_lab(&id, "VM running de nuevo", |s| s["vms"][0]["state"] == "running");
+    server.wait_lab(&id, "VM running de nuevo", |s| {
+        s["vms"][0]["state"] == "running"
+    });
     let (status, _) = server.api(
         "POST",
         &format!("/api/labs/{id}/vms/vm1/stop"),
         Some(json!({ "force": true })),
     );
     assert_eq!(status, 200);
-    server.wait_lab(&id, "VM stopped de nuevo", |s| s["vms"][0]["state"] == "stopped");
+    server.wait_lab(&id, "VM stopped de nuevo", |s| {
+        s["vms"][0]["state"] == "stopped"
+    });
 
     // Borrar VM y laboratorio.
     let (status, _) = server.api("DELETE", &format!("/api/labs/{id}/vms/vm1"), None);
@@ -658,7 +779,10 @@ fn uplink_without_authorization_fails_cleanly() {
     let server = Server::start("uplink");
     let id = server.create_lab("Integración uplink");
     server.wait_lab(&id, "bridge lab0", |s| {
-        s["bridges"].as_array().map(|b| b.iter().any(|x| x["name"] == "lab0")).unwrap_or(false)
+        s["bridges"]
+            .as_array()
+            .map(|b| b.iter().any(|x| x["name"] == "lab0"))
+            .unwrap_or(false)
     });
     let (status, res) = server.api(
         "POST",
@@ -675,12 +799,17 @@ fn uplink_without_authorization_fails_cleanly() {
             res["error"].as_str().unwrap_or("").contains("uplink"),
             "el error debe explicar el fallo de uplink: {res}"
         );
-        assert_eq!(server.request("GET", "/api/health", None, None, &[]).unwrap().0, 200);
+        assert_eq!(
+            server
+                .request("GET", "/api/health", None, None, &[])
+                .unwrap()
+                .0,
+            200
+        );
     }
     let (status, _) = server.api("DELETE", &format!("/api/labs/{id}"), None);
     assert_eq!(status, 200);
 }
-
 
 #[test]
 fn plugin_system_and_wireshark_plugin() {
@@ -737,20 +866,31 @@ fn plugin_system_and_wireshark_plugin() {
     );
 
     // La API de plugins exige token como el resto.
-    let (status, _, _) = server.request("GET", "/api/plugins", None, None, &[]).unwrap();
+    let (status, _, _) = server
+        .request("GET", "/api/plugins", None, None, &[])
+        .unwrap();
     assert_eq!(status, 401);
     let (status, list) = server.api("GET", "/api/plugins", None);
     assert_eq!(status, 200, "listar plugins: {list}");
-    assert!(list["dirs"].as_array().unwrap().iter().any(|d| d.as_str() == Some(base.to_string_lossy().as_ref())));
+    assert!(list["dirs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d.as_str() == Some(base.to_string_lossy().as_ref())));
 
     let plugins = list["plugins"].as_array().expect("plugins");
     let ws = plugins
         .iter()
         .find(|p| p["id"] == "wireshark")
         .expect("plugin wireshark descubierto");
-    let reqs_ok = ["python3", "tcpdump", "nsenter"].iter().all(|bin| has_bin(bin));
+    let reqs_ok = ["python3", "tcpdump", "nsenter"]
+        .iter()
+        .all(|bin| has_bin(bin));
     if reqs_ok {
-        assert_eq!(ws["available"], true, "wireshark debería estar disponible: {ws}");
+        assert_eq!(
+            ws["available"], true,
+            "wireshark debería estar disponible: {ws}"
+        );
         let actions: Vec<&str> = ws["actions"]
             .as_array()
             .unwrap()
@@ -761,7 +901,10 @@ fn plugin_system_and_wireshark_plugin() {
     } else {
         eprintln!("aviso: faltan requisitos de wireshark; se omite la ejecución del plugin");
     }
-    let roto_info = plugins.iter().find(|p| p["id"] == "roto").expect("plugin roto");
+    let roto_info = plugins
+        .iter()
+        .find(|p| p["id"] == "roto")
+        .expect("plugin roto");
     assert_eq!(roto_info["available"], false);
     assert!(!roto_info["problems"].as_array().unwrap().is_empty());
 
@@ -775,7 +918,10 @@ fn plugin_system_and_wireshark_plugin() {
 
     let id = server.create_lab("Plugins test");
     server.wait_lab(&id, "bridge lab0", |s| {
-        s["bridges"].as_array().map(|b| b.iter().any(|x| x["name"] == "lab0")).unwrap_or(false)
+        s["bridges"]
+            .as_array()
+            .map(|b| b.iter().any(|x| x["name"] == "lab0"))
+            .unwrap_or(false)
     });
 
     let (status, err) = server.api(
@@ -784,11 +930,16 @@ fn plugin_system_and_wireshark_plugin() {
         Some(json!({ "action": "run", "lab_id": id, "target": { "kind": "lab", "name": "" } })),
     );
     assert_eq!(status, 400, "plugin no disponible: {err}");
-    assert!(err["error"].as_str().unwrap_or("").contains("no disponible"));
+    assert!(err["error"]
+        .as_str()
+        .unwrap_or("")
+        .contains("no disponible"));
     let (status, _) = server.api(
         "POST",
         "/api/plugins/lento/run",
-        Some(json!({ "action": "no-existe", "lab_id": id, "target": { "kind": "lab", "name": "" } })),
+        Some(
+            json!({ "action": "no-existe", "lab_id": id, "target": { "kind": "lab", "name": "" } }),
+        ),
     );
     assert_eq!(status, 400);
     let (status, _) = server.api(
@@ -822,12 +973,22 @@ fn plugin_system_and_wireshark_plugin() {
     assert_eq!(status, 200, "lanzar lento: {job}");
     let job_id = job["id"].as_str().expect("id de job").to_string();
     wait_job(&job_id, "salida inicial del plugin lento", &|j| {
-        j["stdout"].as_str().unwrap_or("").contains("lento inicio wait")
+        j["stdout"]
+            .as_str()
+            .unwrap_or("")
+            .contains("lento inicio wait")
     });
-    let (status, _) = server.api("POST", &format!("/api/plugins/jobs/{job_id}/cancel"), Some(json!({})));
+    let (status, _) = server.api(
+        "POST",
+        &format!("/api/plugins/jobs/{job_id}/cancel"),
+        Some(json!({})),
+    );
     assert_eq!(status, 200);
     let cancelled = wait_job(&job_id, "cancelación", &|j| j["state"] == "cancelled");
-    assert!(cancelled["error"].as_str().unwrap_or("").contains("cancelada"));
+    assert!(cancelled["error"]
+        .as_str()
+        .unwrap_or("")
+        .contains("cancelada"));
 
     // Tiempo límite agotado.
     let (status, job) = server.api(
@@ -838,7 +999,10 @@ fn plugin_system_and_wireshark_plugin() {
     assert_eq!(status, 200);
     let expire_id = job["id"].as_str().unwrap().to_string();
     let timed_out = wait_job(&expire_id, "timeout", &|j| j["state"] == "timeout");
-    assert!(timed_out["error"].as_str().unwrap_or("").contains("tiempo límite"));
+    assert!(timed_out["error"]
+        .as_str()
+        .unwrap_or("")
+        .contains("tiempo límite"));
 
     // Plugin Wireshark: diagnóstico y captura de prueba contra el netns real.
     if reqs_ok {
@@ -849,12 +1013,17 @@ fn plugin_system_and_wireshark_plugin() {
         );
         assert_eq!(status, 200, "lanzar diagnóstico: {job}");
         let diag_id = job["id"].as_str().unwrap().to_string();
-        let diag = wait_job(&diag_id, "diagnóstico wireshark", &|j| j["state"] != "running");
+        let diag = wait_job(&diag_id, "diagnóstico wireshark", &|j| {
+            j["state"] != "running"
+        });
         assert_eq!(diag["state"], "succeeded", "diagnóstico: {diag}");
         let out = diag["stdout"].as_str().unwrap_or("");
         assert!(out.contains("Plugin Wireshark de NetLab"), "salida: {out}");
         assert!(out.contains("Interfaz captura"), "salida: {out}");
-        assert!(out.contains("lab0"), "el diagnóstico debe listar el netns: {out}");
+        assert!(
+            out.contains("lab0"),
+            "el diagnóstico debe listar el netns: {out}"
+        );
 
         // Objetivo VM: el plugin resuelve el primer tap del estado del laboratorio.
         if has_bin("qemu-img") {
@@ -870,7 +1039,10 @@ fn plugin_system_and_wireshark_plugin() {
                 })),
             );
             assert_eq!(status, 200, "crear VM para plugin: {vm}");
-            let tap = vm["nics"][0]["tap"].as_str().expect("tap de la VM").to_string();
+            let tap = vm["nics"][0]["tap"]
+                .as_str()
+                .expect("tap de la VM")
+                .to_string();
             let (status, job) = server.api(
                 "POST",
                 "/api/plugins/wireshark/run",
@@ -881,7 +1053,10 @@ fn plugin_system_and_wireshark_plugin() {
             let vm_diag = wait_job(&vm_diag_id, "diagnóstico VM", &|j| j["state"] != "running");
             assert_eq!(vm_diag["state"], "succeeded", "diagnóstico VM: {vm_diag}");
             let vm_out = vm_diag["stdout"].as_str().unwrap_or("");
-            assert!(vm_out.contains(&format!("Interfaz captura:  {tap}")), "salida: {vm_out}");
+            assert!(
+                vm_out.contains(&format!("Interfaz captura:  {tap}")),
+                "salida: {vm_out}"
+            );
         }
 
         let (status, job) = server.api(
@@ -895,14 +1070,27 @@ fn plugin_system_and_wireshark_plugin() {
         assert_eq!(cap["state"], "succeeded", "captura: {cap}");
         let cap_out = cap["stdout"].as_str().unwrap_or("");
         assert!(cap_out.contains("Captura guardada:"), "salida: {cap_out}");
-        assert!(cap_out.contains("Paquetes capturados:"), "salida: {cap_out}");
-        let pcap_dir = server.home.join("labs").join(&id).join("plugin-output/wireshark");
+        assert!(
+            cap_out.contains("Paquetes capturados:"),
+            "salida: {cap_out}"
+        );
+        let pcap_dir = server
+            .home
+            .join("labs")
+            .join(&id)
+            .join("plugin-output/wireshark");
         let entries: Vec<_> = std::fs::read_dir(&pcap_dir)
             .expect("directorio de capturas")
             .filter_map(|e| e.ok())
             .collect();
-        assert!(!entries.is_empty(), "debe existir un .pcap en {}", pcap_dir.display());
-        assert!(entries.iter().all(|e| e.path().extension().map(|x| x == "pcap").unwrap_or(false)));
+        assert!(
+            !entries.is_empty(),
+            "debe existir un .pcap en {}",
+            pcap_dir.display()
+        );
+        assert!(entries
+            .iter()
+            .all(|e| e.path().extension().map(|x| x == "pcap").unwrap_or(false)));
 
         // La lista de ejecuciones se filtra por laboratorio.
         let (status, jobs) = server.api("GET", &format!("/api/plugins/jobs?lab_id={id}"), None);

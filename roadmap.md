@@ -153,6 +153,23 @@ Criterios de aceptación del MVP:
 - [ ] Firma/hashes y aislamiento sandbox de plugins (no incluido: los plugins locales
       confían en el usuario del servicio, igual que el shell del host).
 
+## Fase 3.3 — Calidad, documentación y git (implementada)
+
+- [x] Documentación de módulo y elementos públicos en todos los módulos Rust
+      (`//!`/`///`) y comentarios JSDoc en los módulos JS del frontend.
+- [x] `cargo fmt` y `cargo clippy --all-targets -- -D warnings` limpios; simplificación de
+      `sort_by` a `sort_by_key`, eliminación de `let _ =` innecesarios, extracción de
+      `router()`, `resolve_plugin_target()` y `spawn_supervisor()` en helpers legibles.
+- [x] Tests unitarios nuevos de plugins (límite de salida y UTF-8, validación de ids y
+      comandos, carga de manifiestos válidos/inválidos) y alias de tipos en los tests de
+      integración.
+- [x] Configuración git del repositorio: rama `main`, `core.autocrlf=false`,
+      `core.eol=lf`, `merge.conflictStyle=zdiff3`, `diff.algorithm=histogram`,
+      `rerere.enabled=true`, `pull.rebase=true`; `.gitattributes`, `.editorconfig` y
+      `.gitignore` (sin `target/`, estado local, capturas ni logs).
+- [x] README con flujo de calidad (fmt/clippy/tests/`node --check`/`bash -n`),
+      convenciones y guía breve para crear plugins.
+
 ## No objetivos
 
 - Tocar `wlan0`, `br0` o las VMs del host.

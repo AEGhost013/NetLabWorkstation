@@ -1,3 +1,8 @@
+/**
+ * NetLab Workstation — orquestación de la interfaz: carga de laboratorios,
+ * selección, sondeo periódico, cambio de vistas, manejadores de topología y
+ * arranque (`init`).
+ */
 /* NetLab Workstation — orquestación de la interfaz */
 (() => {
   'use strict';
@@ -5,6 +10,7 @@
   const NL = window.NL;
   const { $, $$, esc, state, api, enc } = NL;
 
+  /** Título de cabecera para cada vista (clave = `data-view` del menú). */
   const VIEW_TITLES = {
     topology: 'Topología',
     machines: 'Máquinas',
@@ -17,6 +23,7 @@
 
   /* ---------------- laboratorios ---------------- */
 
+  /** Pinta la lista lateral de laboratorios y su estado vacío. */
   function renderLabs() {
     const list = $('#labList');
     const empty = $('#labsEmpty');
@@ -55,6 +62,7 @@
     updateHeader();
   }
 
+  /** Limpia el laboratorio seleccionado, sus paneles y la vista de trabajo. */
   function resetCurrentLab() {
     if (state.currentLabId) NL.closeLabPanels(state.currentLabId);
     NL.resetPluginView();
@@ -70,11 +78,16 @@
     updateHeader();
   }
 
+  /** Alterna entre el estado vacío y el área de trabajo del laboratorio. */
   function showLabView(show) {
     $('#emptyState').classList.toggle('hidden', show);
     $('#labView').classList.toggle('hidden', !show);
   }
 
+  /**
+   * Selecciona un laboratorio: cierra paneles del anterior, carga posiciones,
+   * muestra la topología, refresca su estado y arranca el sondeo periódico.
+   */
   async function selectLab(id) {
     // Los paneles del laboratorio anterior (shell, serial, VNC) se cierran;
     // el shell del host es independiente del laboratorio y se conserva.
@@ -103,6 +116,7 @@
 
   /* ---------------- refresco periódico ---------------- */
 
+  /** Arranca (una vez) el intervalo de refresco del estado del laboratorio. */
   function ensureTimer() {
     if (state.timer) return;
     state.timer = setInterval(async () => {
@@ -146,8 +160,14 @@
       updateChip();
     }
   }
+  /**
+   * Refresca `GET /api/labs/:id/state`, sincroniza paneles/terminales y
+   * repinta la vista activa. Ignora respuestas si el laboratorio cambió.
+   * Con `quiet = true` no muestra toast de error (sondeo de fondo).
+   */
   NL.refreshState = refreshState;
 
+  /** Descarta la selección si el nodo seleccionado ya no existe. */
   function ensureSelection() {
     const data = state.data;
     const sel = state.selected;
@@ -162,6 +182,7 @@
     if (!exists) state.selected = null;
   }
 
+  /** Actualiza el indicador «actualizado hace Ns» y lo marca caducado si > 6 s. */
   function updateChip() {
     const text = $('#refreshText');
     const chip = $('#refreshChip');
@@ -176,6 +197,7 @@
     chip.classList.toggle('stale', secs > 6);
   }
 
+  /** Actualiza título, subtítulo y botones de la cabecera según lab y vista. */
   function updateHeader() {
     $('#pageTitle').textContent = VIEW_TITLES[state.view] || 'Topología';
     const lab = state.lab;
@@ -186,6 +208,7 @@
     $('#addVmBtn').disabled = !lab;
   }
 
+  /** Cambia la vista activa, carga sus datos y pinta lo necesario. */
   function setView(view) {
     state.view = view;
     $$('.nav-item').forEach((btn) => btn.classList.toggle('active', btn.dataset.view === view));
@@ -323,6 +346,7 @@
 
   /* ---------------- topología: selección, pan y zoom ---------------- */
 
+  /** Enlaza pan/zoom, arrastre de nodos y clic en la topología SVG. */
   function bindTopology() {
     const svg = $('#topology');
     const wrap = $('#canvasWrap');
@@ -549,6 +573,7 @@
 
   /* ---------------- cableado ---------------- */
 
+  /** Enlaza botones, formularios y delegación global de clics; arranque de la UI. */
   function bindStatic() {
     $('#newLabBtn').addEventListener('click', () => NL.openNewLabModal());
     $('#emptyCreateBtn').addEventListener('click', () => NL.openNewLabModal());

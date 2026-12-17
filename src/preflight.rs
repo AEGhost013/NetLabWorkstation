@@ -1,15 +1,27 @@
+//! Comprobaciones previas del entorno (`preflight` y `GET /api/preflight`).
+//!
+//! Verifica que estén las capacidades que necesita la app: `unshare` con user
+//! namespaces, L2 aislado (bridge/veth/VLAN), KVM, TAP/TUN, QEMU, qemu-img,
+//! xorriso (opcional), módulos del kernel e `ip`. No modifica el sistema.
+
 use serde::Serialize;
 use std::path::Path;
 use std::process::Command;
 
+/// Resultado de una comprobación individual.
 #[derive(Debug, Clone, Serialize)]
 pub struct Check {
+    /// Nombre legible de la comprobación.
     pub name: String,
+    /// Si la comprobación pasó.
     pub ok: bool,
+    /// Detalle para el usuario (versión detectada o qué falta).
     pub detail: String,
+    /// Si es imprescindible para usar la aplicación.
     pub required: bool,
 }
 
+/// Ejecuta un comando y devuelve `(éxito, stdout o stderr)` sin fallar si no existe.
 fn cmd(program: &str, args: &[&str]) -> (bool, String) {
     match Command::new(program).args(args).output() {
         Ok(out) => {
@@ -23,14 +35,17 @@ fn cmd(program: &str, args: &[&str]) -> (bool, String) {
     }
 }
 
+/// Primera línea no vacía de la salida de un comando.
 fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or("").trim().to_string()
 }
 
+/// Versión del kernel en ejecución (`uname -r`).
 fn kernel_version() -> String {
     cmd("uname", &["-r"]).1
 }
 
+/// Ejecuta todas las comprobaciones del entorno y devuelve sus resultados.
 pub fn run_checks() -> Vec<Check> {
     let mut checks = Vec::new();
 
@@ -165,6 +180,7 @@ pub fn run_checks() -> Vec<Check> {
     checks
 }
 
+/// `true` si todas las comprobaciones marcadas como obligatorias pasaron.
 pub fn all_required_ok(checks: &[Check]) -> bool {
     checks.iter().filter(|c| c.required).all(|c| c.ok)
 }

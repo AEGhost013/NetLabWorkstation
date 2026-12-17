@@ -1,2 +1,20 @@
+# Artefactos de compilación de Rust (el binario release se genera con cargo)
 /target/
+
+# Estado local si se ejecuta el backend desde el propio repositorio
+/.netlab-workstation/
+
+# Capturas y salidas de plugins (viven en el directorio de estado, no en git)
 *.pcap
+*.pcapng
+plugin-output/
+
+# Logs y ficheros temporales
+*.log
+*.tmp
+*.swp
+*.swo
+*~
+.DS_Store
+.idea/
+.vscode/

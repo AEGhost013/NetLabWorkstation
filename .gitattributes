@@ -1,0 +1,31 @@
+# Normaliza finales de línea a LF para todo el texto.
+* text=auto eol=lf
+
+# Código y documentación: siempre LF, independiente de core.autocrlf.
+*.rs    text eol=lf
+*.toml  text eol=lf
+*.lock  text eol=lf
+*.json  text eol=lf
+*.js    text eol=lf
+*.css   text eol=lf
+*.html  text eol=lf
+*.md    text eol=lf
+*.sh    text eol=lf
+.gitignore     text eol=lf
+.gitattributes text eol=lf
+.editorconfig  text eol=lf
+install.sh     text eol=lf
+plugins/*/run  text eol=lf
+
+# Artefactos binarios: sin normalización ni diff textual.
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.ico   binary
+*.pcap  binary
+*.pcapng binary
+*.qcow2 binary
+*.iso   binary
+*.woff  binary
+*.woff2 binary

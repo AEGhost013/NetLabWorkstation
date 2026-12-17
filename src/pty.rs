@@ -1,3 +1,10 @@
+//! Sesiones PTY para las terminales interactivas (shell del laboratorio y del host).
+//!
+//! Cada sesión abre un pseudo-terminal, lanza el proceso hijo como líder de
+//! sesión con la PTY como terminal de control y lo ata a la vida del backend
+//! mediante `PR_SET_PDEATHSIG`. El WebSocket correspondiente se limita a
+//! reenviar bytes entre el socket y el maestro de la PTY.
+
 use anyhow::{bail, Context, Result};
 use std::ffi::CStr;
 use std::fs::{File, OpenOptions};
@@ -7,26 +14,24 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 /// Sesión sobre una pseudo-terminal (PTY) con un proceso hijo interactivo.
-/// El proceso muere con el padre gracias a PR_SET_PDEATHSIG.
+/// El proceso muere con el padre gracias a `PR_SET_PDEATHSIG`.
 pub struct Pty {
     pub master: File,
     pub child: Child,
 }
 
+/// Abre una PTY y lanza `program` con `args`, entorno adicional `envs` y,
+/// opcionalmente, `cwd` como directorio de trabajo. Devuelve el maestro de la
+/// PTY y el proceso hijo; leer/escribir en `master` habla con su terminal.
 pub fn spawn_shell(
     program: &str,
     args: &[&str],
     envs: &[(&str, String)],
     cwd: Option<&Path>,
 ) -> Result<Pty> {
-    let master_fd = unsafe {
-        libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC)
-    };
+    let master_fd = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
     if master_fd < 0 {
-        bail!(
-            "posix_openpt falló: {}",
-            std::io::Error::last_os_error()
-        );
+        bail!("posix_openpt falló: {}", std::io::Error::last_os_error());
     }
     if unsafe { libc::grantpt(master_fd) } != 0 || unsafe { libc::unlockpt(master_fd) } != 0 {
         let err = std::io::Error::last_os_error();
@@ -87,12 +92,15 @@ pub fn spawn_shell(
             bail!("no se pudo ejecutar {program}: {err}");
         }
     };
+    // `Command` conserva copias de los descriptores del esclavo; soltarlas
+    // aquí permite que el maestro reciba EOF cuando el hijo termine.
     drop(cmd);
     let master = unsafe { File::from_raw_fd(master_fd) };
     Ok(Pty { master, child })
 }
 
 /// Entorno mínimo para un shell interactivo legible sin emulador completo.
+/// `prompt` es el `PS1` que se muestra (sin expansiones de color).
 pub fn shell_env(prompt: &str) -> Vec<(&'static str, String)> {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     let user = std::env::var("USER").unwrap_or_else(|_| "netlab".into());

@@ -1,3 +1,8 @@
+/**
+ * NetLab Workstation — vista de topología: dibujo SVG de nodos y enlaces,
+ * zoom/encuadre, posiciones libres por laboratorio (`localStorage`),
+ * estadísticas e inspector del nodo seleccionado.
+ */
 /* NetLab Workstation — topología SVG, estadísticas e inspector */
 (() => {
   'use strict';
@@ -5,6 +10,7 @@
   const NL = window.NL;
   const { $, esc, truncate, state } = NL;
 
+  /** Iconos SVG de los nodos de la topología (VM, bridge, interfaz). */
   const ICONS = {
     vm: '<svg viewBox="0 0 20 20" fill="none"><rect x="2" y="3" width="16" height="11" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M6.5 17h7M10 14v3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
     bridge: '<svg viewBox="0 0 20 20" fill="none"><rect x="2" y="5" width="16" height="10" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M5 8.5h10M5 11.5h10" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>',
@@ -12,6 +18,7 @@
   };
   NL.ICONS = ICONS;
 
+  /** Aplica `state.vb` como `viewBox` del SVG de topología. */
   NL.applyViewBox = () => {
     const svg = $('#topology');
     if (!svg) return;
@@ -19,6 +26,7 @@
     svg.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
   };
 
+  /** Zoom multiplicativo `factor` manteniendo fijo el punto (cx, cy) en pantalla. */
   NL.zoomBy = (factor, cx, cy) => {
     const vb = state.vb;
     const base = NL.BASE_VB;
@@ -35,6 +43,7 @@
     NL.applyViewBox();
   };
 
+  /** Restaura el encuadre inicial de la topología y repinta. */
   NL.resetView = () => {
     state.vb = { ...NL.BASE_VB };
     NL.applyViewBox();
@@ -72,6 +81,7 @@
     NL.renderTopology();
   };
 
+  /** Pinta las tarjetas de estadísticas (VMs activas, bridges, NICs, aislamiento). */
   NL.renderStats = () => {
     const data = state.data;
     if (!data) return;
@@ -98,6 +108,11 @@
       </div>`;
   };
 
+  /**
+   * Punto donde el rayo centro→(tx, ty) corta el rectángulo del nodo
+   * (centro `cx,cy`, semiancho `hw`, semialto `hh`); se usa para unir enlaces
+   * al borde de cada caja.
+   */
   function rectAnchor(cx, cy, hw, hh, tx, ty) {
     const dx = tx - cx;
     const dy = ty - cy;
@@ -108,6 +123,7 @@
     return { x: cx + dx * s, y: cy + dy * s };
   }
 
+  /** Dibuja la topología SVG completa: enlaces (veth/VLAN/NIC), nodos y selección. */
   NL.renderTopology = () => {
     const svg = $('#topology');
     const data = state.data;
@@ -298,6 +314,7 @@
     NL.applyViewBox();
   };
 
+  /** Selecciona un nodo (`vm`, `bridge` o `iface`), repinta y actualiza el inspector. */
   NL.selectNode = (kind, name) => {
     if (kind === 'vm') state.selected = { kind, name };
     else if (kind === 'bridge') state.selected = { kind, name };
@@ -306,12 +323,14 @@
     NL.renderInspector();
   };
 
+  /** Opciones `<option>` de los bridges del laboratorio, con `selected` marcado. */
   function bridgeOptions(selected) {
     return (state.data?.bridges || [])
       .map((b) => `<option value="${esc(b.name)}" ${b.name === selected ? 'selected' : ''}>${esc(b.name)}</option>`)
       .join('');
   }
 
+  /** Pinta el inspector lateral del nodo seleccionado con sus datos y acciones. */
   NL.renderInspector = () => {
     const body = $('#inspectorBody');
     if (!body) return;

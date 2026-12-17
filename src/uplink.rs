@@ -1,3 +1,12 @@
+//! Helper privilegiado de uplink autorizado.
+//!
+//! Se ejecuta como root vía `sudo -n` (regla sudoers instalada por
+//! `install.sh`), nunca como parte del backend. Su única misión es conectar el
+//! netns de un laboratorio con el host mediante un veth y, solo si el usuario
+//! lo autoriza con `--nat`, añadir las reglas de masquerade/forward para la
+//! subred /30 asignada al laboratorio. También limpia esos recursos al borrar
+//! el laboratorio o al desinstalar.
+
 use anyhow::{anyhow, bail, Context, Result};
 use std::fs;
 use std::path::Path;
@@ -5,12 +14,10 @@ use std::process::Command;
 
 /// Helper privilegiado de uplink (se ejecuta como root vía sudo, nunca el backend).
 ///
-/// Crea un veth entre el host y el netns del laboratorio, le asigna un /30
-/// (10.213.<octeto>.0/30) y, solo si se pide `--nat`, añade reglas de
-/// masquerade/forward para la subred de ese laboratorio.
 const STATE_DIR: &str = "/run/netlab-uplink";
 const LAB_IF: &str = "nluplink-l";
 
+/// Argumentos del helper (los rellena la CLI con `uplink-helper`).
 pub struct UplinkArgs {
     pub lab_pid: Option<u32>,
     pub lab_id: Option<String>,
@@ -19,6 +26,12 @@ pub struct UplinkArgs {
     pub cleanup: bool,
 }
 
+/// Punto de entrada del helper: crea el uplink o limpia el de un laboratorio.
+///
+/// Crea un veth entre el host (`host_if`) y el netns del laboratorio, asigna
+/// un /30 determinista (`10.213.<octeto>.0/30`) y, solo si se pide `nat`,
+/// añade masquerade/forward para esa subred. El estado se guarda en
+/// `/run/netlab-uplink/<lab_id>.json` para poder limpiarlo después.
 pub fn run(args: UplinkArgs) -> Result<()> {
     if unsafe { libc::geteuid() } != 0 {
         bail!("uplink-helper debe ejecutarse como root (sudo)");
@@ -57,17 +70,56 @@ pub fn run(args: UplinkArgs) -> Result<()> {
     let pid_s = pid.to_string();
 
     // 1. veth en el host y mover el extremo del laboratorio a su netns.
-    run_cmd("ip", &["link", "add", &args.host_if, "type", "veth", "peer", "name", LAB_IF])?;
+    run_cmd(
+        "ip",
+        &[
+            "link",
+            "add",
+            &args.host_if,
+            "type",
+            "veth",
+            "peer",
+            "name",
+            LAB_IF,
+        ],
+    )?;
     run_cmd("ip", &["link", "set", LAB_IF, "netns", &pid_s])?;
-    run_cmd("ip", &["addr", "add", &format!("{host_ip}/30"), "dev", &args.host_if])?;
+    run_cmd(
+        "ip",
+        &[
+            "addr",
+            "add",
+            &format!("{host_ip}/30"),
+            "dev",
+            &args.host_if,
+        ],
+    )?;
     run_cmd("ip", &["link", "set", &args.host_if, "up"])?;
 
     // 2. Configurar el extremo dentro del netns del laboratorio.
-    run_cmd("nsenter", &["-t", &pid_s, "-n", "ip", "addr", "add", &format!("{lab_ip}/30"), "dev", LAB_IF])?;
-    run_cmd("nsenter", &["-t", &pid_s, "-n", "ip", "link", "set", LAB_IF, "up"])?;
+    run_cmd(
+        "nsenter",
+        &[
+            "-t",
+            &pid_s,
+            "-n",
+            "ip",
+            "addr",
+            "add",
+            &format!("{lab_ip}/30"),
+            "dev",
+            LAB_IF,
+        ],
+    )?;
+    run_cmd(
+        "nsenter",
+        &["-t", &pid_s, "-n", "ip", "link", "set", LAB_IF, "up"],
+    )?;
     run_allow_fail(
         "nsenter",
-        &["-t", &pid_s, "-n", "ip", "route", "replace", "default", "via", &host_ip],
+        &[
+            "-t", &pid_s, "-n", "ip", "route", "replace", "default", "via", &host_ip,
+        ],
     );
 
     // 3. Guardar estado para poder limpiar después (aunque el netns muera).
@@ -83,7 +135,7 @@ pub fn run(args: UplinkArgs) -> Result<()> {
     // 4. NAT opcional hacia la salida por defecto del host.
     if args.nat {
         if let Err(err) = enable_nat(&subnet) {
-            let _ = cleanup_nat(&subnet);
+            cleanup_nat(&subnet);
             let _ = run_allow_fail("ip", &["link", "del", &args.host_if]);
             let _ = fs::remove_file(format!("{STATE_DIR}/{lab_id}.json"));
             return Err(err);
@@ -101,14 +153,37 @@ pub fn run(args: UplinkArgs) -> Result<()> {
     Ok(())
 }
 
+/// Activa `ip_forward` y añade las reglas de NAT/forward para `subnet`.
+/// Las reglas se comprueban antes de insertarlas para no duplicarlas.
 fn enable_nat(subnet: &str) -> Result<()> {
-    fs::write("/proc/sys/net/ipv4/ip_forward", "1\n")
-        .context("activando net.ipv4.ip_forward")?;
+    fs::write("/proc/sys/net/ipv4/ip_forward", "1\n").context("activando net.ipv4.ip_forward")?;
     let uplink = default_route_if().context("no se encontró una ruta por defecto en el host")?;
-    if !iptables_rule_exists(&["-t", "nat", "-C", "POSTROUTING", "-s", subnet, "-o", &uplink, "-j", "MASQUERADE"]) {
+    if !iptables_rule_exists(&[
+        "-t",
+        "nat",
+        "-C",
+        "POSTROUTING",
+        "-s",
+        subnet,
+        "-o",
+        &uplink,
+        "-j",
+        "MASQUERADE",
+    ]) {
         run_cmd(
             "iptables",
-            &["-t", "nat", "-A", "POSTROUTING", "-s", subnet, "-o", &uplink, "-j", "MASQUERADE"],
+            &[
+                "-t",
+                "nat",
+                "-A",
+                "POSTROUTING",
+                "-s",
+                subnet,
+                "-o",
+                &uplink,
+                "-j",
+                "MASQUERADE",
+            ],
         )?;
     }
     if !iptables_rule_exists(&["-C", "FORWARD", "-s", subnet, "-j", "ACCEPT"]) {
@@ -145,11 +220,23 @@ fn enable_nat(subnet: &str) -> Result<()> {
     Ok(())
 }
 
+/// Elimina las reglas de NAT/forward de `subnet` (mejor esfuerzo).
 fn cleanup_nat(subnet: &str) {
     if let Some(uplink) = default_route_if() {
         let _ = run_allow_fail(
             "iptables",
-            &["-t", "nat", "-D", "POSTROUTING", "-s", subnet, "-o", &uplink, "-j", "MASQUERADE"],
+            &[
+                "-t",
+                "nat",
+                "-D",
+                "POSTROUTING",
+                "-s",
+                subnet,
+                "-o",
+                &uplink,
+                "-j",
+                "MASQUERADE",
+            ],
         );
     }
     let _ = run_allow_fail("iptables", &["-D", "FORWARD", "-s", subnet, "-j", "ACCEPT"]);
@@ -170,6 +257,7 @@ fn cleanup_nat(subnet: &str) {
     );
 }
 
+/// Limpia el uplink de un laboratorio leyendo su estado guardado.
 fn cleanup(lab_id: &str) -> Result<()> {
     let path = format!("{STATE_DIR}/{lab_id}.json");
     let state: serde_json::Value = match fs::read_to_string(&path) {
@@ -205,14 +293,12 @@ fn verify_supervisor_pid(pid: u32, lab_id: &str) -> Result<()> {
         .map(|s| String::from_utf8_lossy(s).to_string())
         .collect();
     let is_supervisor = args.iter().any(|a| a == "supervisor")
-        && args
-            .windows(2)
-            .any(|w| w[0] == "--lab" && w[1] == lab_id);
+        && args.windows(2).any(|w| w[0] == "--lab" && w[1] == lab_id);
     if !is_supervisor {
         bail!("el PID {pid} no es el supervisor del laboratorio {lab_id}");
     }
-    if let Ok(owner) = std::fs::metadata(format!("/proc/{pid}"))
-        .map(|m| std::os::unix::fs::MetadataExt::uid(&m))
+    if let Ok(owner) =
+        std::fs::metadata(format!("/proc/{pid}")).map(|m| std::os::unix::fs::MetadataExt::uid(&m))
     {
         if let Some(sudo_uid) = std::env::var("SUDO_UID")
             .ok()
@@ -226,6 +312,7 @@ fn verify_supervisor_pid(pid: u32, lab_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Valida el id de laboratorio recibido por el helper (sin rutas ni `..`).
 fn validate_id(value: &str) -> Result<()> {
     if value.is_empty()
         || value.len() > 64
@@ -238,6 +325,7 @@ fn validate_id(value: &str) -> Result<()> {
     Ok(())
 }
 
+/// Valida un nombre de interfaz Linux (máx. 15 caracteres, sin `-` inicial).
 fn validate_ifname(name: &str) -> Result<()> {
     if name.is_empty()
         || name.len() > 15
@@ -252,6 +340,7 @@ fn validate_ifname(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Hash FNV-1a de 32 bits; elige de forma estable el octeto de la subred del lab.
 fn fnv1a(bytes: &[u8]) -> u32 {
     let mut hash: u32 = 0x811c9dc5;
     for b in bytes {
@@ -261,6 +350,7 @@ fn fnv1a(bytes: &[u8]) -> u32 {
     hash
 }
 
+/// `true` si existe una interfaz con ese nombre en el namespace actual.
 fn if_exists(name: &str) -> bool {
     Command::new("ip")
         .args(["link", "show", name])
@@ -269,6 +359,7 @@ fn if_exists(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Interfaz de salida de la ruta por defecto del host, si existe.
 fn default_route_if() -> Option<String> {
     let out = Command::new("ip")
         .args(["route", "show", "default"])
@@ -286,6 +377,7 @@ fn default_route_if() -> Option<String> {
     None
 }
 
+/// `true` si `iptables <args>` (normalmente `-C ...`) encuentra la regla.
 fn iptables_rule_exists(args: &[&str]) -> bool {
     Command::new("iptables")
         .args(args)
@@ -297,6 +389,7 @@ fn iptables_rule_exists(args: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
+/// Ejecuta un comando y convierte un código de salida distinto de 0 en error.
 fn run_cmd(program: &str, args: &[&str]) -> Result<()> {
     let out = Command::new(program)
         .args(args)
@@ -312,6 +405,7 @@ fn run_cmd(program: &str, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// Ejecuta un comando ignorando errores; devuelve si terminó con éxito.
 fn run_allow_fail(program: &str, args: &[&str]) -> bool {
     Command::new(program)
         .args(args)

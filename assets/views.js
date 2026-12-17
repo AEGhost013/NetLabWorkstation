@@ -1,3 +1,7 @@
+/**
+ * NetLab Workstation — vistas de contenido (Máquinas, Red, Terminal,
+ * Auditoría, Ajustes) y modales de laboratorio, bridge, VM, snapshots e ISO.
+ */
 /* NetLab Workstation — vistas (máquinas, red, terminal, auditoría, ajustes) y modales */
 (() => {
   'use strict';
@@ -5,6 +9,7 @@
   const NL = window.NL;
   const { $, $$, esc, state, api, enc, ICONS } = NL;
 
+  /** Plantillas de VM ofrecidas en el modal de creación (valores por defecto). */
   const VM_TEMPLATES = {
     custom: { label: 'Personalizado', memory_mb: 512, cpus: 1, disk_gb: 8, ci: false, user: 'netlab' },
     linux: { label: 'Linux ligero', memory_mb: 512, cpus: 1, disk_gb: 8, ci: false, user: 'netlab' },
@@ -14,12 +19,16 @@
   };
   NL.VM_TEMPLATES = VM_TEMPLATES;
 
+  /** Badge HTML con el estado (running/stopped/error) de una VM. */
   const badge = (s) => `<span class="badge ${esc(s)}">${esc(s)}</span>`;
+  /** Busca una VM del estado actual por nombre. */
   const vmByName = (name) => (state.data?.vms || []).find((v) => v.name === name);
+  /** Lista de NICs de una VM, con compatibilidad para VMs de una sola NIC. */
   const nicList = (vm) => ((vm.nics && vm.nics.length) ? vm.nics : [{ index: 0, bridge: vm.bridge, mac: vm.mac, tap: vm.tap }]);
 
   /* ---------------- tablas / vistas ---------------- */
 
+  /** Pinta la tabla de VMs y su estado en la vista «Máquinas». */
   NL.renderMachines = () => {
     const body = $('#machinesBody');
     if (!body) return;
@@ -50,6 +59,7 @@
     }).join('');
   };
 
+  /** Pinta la vista «Red»: bridges, interfaces y VMs conectadas. */
   NL.renderNetwork = () => {
     const bridgesBody = $('#bridgesBody');
     const ifacesBody = $('#interfacesBody');
@@ -75,6 +85,7 @@
     }).join('') : '<tr class="empty-row"><td colspan="5">Sin interfaces.</td></tr>';
   };
 
+  /** Pinta la lista de VMs en ejecución con accesos a consola serial y VNC. */
   NL.renderTerminalVms = () => {
     const body = $('#termVmsBody');
     if (!body) return;
@@ -100,6 +111,7 @@
     }).join('');
   };
 
+  /** Pinta la tabla de eventos de auditoría del laboratorio. */
   NL.renderAudit = () => {
     const body = $('#auditBody');
     if (!body) return;
@@ -118,6 +130,7 @@
 
   /* ---------------- ajustes / ISOs / preflight ---------------- */
 
+  /** Pinta las ISOs recientes bajo el campo de directorio en Ajustes. */
   NL.renderIsoRecent = () => {
     const box = $('#isoRecentList');
     if (!box) return;
@@ -129,6 +142,7 @@
     box.innerHTML = `<h4>ISOs recientes</h4>${recent.map((i) => `<span class="iso-chip ${i.exists === false ? 'missing' : ''}" title="${esc(i.path)}">${esc(i.name)}${i.exists === false ? ' · no encontrada' : ''}</span>`).join('')}`;
   };
 
+  /** Consulta `GET /api/isos` y repinta las listas de ISOs. */
   NL.refreshIsos = async () => {
     try {
       state.isos = await api('/api/isos');
@@ -149,6 +163,7 @@
     }
   };
 
+  /** Carga los ajustes vigentes y rellena el campo de directorio de ISOs. */
   NL.loadSettings = async () => {
     try {
       const s = await api('/api/settings');
@@ -161,6 +176,7 @@
     await NL.refreshIsos();
   };
 
+  /** Ejecuta las comprobaciones previas del entorno y las muestra en Ajustes. */
   NL.loadPreflight = async () => {
     const list = $('#checkList');
     if (!list) return;
@@ -177,6 +193,7 @@
     }
   };
 
+  /** Lista las instantáneas de topología guardadas para el laboratorio actual. */
   NL.renderTopologySnaps = async () => {
     const box = $('#topoSnapList');
     if (!box) return;
@@ -204,6 +221,7 @@
 
   /* ---------------- modales de laboratorio / red ---------------- */
 
+  /** Modal para crear un laboratorio nuevo (nombre). */
   NL.openNewLabModal = () => {
     NL.openModal({
       title: 'Nuevo laboratorio',
@@ -219,6 +237,7 @@
     });
   };
 
+  /** Modal para crear un bridge de usuario en el netns. */
   NL.openBridgeModal = () => {
     if (!state.currentLabId) return;
     NL.openModal({
@@ -234,6 +253,7 @@
     });
   };
 
+  /** Confirma y elimina un bridge (falla si tiene puertos activos). */
   NL.confirmDeleteBridge = (name) => {
     NL.openModal({
       title: `Eliminar bridge ${name}`,
@@ -249,6 +269,7 @@
     });
   };
 
+  /** Confirma y elimina una interfaz del netns (veth, VLAN o tap). */
   NL.confirmDeleteIface = (name) => {
     NL.openModal({
       title: `Eliminar interfaz ${name}`,
@@ -264,6 +285,7 @@
     });
   };
 
+  /** Confirma y elimina una VM (apagándola antes si hace falta). */
   NL.confirmDeleteVm = (name) => {
     NL.openModal({
       title: `Eliminar ${name}`,
@@ -286,6 +308,7 @@
 
   /* ---------------- modal de VM (multi-NIC, MAC, plantilla, cloud-init) ---------------- */
 
+  /** Fila HTML de una NIC en el formulario de VM (selector de bridge y MAC). */
   function nicRowHtml(index, bridge, mac, bridges, canRemove) {
     const opts = bridges.map((b) => `<option value="${esc(b.name)}" ${b.name === bridge ? 'selected' : ''}>${esc(b.name)}</option>`).join('');
     return `<div class="nic-edit-row" data-nic-row>
@@ -296,6 +319,7 @@
     </div>`;
   }
 
+  /** Modal de creación de VM: plantillas, CPU/RAM/disco, NICs, ISO y cloud-init. */
   NL.openVmModal = async (presetBridge = null) => {
     if (!state.currentLabId) return;
     try {
@@ -412,6 +436,7 @@
 
   /* ---------------- instantáneas de VM ---------------- */
 
+  /** Carga las instantáneas de una VM en `state.snapshots` y repinta el modal. */
   NL.loadSnapshotList = async (vmName) => {
     const box = $('#snapList');
     if (!box) return;
@@ -438,6 +463,7 @@
     }
   };
 
+  /** Abre el modal de instantáneas de una VM (crear, restaurar, borrar). */
   NL.openSnapshots = (vmName) => {
     if (!state.currentLabId) return;
     NL.openModal({
@@ -456,6 +482,7 @@
     NL.loadSnapshotList(vmName);
   };
 
+  /** Sube un disco (qcow2/img) a una VM apagada con `PUT /disk`. */
   NL.uploadDisk = async (vmName, file) => {
     if (!file) return;
     if (!file.size) {

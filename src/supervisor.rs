@@ -1,3 +1,17 @@
+//! Supervisor de un laboratorio: vive dentro de `unshare -Urnm` y es el único
+//! proceso que toca la red y las VMs de ese laboratorio.
+//!
+//! Responsabilidades:
+//! - Crear y borrar bridges, veth, VLAN y taps dentro del netns.
+//! - Lanzar QEMU directamente (sin libvirt) con un tap por NIC, KVM/TCG,
+//!   serial multiplexado, QMP (snapshots, apagado) y VNC sobre sockets Unix.
+//! - Atender el socket de control (`control.sock`) con peticiones JSON por
+//!   línea, una conexión por hilo, serializando el estado con un mutex.
+//! - Servir las terminales (shell del lab y serial de VMs) por sockets Unix
+//!   que el backend reenvía a la UI vía WebSocket.
+//! - Auditar las acciones relevantes y morir con el backend (PDEATHSIG y un
+//!   watcher sobre `--parent-pid`).
+
 use crate::protocol::*;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
@@ -44,7 +58,10 @@ pub fn run(lab_id: String, socket: PathBuf, dir: PathBuf, parent_pid: u32) -> Re
         .with_context(|| format!("creando socket {}", socket.display()))?;
 
     // PID visible para el helper root de uplink (nsenter) y para diagnóstico.
-    let _ = fs::write(dir.join("supervisor.pid"), format!("{}\n", std::process::id()));
+    let _ = fs::write(
+        dir.join("supervisor.pid"),
+        format!("{}\n", std::process::id()),
+    );
 
     // Terminal interactiva dentro del netns del laboratorio.
     spawn_shell_listener(dir.join("shell.sock"), dir.clone());
@@ -92,6 +109,9 @@ pub fn run(lab_id: String, socket: PathBuf, dir: PathBuf, parent_pid: u32) -> Re
     Ok(())
 }
 
+/// Atiende una conexión RPC: lee una línea JSON, ejecuta la petición bajo el
+/// mutex del supervisor, registra la acción en auditoría (salvo consultas y
+/// `shutdown`) y responde con una línea JSON.
 fn handle_conn(sup: Arc<Mutex<Sup>>, stream: UnixStream) {
     let reader_stream = match stream.try_clone() {
         Ok(s) => s,
@@ -105,7 +125,10 @@ fn handle_conn(sup: Arc<Mutex<Sup>>, stream: UnixStream) {
     let req: Request = match serde_json::from_str(line.trim()) {
         Ok(r) => r,
         Err(err) => {
-            let _ = write_response(&stream, RpcResponse::err(format!("petición inválida: {err}")));
+            let _ = write_response(
+                &stream,
+                RpcResponse::err(format!("petición inválida: {err}")),
+            );
             return;
         }
     };
@@ -157,6 +180,7 @@ fn handle_conn(sup: Arc<Mutex<Sup>>, stream: UnixStream) {
     }
 }
 
+/// Serializa `response` como una línea JSON y la envía por el socket.
 fn write_response(mut stream: &UnixStream, response: RpcResponse) -> std::io::Result<()> {
     let mut payload = serde_json::to_vec(&response).unwrap_or_default();
     payload.push(b'\n');
@@ -164,6 +188,8 @@ fn write_response(mut stream: &UnixStream, response: RpcResponse) -> std::io::Re
     stream.flush()
 }
 
+/// Ejecuta una [`Request`] sobre el estado del laboratorio y devuelve
+/// `(acción de auditoría, resultado, si debe apagarse el supervisor)`.
 fn dispatch(s: &mut Sup, req: Request) -> (String, Result<Value>, bool) {
     match req {
         Request::Ping => (
@@ -229,11 +255,9 @@ fn dispatch(s: &mut Sup, req: Request) -> (String, Result<Value>, bool) {
             let action = format!("vm-del-snapshot:{name}:{snapshot}");
             (action, s.del_snapshot(&name, &snapshot), false)
         }
-        Request::ListSnapshots { name } => (
-            "list-snapshots".into(),
-            s.list_snapshots(&name),
-            false,
-        ),
+        Request::ListSnapshots { name } => {
+            ("list-snapshots".into(), s.list_snapshots(&name), false)
+        }
         Request::Config => ("config".into(), Ok(s.config_value()), false),
         Request::Record { action, ok, detail } => {
             s.record(format!("ext:{action}"), ok, detail);
@@ -242,6 +266,7 @@ fn dispatch(s: &mut Sup, req: Request) -> (String, Result<Value>, bool) {
     }
 }
 
+/// Estado mutable del laboratorio, protegido por un mutex en el supervisor.
 struct Sup {
     lab_id: String,
     dir: PathBuf,
@@ -252,11 +277,13 @@ struct Sup {
     vlans: Vec<VlanSpec>,
 }
 
+/// NIC de una VM dentro del netns: tap creado y MAC asignada.
 struct NicRuntime {
     tap: String,
     mac: String,
 }
 
+/// Recursos en ejecución de una VM (discos, sockets, proceso QEMU y hub serial).
 struct VmRuntime {
     spec: VmSpec,
     nics: Vec<NicRuntime>,
@@ -273,6 +300,7 @@ struct VmRuntime {
 }
 
 impl Sup {
+    /// Añade un evento de auditoría, descartando los más antiguos.
     fn record(&mut self, action: String, ok: bool, detail: String) {
         self.events.push_front(AuditEvent {
             ts: now_secs(),
@@ -285,6 +313,7 @@ impl Sup {
         }
     }
 
+    /// Topología lógica actual (bridges de usuario, veth, VLAN y VMs).
     fn config_value(&self) -> Value {
         let mut vms: Vec<VmSpec> = self.vms.values().map(|rt| self.sync_spec(rt)).collect();
         vms.sort_by(|a, b| a.name.cmp(&b.name));
@@ -297,6 +326,8 @@ impl Sup {
         serde_json::to_value(config).unwrap_or(Value::Null)
     }
 
+    /// Combina `rt.spec` con la asignación real de NICs (bridge + MAC) para
+    /// que la exportación refleje el estado vigente.
     fn sync_spec(&self, rt: &VmRuntime) -> VmSpec {
         let mut spec = rt.spec.clone();
         spec.nics = rt
@@ -320,6 +351,7 @@ impl Sup {
         spec
     }
 
+    /// Crea un bridge de usuario dentro del netns.
     fn add_bridge(&mut self, name: &str) -> Result<Value> {
         validate_ifname(name)?;
         if link_exists(name) {
@@ -331,6 +363,7 @@ impl Sup {
         Ok(json!({ "name": name }))
     }
 
+    /// Borra un bridge de usuario si no tiene puertos activos.
     fn del_bridge(&mut self, name: &str) -> Result<Value> {
         validate_ifname(name)?;
         if !link_exists(name) {
@@ -353,6 +386,7 @@ impl Sup {
         Ok(json!({ "name": name }))
     }
 
+    /// Crea un par veth con ambos extremos levantados.
     fn add_veth(&mut self, name: &str, peer: &str) -> Result<Value> {
         validate_ifname(name)?;
         validate_ifname(peer)?;
@@ -372,6 +406,7 @@ impl Sup {
         Ok(json!({ "name": name, "peer": peer }))
     }
 
+    /// Crea una VLAN 802.1Q sobre `parent` (nombre explícito o `parent.id`).
     fn add_vlan(&mut self, parent: &str, id: u16, name: Option<&str>) -> Result<Value> {
         if id == 0 || id > 4094 {
             bail!("el VLAN ID debe estar entre 1 y 4094");
@@ -388,16 +423,7 @@ impl Sup {
         }
         let id_s = id.to_string();
         ip(&[
-            "link",
-            "add",
-            "link",
-            parent,
-            "name",
-            &vlan_name,
-            "type",
-            "vlan",
-            "id",
-            &id_s,
+            "link", "add", "link", parent, "name", &vlan_name, "type", "vlan", "id", &id_s,
         ])?;
         ip(&["link", "set", &vlan_name, "up"])?;
         self.vlans.push(VlanSpec {
@@ -408,6 +434,7 @@ impl Sup {
         Ok(json!({ "name": vlan_name, "parent": parent, "vlan_id": id }))
     }
 
+    /// Borra una interfaz y la olvida si era extremo de veth o VLAN.
     fn del_link(&mut self, name: &str) -> Result<Value> {
         validate_ifname(name)?;
         if !link_exists(name) {
@@ -425,6 +452,8 @@ impl Sup {
         Ok(json!({ "name": name }))
     }
 
+    /// Valida y registra una VM: normaliza NICs/MACs, crea el disco qcow2 y el
+    /// seed de cloud-init si procede, pero no la arranca.
     fn add_vm(&mut self, spec: VmSpec) -> Result<Value> {
         validate_vm_name(&spec.name)?;
         if self.vms.contains_key(&spec.name) {
@@ -469,7 +498,12 @@ impl Sup {
         normalized.bridge = normalized.nics[0].bridge.clone();
         normalized.mac = normalized.nics[0].mac.clone();
 
-        let iso = match normalized.iso.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let iso = match normalized
+            .iso
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             Some(path) => {
                 let p = Path::new(path);
                 if !p.is_file() {
@@ -512,8 +546,15 @@ impl Sup {
         let mut nics = Vec::new();
         for (i, nic) in normalized.nics.iter().enumerate() {
             let tap = tap_name(&format!("{}#{}", normalized.name, i));
-            if self.vms.values().any(|v| v.nics.iter().any(|n| n.tap == tap)) {
-                bail!("colisión de nombre de tap para {}; usa otro nombre", normalized.name);
+            if self
+                .vms
+                .values()
+                .any(|v| v.nics.iter().any(|n| n.tap == tap))
+            {
+                bail!(
+                    "colisión de nombre de tap para {}; usa otro nombre",
+                    normalized.name
+                );
             }
             nics.push(NicRuntime {
                 tap,
@@ -545,6 +586,8 @@ impl Sup {
         Ok(serde_json::to_value(info)?)
     }
 
+    /// Arranca una VM: crea sus taps, genera la línea de QEMU, abre QMP/VNC y
+    /// lanza el proceso. Si ya estaba en ejecución no hace nada.
     fn start_vm(&mut self, name: &str) -> Result<Value> {
         let rt = self
             .vms
@@ -640,10 +683,7 @@ impl Sup {
         for (i, nic) in rt.nics.iter().enumerate() {
             cmd.args([
                 "-netdev",
-                &format!(
-                    "tap,id=net{i},ifname={},script=no,downscript=no",
-                    nic.tap
-                ),
+                &format!("tap,id=net{i},ifname={},script=no,downscript=no", nic.tap),
             ]);
             cmd.args([
                 "-device",
@@ -657,10 +697,7 @@ impl Sup {
             .arg(format!("unix:{}", rt.vnc_sock.display()))
             .args(["-vga", "std"])
             .arg("-qmp")
-            .arg(format!(
-                "unix:{},server=on,wait=off",
-                rt.qmp_sock.display()
-            ))
+            .arg(format!("unix:{},server=on,wait=off", rt.qmp_sock.display()))
             .arg("-chardev")
             .arg(format!(
                 "socket,id=ser0,path={},reconnect-ms=1000",
@@ -675,10 +712,7 @@ impl Sup {
             if rt.spec.cloud_init.is_some() && seed.exists() {
                 cmd.args([
                     "-drive",
-                    &format!(
-                        "file={},format=raw,if=virtio,readonly=on",
-                        seed.display()
-                    ),
+                    &format!("file={},format=raw,if=virtio,readonly=on", seed.display()),
                 ]);
             }
         }
@@ -948,6 +982,7 @@ impl Sup {
 }
 
 impl VmRuntime {
+    /// `true` si el proceso QEMU sigue vivo; si terminó, limpia `child`/`pid`.
     fn is_running(&mut self) -> bool {
         if let Some(child) = self.child.as_mut() {
             match child.try_wait() {
@@ -964,6 +999,7 @@ impl VmRuntime {
         }
     }
 
+    /// Borra taps, detiene el hub serial y elimina sockets VNC/QMP.
     fn cleanup_runtime(&mut self) {
         for nic in &self.nics {
             let _ = ip(&["link", "del", &nic.tap]);
@@ -975,6 +1011,8 @@ impl VmRuntime {
         let _ = fs::remove_file(&self.qmp_sock);
     }
 
+    /// Detiene QEMU (SIGTERM o SIGKILL directo) esperando hasta 6 s y limpia
+    /// los recursos de red y sockets.
     fn stop_process(&mut self, force: bool) {
         if let Some(mut child) = self.child.take() {
             let pid = child.id() as i32;
@@ -1004,12 +1042,9 @@ impl VmRuntime {
         self.cleanup_runtime();
     }
 
+    /// Proyecta el estado de la VM al tipo [`VmInfo`] que consume la UI.
     fn info(&self) -> VmInfo {
-        let running = self
-            .child
-            .as_ref()
-            .map(|_| true)
-            .unwrap_or(false);
+        let running = self.child.as_ref().map(|_| true).unwrap_or(false);
         let state = if self.error.is_some() {
             "error"
         } else if running {
@@ -1057,8 +1092,12 @@ impl VmRuntime {
 
 /* ---------------- lanzador persistente de QEMU ---------------- */
 
+/// Tarea que lanza un QEMU y devuelve el resultado por un canal.
 type SpawnJob = Box<dyn FnOnce() + Send>;
 
+/// Hilo persistente único desde el que se lanzan todos los QEMU. Existe para
+/// que `PR_SET_PDEATHSIG` apunte a un hilo que vive tanto como el supervisor
+/// (y no al hilo efímero que atendió una petición RPC).
 fn qemu_spawner() -> &'static mpsc::Sender<SpawnJob> {
     static SPAWNER: std::sync::OnceLock<mpsc::Sender<SpawnJob>> = std::sync::OnceLock::new();
     SPAWNER.get_or_init(|| {
@@ -1099,6 +1138,7 @@ fn spawn_qemu(mut cmd: Command) -> std::io::Result<Child> {
 
 /* ---------------- utilidades del laboratorio ---------------- */
 
+/// Ejecuta `ip` dentro del netns y devuelve su stdout; si falla, el stderr.
 fn ip(args: &[&str]) -> Result<String> {
     let out = Command::new("ip")
         .args(args)
@@ -1114,6 +1154,7 @@ fn ip(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+/// `true` si existe un enlace con ese nombre en el netns del laboratorio.
 fn link_exists(name: &str) -> bool {
     Command::new("ip")
         .args(["link", "show", name])
@@ -1122,6 +1163,8 @@ fn link_exists(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Construye la lista de interfaces del netns (con direcciones, estado, MAC,
+/// master y contadores) marcando los taps como `kind = "tap"`.
 fn collect_ifaces(vms: &HashMap<String, VmRuntime>) -> Result<Vec<Iface>> {
     let addr_raw = ip(&["-j", "addr", "show"])?;
     let link_raw = ip(&["-j", "-s", "-d", "link", "show"])?;
@@ -1150,7 +1193,7 @@ fn collect_ifaces(vms: &HashMap<String, VmRuntime>) -> Result<Vec<Iface>> {
                     None => match item["link_type"].as_str().unwrap_or("") {
                         "loopback" => "loopback".to_string(),
                         "ether" => "ethernet".to_string(),
-                        other if other.is_empty() => "other".to_string(),
+                        "" => "other".to_string(),
                         other => other.to_string(),
                     },
                 }
@@ -1206,6 +1249,7 @@ fn collect_ifaces(vms: &HashMap<String, VmRuntime>) -> Result<Vec<Iface>> {
     Ok(list)
 }
 
+/// Valida un nombre de interfaz Linux dentro del laboratorio (1–15 chars).
 fn validate_ifname(name: &str) -> Result<()> {
     if name.is_empty() || name.len() > 15 {
         bail!("el nombre de interfaz debe tener entre 1 y 15 caracteres");
@@ -1225,6 +1269,7 @@ fn validate_ifname(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Valida el nombre de una VM (seguro como componente de ruta).
 fn validate_vm_name(name: &str) -> Result<()> {
     let name = name.trim();
     if name.is_empty() || name.len() > 24 {
@@ -1242,6 +1287,7 @@ fn validate_vm_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Valida el nombre de una instantánea de VM (`[A-Za-z0-9_-]`, 1–32 chars).
 fn validate_snapshot_name(name: &str) -> Result<()> {
     if name.is_empty() || name.len() > 32 {
         bail!("el nombre de la instantánea debe tener entre 1 y 32 caracteres");
@@ -1258,6 +1304,8 @@ fn validate_snapshot_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Devuelve la MAC manual normalizada o una MAC local determinista para la
+/// NIC `idx` de `vm`.
 fn resolve_mac(opt: Option<&str>, vm: &str, idx: usize) -> Result<String> {
     match opt.map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => {
@@ -1268,6 +1316,7 @@ fn resolve_mac(opt: Option<&str>, vm: &str, idx: usize) -> Result<String> {
     }
 }
 
+/// Normaliza una MAC a minúsculas con `:`; rechaza valores no válidos.
 fn normalize_mac(raw: &str) -> Result<String> {
     let parts: Vec<&str> = raw.split(':').collect();
     if parts.len() != 6
@@ -1288,6 +1337,7 @@ fn normalize_mac(raw: &str) -> Result<String> {
         .join(":"))
 }
 
+/// Valida y normaliza los campos de cloud-init (usuario, contraseña, SSH key).
 fn normalize_cloud_init(ci: &mut CloudInit) -> Result<()> {
     let user = ci.user.trim().to_string();
     if user.is_empty() {
@@ -1327,10 +1377,13 @@ fn normalize_cloud_init(ci: &mut CloudInit) -> Result<()> {
     Ok(())
 }
 
+/// Escapa `s` como literal de cadena JSON (con comillas) para YAML/cloud-init.
 fn json_str(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
 }
 
+/// Genera el seed ISO de cloud-init (user-data + meta-data) con `xorriso` y
+/// devuelve su ruta. Requiere `xorriso` en PATH.
 fn build_cloud_init(vm_dir: &Path, ci: &CloudInit, vm: &str) -> Result<PathBuf> {
     let dir = vm_dir.join("cloud-init");
     fs::create_dir_all(&dir)?;
@@ -1347,7 +1400,12 @@ fn build_cloud_init(vm_dir: &Path, ci: &CloudInit, vm: &str) -> Result<PathBuf> 
     if let Some(pw) = ci.password.as_deref().filter(|s| !s.is_empty()) {
         user_data.push_str(&format!("    plain_text_passwd: {}\n", json_str(pw)));
     }
-    if let Some(key) = ci.ssh_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(key) = ci
+        .ssh_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         user_data.push_str("    ssh_authorized_keys:\n");
         user_data.push_str(&format!("      - {}\n", json_str(key)));
     }
@@ -1379,6 +1437,7 @@ fn build_cloud_init(vm_dir: &Path, ci: &CloudInit, vm: &str) -> Result<PathBuf> 
 
 /* ---------------- QMP (instantáneas en caliente) ---------------- */
 
+/// Conecta al socket QMP y consume el saludo (`qmp_capabilities`).
 fn qmp_connect(path: &Path) -> Result<BufReader<UnixStream>> {
     let stream = UnixStream::connect(path)
         .with_context(|| format!("conectando a QMP {}", path.display()))?;
@@ -1410,6 +1469,7 @@ fn qmp_connect(path: &Path) -> Result<BufReader<UnixStream>> {
     }
 }
 
+/// Extrae el mensaje de un objeto de error QMP (`{"desc": ...}`).
 fn qmp_error_text(err: &Value) -> String {
     err.get("desc")
         .and_then(|d| d.as_str())
@@ -1417,6 +1477,8 @@ fn qmp_error_text(err: &Value) -> String {
         .unwrap_or_else(|| err.to_string())
 }
 
+/// Envía un comando QMP y espera la respuesta correspondiente, saltando
+/// eventos asíncronos. Devuelve `return` o el error QMP como `anyhow::Error`.
 fn qmp_command(path: &Path, execute: &str, args: Option<Value>) -> Result<Value> {
     let mut reader = qmp_connect(path)?;
     let mut w = reader.get_ref().try_clone()?;
@@ -1450,6 +1512,7 @@ fn qmp_command(path: &Path, execute: &str, args: Option<Value>) -> Result<Value>
     }
 }
 
+/// Detecta el prefijo de error de una respuesta HMP (`Error: ...`).
 fn hmp_error(text: &str) -> Option<String> {
     for line in text.lines() {
         let t = line.trim();
@@ -1468,6 +1531,7 @@ fn hmp_error(text: &str) -> Option<String> {
     None
 }
 
+/// Ejecuta un comando HMP a través de QMP (`human-monitor-command`).
 fn qmp_hmp(path: &Path, command: &str) -> Result<String> {
     let value = qmp_command(
         path,
@@ -1481,6 +1545,7 @@ fn qmp_hmp(path: &Path, command: &str) -> Result<String> {
     Ok(text)
 }
 
+/// Extrae los nombres de instantánea de la salida de `info snapshots` (HMP).
 fn parse_hmp_snapshots(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.lines() {
@@ -1503,6 +1568,8 @@ fn parse_hmp_snapshots(text: &str) -> Vec<String> {
     out
 }
 
+/// Lista instantáneas leyendo el qcow2 con `qemu-img` (funciona en frío, con
+/// la VM apagada).
 fn list_snapshots_file(disk: &Path) -> Result<Vec<String>> {
     let out = Command::new("qemu-img")
         .args(["info", "--output=json"])
@@ -1527,16 +1594,19 @@ fn list_snapshots_file(disk: &Path) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// Nombre determinista del tap de una VM/NIC (máx. 15 chars, prefijo `nla`).
 fn tap_name(vm: &str) -> String {
     let h = fnv1a(vm.as_bytes());
     format!("nl{:08x}", h)
 }
 
+/// MAC local determinista (`52:54:00:...`) derivada de `vm`.
 fn mac_for(vm: &str) -> String {
     let h = fnv1a(vm.as_bytes()).to_be_bytes();
     format!("52:54:00:{:02x}:{:02x}:{:02x}", h[1], h[2], h[3])
 }
 
+/// Hash FNV-1a de 32 bits usado para taps, MACs y nombres estables.
 fn fnv1a(bytes: &[u8]) -> u32 {
     let mut hash: u32 = 0x811c9dc5;
     for b in bytes {
@@ -1546,6 +1616,7 @@ fn fnv1a(bytes: &[u8]) -> u32 {
     hash
 }
 
+/// Últimos `max` bytes de un archivo como texto (vacío si no se puede leer).
 fn tail_file(path: &Path, max: usize) -> String {
     let data = match fs::read(path) {
         Ok(d) => d,
@@ -1557,6 +1628,7 @@ fn tail_file(path: &Path, max: usize) -> String {
 
 /* ---------------- terminal interactiva del laboratorio (PTY) ---------------- */
 
+/// Crea el socket Unix del shell del laboratorio y lo atiende en un hilo aparte.
 fn spawn_shell_listener(path: PathBuf, dir: PathBuf) {
     std::thread::spawn(move || {
         let _ = fs::remove_file(&path);
@@ -1579,6 +1651,8 @@ fn spawn_shell_listener(path: PathBuf, dir: PathBuf) {
     });
 }
 
+/// Atiende una conexión al socket del shell: abre una PTY con `bash` dentro
+/// del netns y reenvía bytes en ambos sentidos hasta que el cliente cierra.
 fn handle_shell_conn(stream: UnixStream, dir: PathBuf) {
     {
         let mut w = &stream;
@@ -1587,19 +1661,15 @@ fn handle_shell_conn(stream: UnixStream, dir: PathBuf) {
         );
     }
     let env = crate::pty::shell_env("lab:\\w\\$ ");
-    let pty = match crate::pty::spawn_shell(
-        "bash",
-        &["--noprofile", "--norc", "-i"],
-        &env,
-        Some(&dir),
-    ) {
-        Ok(p) => p,
-        Err(err) => {
-            let mut w = &stream;
-            let _ = w.write_all(format!("No se pudo iniciar bash: {err}\r\n").as_bytes());
-            return;
-        }
-    };
+    let pty =
+        match crate::pty::spawn_shell("bash", &["--noprofile", "--norc", "-i"], &env, Some(&dir)) {
+            Ok(p) => p,
+            Err(err) => {
+                let mut w = &stream;
+                let _ = w.write_all(format!("No se pudo iniciar bash: {err}\r\n").as_bytes());
+                return;
+            }
+        };
     let pid = pty.child.id() as i32;
     let mut m_read = match pty.master.try_clone() {
         Ok(f) => f,
@@ -1671,6 +1741,8 @@ fn handle_shell_conn(stream: UnixStream, dir: PathBuf) {
 
 /* ---------------- consola serial interactiva por VM ---------------- */
 
+/// Estado compartido del hub serial: buffer circular, clientes de terminal y
+/// si la conexión con QEMU está activa.
 struct HubInner {
     buf: VecDeque<u8>,
     clients: Vec<(u64, mpsc::Sender<Vec<u8>>)>,
@@ -1680,12 +1752,15 @@ struct HubInner {
     closed: bool,
 }
 
+/// Multiplexa la salida serial de una VM entre el log, el buffer y las
+/// terminales conectadas; también acepta entrada de las terminales hacia QEMU.
 struct SerialHub {
     inner: Arc<Mutex<HubInner>>,
     serial_sock: PathBuf,
     term_sock: PathBuf,
 }
 
+/// Bloquea el hub aunque el mutex esté envenenado.
 fn lock_hub(inner: &Arc<Mutex<HubInner>>) -> std::sync::MutexGuard<'_, HubInner> {
     match inner.lock() {
         Ok(g) => g,
@@ -1729,6 +1804,7 @@ impl SerialHub {
         })
     }
 
+    /// Cierra el hub y sus terminales (mejor esfuerzo).
     fn stop(&self) {
         {
             let mut g = lock_hub(&self.inner);
@@ -1744,6 +1820,8 @@ impl SerialHub {
     }
 }
 
+/// Acepta la conexión de QEMU al socket serial y lanza el lector que reparte
+/// su salida.
 fn serial_qemu_accept(listener: UnixListener, inner: Arc<Mutex<HubInner>>, log: PathBuf) {
     for conn in listener.incoming() {
         let Ok(stream) = conn else { break };
@@ -1767,6 +1845,8 @@ fn serial_qemu_accept(listener: UnixListener, inner: Arc<Mutex<HubInner>>, log: 
     }
 }
 
+/// Lee la salida serial de QEMU, la añade al buffer circular y al log, y la
+/// difunde a las terminales conectadas.
 fn serial_qemu_reader(
     mut stream: UnixStream,
     inner: Arc<Mutex<HubInner>>,
@@ -1807,6 +1887,8 @@ fn serial_qemu_reader(
     }
 }
 
+/// Acepta conexiones de terminales al serial: envía lo ya buffereado y las
+/// registra para recibir lo siguiente.
 fn serial_term_accept(listener: UnixListener, inner: Arc<Mutex<HubInner>>) {
     for conn in listener.incoming() {
         let Ok(stream) = conn else { break };

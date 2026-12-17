@@ -1,4 +1,15 @@
-/* NetLab Workstation — núcleo del frontend (utilidades, estado, API y modales) */
+/**
+ * NetLab Workstation — núcleo del frontend.
+ *
+ * Responsabilidades:
+ * - Estado compartido en `window.NL.state` (el único store de la UI).
+ * - Utilidades de escape/formato y helpers de DOM (`NL.$`, `NL.esc`, ...).
+ * - Cliente de la API (`NL.api`) con token de sesión y recarga al caducar.
+ * - Toasts, modales genéricos y desplegables de ISOs.
+ *
+ * El resto de módulos (panels, topology, views, plugins, terminals, app)
+ * amplían el espacio de nombres `window.NL` y se cargan después de este.
+ */
 (() => {
   'use strict';
 
@@ -8,6 +19,10 @@
   const enc = encodeURIComponent;
   const TOKEN = document.querySelector('meta[name="netlab-token"]')?.content || '';
 
+  /**
+   * Estado global de la UI. Se muta desde los distintos módulos; no hay
+   * framework reactivo, cada acción llama a la función de render que toque.
+   */
   const state = (NL.state = {
     labs: [],
     currentLabId: null,
@@ -25,6 +40,7 @@
     isos: { iso_dir: null, isos: [], recent: [], error: null },
     topoSnaps: [],
     snapshots: { vm: null, list: [], loading: false, error: null },
+    plugins: { list: [], dirs: [], jobs: [], error: null, timer: null },
     term: { lab: null, host: null, serial: null },
   });
 
@@ -34,6 +50,7 @@
   NL.TOKEN = TOKEN;
   NL.BASE_VB = { x: 0, y: 0, w: 820, h: 670 };
 
+  /** Escapa texto para insertarlo con seguridad en HTML (`& < > " '`). */
   NL.esc = (value) =>
     String(value ?? '')
       .replace(/&/g, '&amp;')
@@ -42,11 +59,13 @@
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
 
+  /** Recorta `text` a `max` caracteres añadiendo «…» si se pasa. */
   NL.truncate = (text, max) => {
     const s = String(text ?? '');
     return s.length > max ? `${s.slice(0, max - 1)}…` : s;
   };
 
+  /** Formatea un instante Unix (segundos) como hora local; `—` si es 0 o inválido. */
   NL.fmtTime = (ts) => {
     if (!ts) return '—';
     try {
@@ -56,6 +75,7 @@
     }
   };
 
+  /** Formatea un tamaño en bytes con unidad binaria (B, KiB, MiB, GiB). */
   NL.fmtBytes = (n) => {
     const v = Number(n) || 0;
     if (v < 1024) return `${v} B`;
@@ -64,12 +84,14 @@
     return `${(v / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
   };
 
+  /** Último componente de una ruta (o `—` si está vacía). */
   NL.baseName = (path) => {
     if (!path) return '—';
     const clean = String(path).replace(/\/+$/, '');
     return clean.split('/').pop() || clean;
   };
 
+  /** Directorio padre de una ruta (raíz `/` si no tiene). */
   NL.dirName = (path) => {
     if (!path) return '';
     const clean = String(path).replace(/\/+$/, '');
@@ -107,6 +129,7 @@
   NL.api = api;
 
   let reloading = false;
+  /** Avisa de la sesión caducada y recarga la página una sola vez para renovar el token. */
   NL.handleExpiredSession = (message) => {
     if (reloading) return;
     reloading = true;
@@ -114,6 +137,12 @@
     setTimeout(() => location.reload(), 900);
   };
 
+  /**
+   * Muestra una notificación efímera (4,6 s).
+   * @param {string} title  Título en negrita.
+   * @param {'ok'|'err'} [kind]  Estilo (`ok` verde, `err` rojo).
+   * @param {string} [detail]  Texto secundario opcional.
+   */
   NL.toast = (title, kind = 'ok', detail = '') => {
     const root = $('#toastRoot');
     if (!root) return;
@@ -133,6 +162,7 @@
 
   let modalAbort = null;
 
+  /** Cierra el modal abierto y cancela sus listeners (AbortController). */
   NL.closeModal = () => {
     if (modalAbort) {
       modalAbort.abort();
@@ -142,6 +172,22 @@
     if (root) root.innerHTML = '';
   };
 
+  /**
+   * Abre el modal genérico con un formulario. `onSubmit(data, form)` puede ser
+   * async: si lanza, el error se muestra en el propio modal y éste sigue abierto;
+   * si termina bien, el modal se cierra. Escape y clic en el fondo cierran.
+   *
+   * @param {object} opts
+   * @param {string} opts.title
+   * @param {string} [opts.desc]
+   * @param {string} [opts.body] HTML del cuerpo (el llamador debe escaparlo).
+   * @param {string} [opts.submitLabel]
+   * @param {string} [opts.cancelLabel]
+   * @param {boolean} [opts.danger]
+   * @param {boolean} [opts.wide]
+   * @param {(data: Record<string,string>, form: HTMLFormElement) => Promise<void>|void} opts.onSubmit
+   * @returns {HTMLFormElement}
+   */
   NL.openModal = ({ title, desc = '', body = '', submitLabel = 'Guardar', cancelLabel = 'Cancelar', danger = false, wide = false, onSubmit }) => {
     NL.closeModal();
     modalAbort = new AbortController();
@@ -196,6 +242,10 @@
 
   /* ---------------- ISOs: desplegables ---------------- */
 
+  /**
+   * Agrupa las ISOs disponibles sin duplicados: primero las recientes y luego
+   * las del directorio configurado. Devuelve también el error de listado.
+   */
   NL.isoEntries = () => {
     const listing = state.isos || {};
     const seen = new Set();
@@ -216,6 +266,7 @@
     return { recent, dir, error: listing.error || null, iso_dir: listing.iso_dir || null };
   };
 
+  /** HTML de `<option>`/`<optgroup>` para elegir ISO, con `selected` marcada. */
   NL.isoOptions = (selected) => {
     const { recent, dir } = NL.isoEntries();
     const esc = NL.esc;
@@ -231,6 +282,7 @@
     return html;
   };
 
+  /** HTML de `<option>` de un `<datalist>` con las ISOs conocidas y su origen. */
   NL.isoDatalistHtml = () => {
     const { recent, dir } = NL.isoEntries();
     const seen = new Set();
@@ -247,6 +299,7 @@
     return opts.join('');
   };
 
+  /** Vuelca las ISOs conocidas en `#isoDatalist`. */
   NL.renderIsoDatalist = () => {
     const dl = $('#isoDatalist');
     if (dl) dl.innerHTML = NL.isoDatalistHtml();

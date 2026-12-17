@@ -10,6 +10,23 @@
 //! del usuario del servicio; por eso solo se cargan desde directorios locales
 //! controlados por el usuario y su ejecución exige token y CSRF como el resto
 //! de la API.
+//!
+//! # Descubrimiento
+//!
+//! Los directorios se buscan en este orden: `NETLAB_PLUGINS_DIR` (lista
+//! separada por `:`, que sustituye a los demás si está definida),
+//! `<home>/plugins` y `plugins/` del directorio de trabajo. Dentro de cada uno
+//! se consideran subdirectorios con un `plugin.json`; si dos plugins comparten
+//! `id`, gana el primero encontrado.
+//!
+//! # Ciclo de vida de una ejecución
+//!
+//! `start_job` valida plugin, acción y objetivo, lanza el ejecutable como
+//! líder de una sesión nueva, le pasa el contexto por stdin (JSON) y por
+//! variables `NETLAB_*`, y devuelve el job en estado `running`. Dos hilos
+//! lectores acumulan stdout/stderr (64 KiB por flujo, con marca de truncado) y
+//! un hilo worker vigila el proceso: aplica el timeout y la cancelación
+//! enviando SIGTERM al grupo y SIGKILL 1,5 s después si no ha terminado.
 
 use crate::protocol::LabState;
 use anyhow::{anyhow, bail, Context, Result};
@@ -31,6 +48,9 @@ const KILL_GRACE: Duration = Duration::from_millis(1500);
 const ALLOWED_TARGETS: [&str; 4] = ["lab", "interface", "vm", "bridge"];
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
 
+/// Contexto que el backend pasa a cada ejecución de plugin: identidad del
+/// laboratorio, su directorio, el PID del supervisor (para `nsenter`) y su
+/// estado completo.
 #[derive(Debug, Clone)]
 pub struct JobContext {
     pub lab_id: String,
@@ -40,6 +60,7 @@ pub struct JobContext {
     pub state: LabState,
 }
 
+/// Acción declarada en `plugin.json` (se muestra como botón en la UI).
 #[derive(Debug, Clone, Deserialize)]
 struct ActionManifest {
     id: String,
@@ -50,6 +71,7 @@ struct ActionManifest {
     timeout_secs: u64,
 }
 
+/// Contenido de `plugin.json` tal como se deserializa del disco.
 #[derive(Debug, Clone, Deserialize)]
 struct Manifest {
     id: String,
@@ -75,6 +97,7 @@ fn default_timeout() -> u64 {
     DEFAULT_TIMEOUT_SECS
 }
 
+/// Acción de plugin tal como la expone la API.
 #[derive(Debug, Clone, Serialize)]
 pub struct PluginActionInfo {
     pub id: String,
@@ -83,12 +106,14 @@ pub struct PluginActionInfo {
     pub timeout_secs: u64,
 }
 
+/// Resultado de comprobar un comando requerido en `PATH`.
 #[derive(Debug, Clone, Serialize)]
 pub struct RequirementInfo {
     pub name: String,
     pub found: bool,
 }
 
+/// Plugin descubierto y validado, con sus problemas de disponibilidad.
 #[derive(Debug, Clone, Serialize)]
 pub struct PluginInfo {
     pub id: String,
@@ -102,6 +127,8 @@ pub struct PluginInfo {
     pub problems: Vec<String>,
 }
 
+/// Plugin cargado del disco: información pública, ruta del ejecutable y
+/// manifiesto (solo presente si el JSON era válido).
 #[derive(Debug, Clone)]
 struct LoadedPlugin {
     info: PluginInfo,
@@ -110,6 +137,7 @@ struct LoadedPlugin {
     manifest: Option<Manifest>,
 }
 
+/// Ejecución de una acción de plugin, serializable tal cual para la API/UI.
 #[derive(Debug, Clone, Serialize)]
 pub struct PluginJob {
     pub id: String,
@@ -130,6 +158,7 @@ pub struct PluginJob {
     pub error: Option<String>,
 }
 
+/// Job compartido entre el hilo worker (espera y cierre) y los lectores.
 struct JobRecord {
     job: PluginJob,
     cancel: bool,
@@ -138,6 +167,7 @@ struct JobRecord {
 
 type SharedJob = Arc<Mutex<JobRecord>>;
 
+/// Gestiona el descubrimiento de plugins y las ejecuciones en memoria.
 pub struct PluginManager {
     dirs: Vec<PathBuf>,
     home: PathBuf,
@@ -145,6 +175,7 @@ pub struct PluginManager {
 }
 
 impl PluginManager {
+    /// Crea el gestor resolviendo los directorios de plugins para `home`.
     pub fn new(home: &Path) -> Self {
         Self {
             dirs: plugin_dirs(home),
@@ -161,10 +192,12 @@ impl PluginManager {
             .collect()
     }
 
+    /// Lista los plugins disponibles y no disponibles, ordenados por nombre.
     pub fn list(&self) -> Vec<PluginInfo> {
         self.load_all().into_iter().map(|p| p.info).collect()
     }
 
+    /// Recorre los directorios, carga cada plugin y deduplica por `id`.
     fn load_all(&self) -> Vec<LoadedPlugin> {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
@@ -189,7 +222,7 @@ impl PluginManager {
                 }
             }
         }
-        out.sort_by(|a, b| a.info.name.to_lowercase().cmp(&b.info.name.to_lowercase()));
+        out.sort_by_key(|a| a.info.name.to_lowercase());
         out
     }
 
@@ -200,7 +233,9 @@ impl PluginManager {
             .ok_or_else(|| anyhow!("plugin no encontrado: {plugin_id}"))
     }
 
-    /// Valida y arranca un plugin. Devuelve el job ya en estado `running`.
+    /// Valida plugin, acción, objetivo y disponibilidad; lanza el proceso y
+    /// devuelve el job ya en estado `running`. Los errores de validación se
+    /// convierten en 400/404 en la capa HTTP.
     pub fn start_job(
         &self,
         plugin_id: &str,
@@ -227,7 +262,10 @@ impl PluginManager {
             .find(|a| a.id == action_id)
             .ok_or_else(|| anyhow!("acción desconocida del plugin: {action_id}"))?;
         if !manifest.targets.iter().any(|t| t == target_kind) {
-            bail!("el plugin {} no admite el objetivo «{target_kind}»", manifest.id);
+            bail!(
+                "el plugin {} no admite el objetivo «{target_kind}»",
+                manifest.id
+            );
         }
 
         let now = now_ms();
@@ -275,9 +313,18 @@ impl PluginManager {
             )
         })?;
         let pid = child.id();
-        let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("plugin sin stdin"))?;
-        let stdout = child.stdout.take().ok_or_else(|| anyhow!("plugin sin stdout"))?;
-        let stderr = child.stderr.take().ok_or_else(|| anyhow!("plugin sin stderr"))?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow!("plugin sin stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow!("plugin sin stdout"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| anyhow!("plugin sin stderr"))?;
 
         let context = json!({
             "plugin": {
@@ -351,11 +398,14 @@ impl PluginManager {
         Ok(job)
     }
 
+    /// Copia del estado actual de un job, si sigue en memoria.
     pub fn get_job(&self, job_id: &str) -> Option<PluginJob> {
         let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
         jobs.get(job_id).map(|j| lock_job(j).job.clone())
     }
 
+    /// Jobs en memoria (opcionalmente filtrados por laboratorio), del más
+    /// reciente al más antiguo.
     pub fn list_jobs(&self, lab_id: Option<&str>) -> Vec<PluginJob> {
         let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
         let mut out: Vec<PluginJob> = jobs
@@ -369,10 +419,12 @@ impl PluginManager {
                 }
             })
             .collect();
-        out.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+        out.sort_by_key(|job| std::cmp::Reverse(job.started_at));
         out
     }
 
+    /// Solicita la cancelación de un job en curso (SIGTERM al grupo; el worker
+    /// escala a SIGKILL y marca el estado `cancelled`). Si ya terminó, no hace nada.
     pub fn cancel_job(&self, job_id: &str) -> Result<PluginJob> {
         let shared = {
             let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
@@ -416,6 +468,8 @@ impl PluginManager {
     }
 }
 
+/// Hilo que espera al proceso del plugin, aplica timeout/cancelación y
+/// actualiza el estado final del job.
 struct JobWorker {
     job: SharedJob,
     child: Child,
@@ -425,6 +479,9 @@ struct JobWorker {
 }
 
 impl JobWorker {
+    /// Bucle de espera: sondea `try_wait` y, si hay cancelación o timeout,
+    /// envía SIGTERM al grupo y SIGKILL tras `KILL_GRACE`. Antes de marcar el
+    /// job como terminado espera a que los lectores drenen stdout/stderr.
     fn run(mut self) {
         let started = Instant::now();
         let deadline = if self.timeout_secs > 0 {
@@ -492,10 +549,7 @@ impl JobWorker {
                 rec.job.error = Some("ejecución cancelada".to_string());
             } else if rec.timed_out {
                 rec.job.state = "timeout".to_string();
-                rec.job.error = Some(format!(
-                    "tiempo límite agotado ({} s)",
-                    self.timeout_secs
-                ));
+                rec.job.error = Some(format!("tiempo límite agotado ({} s)", self.timeout_secs));
             } else if status.success() {
                 rec.job.state = "succeeded".to_string();
             } else {
@@ -516,6 +570,7 @@ impl JobWorker {
     }
 }
 
+/// Acumula la salida de un flujo del plugin en el job hasta el límite.
 fn read_stream<R: Read>(mut reader: R, job: SharedJob, is_stdout: bool) {
     let mut buf = [0u8; 8192];
     loop {
@@ -532,6 +587,8 @@ fn read_stream<R: Read>(mut reader: R, job: SharedJob, is_stdout: bool) {
     }
 }
 
+/// Añade `chunk` al flujo indicado sin superar `MAX_OUTPUT` bytes por flujo y
+/// sin partir caracteres UTF-8; si descarta algo marca `job.truncated`.
 fn append_limited(job: &mut PluginJob, chunk: &str, is_stdout: bool) {
     if job.stdout.len() + job.stderr.len() >= MAX_OUTPUT * 2 {
         if !chunk.is_empty() {
@@ -563,10 +620,12 @@ fn append_limited(job: &mut PluginJob, chunk: &str, is_stdout: bool) {
     job.truncated = true;
 }
 
+/// Bloquea un job aunque el mutex esté envenenado por un pánico previo.
 fn lock_job(job: &SharedJob) -> std::sync::MutexGuard<'_, JobRecord> {
     job.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Envía `signal` al grupo de procesos liderado por `pid` (el plugin).
 fn kill_group(pid: u32, signal: i32) {
     if pid == 0 {
         return;
@@ -578,6 +637,8 @@ fn kill_group(pid: u32, signal: i32) {
     }
 }
 
+/// Si hay más de `MAX_JOBS`, descarta los terminados más antiguos. Los jobs
+/// en curso nunca se eliminan.
 fn prune_jobs(jobs: &mut HashMap<String, SharedJob>) {
     if jobs.len() <= MAX_JOBS {
         return;
@@ -600,13 +661,16 @@ fn prune_jobs(jobs: &mut HashMap<String, SharedJob>) {
     }
 }
 
+/// Resuelve los directorios de plugins activos, sin duplicados (comparando
+/// rutas canónicas cuando sea posible).
 fn plugin_dirs(home: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut push = |path: PathBuf| {
         let key = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        if !dirs.iter().any(|p: &PathBuf| {
-            fs::canonicalize(p).unwrap_or_else(|_| p.clone()) == key
-        }) {
+        if !dirs
+            .iter()
+            .any(|p: &PathBuf| fs::canonicalize(p).unwrap_or_else(|_| p.clone()) == key)
+        {
             dirs.push(path);
         }
     };
@@ -623,6 +687,8 @@ fn plugin_dirs(home: &Path) -> Vec<PathBuf> {
     dirs
 }
 
+/// Carga y valida un plugin desde `dir`. Nunca falla: los errores se acumulan
+/// en `problems` y `available` queda en `false`.
 fn load_one(dir: &Path, fallback_id: &str) -> LoadedPlugin {
     let manifest_path = dir.join("plugin.json");
     let manifest = match fs::read_to_string(&manifest_path)
@@ -667,7 +733,7 @@ fn load_one(dir: &Path, fallback_id: &str) -> LoadedPlugin {
         problems.push("description demasiado larga (máx. 500)".to_string());
     }
 
-    // targets
+    // Objetivos permitidos: se descartan los desconocidos y se avisa de ellos.
     let mut targets = Vec::new();
     for t in &manifest.targets {
         if !ALLOWED_TARGETS.contains(&t.as_str()) {
@@ -680,7 +746,7 @@ fn load_one(dir: &Path, fallback_id: &str) -> LoadedPlugin {
         problems.push("targets debe incluir al menos un objetivo válido".to_string());
     }
 
-    // actions
+    // Acciones: ids válidos y únicos; si no se declara ninguna, se ofrece «run».
     let mut actions: Vec<PluginActionInfo> = Vec::new();
     let mut action_ids = HashSet::new();
     for a in &manifest.actions {
@@ -712,7 +778,8 @@ fn load_one(dir: &Path, fallback_id: &str) -> LoadedPlugin {
         });
     }
 
-    // entry
+    // `entry` debe ser una ruta relativa normal (sin `..` ni absoluta) dentro
+    // del directorio del plugin y apuntar a un archivo ejecutable.
     let entry_rel = Path::new(&manifest.entry);
     let safe_entry = !manifest.entry.is_empty()
         && entry_rel
@@ -738,7 +805,7 @@ fn load_one(dir: &Path, fallback_id: &str) -> LoadedPlugin {
         }
     }
 
-    // requires
+    // `requires`: cada comando debe existir y ser ejecutable en `PATH`.
     let mut requirements = Vec::new();
     for name in &manifest.requires {
         if !valid_command(name) {
@@ -755,8 +822,9 @@ fn load_one(dir: &Path, fallback_id: &str) -> LoadedPlugin {
         });
     }
 
-    // Si no se declaró `requires` para wireshark, el script aún puede avisar;
-    // aquí solo validamos lo declarado en el manifiesto.
+    // La disponibilidad del plugin depende solo de lo declarado en el
+    // manifiesto; comprobaciones adicionales (DISPLAY, Wireshark...) las hace
+    // el propio ejecutable en tiempo de ejecución.
     let info = PluginInfo {
         id,
         name: manifest.name.trim().to_string(),
@@ -776,6 +844,7 @@ fn load_one(dir: &Path, fallback_id: &str) -> LoadedPlugin {
     }
 }
 
+/// Ids de plugin/acción: 1–32 caracteres `[A-Za-z0-9._-]`.
 fn valid_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 32
@@ -784,6 +853,7 @@ fn valid_id(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
 }
 
+/// Nombres de comando requeridos: 1–64 caracteres `[A-Za-z0-9._+-]`.
 fn valid_command(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
@@ -792,6 +862,7 @@ fn valid_command(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
 }
 
+/// Busca un archivo ejecutable llamado `name` en los directorios de `PATH`.
 fn find_in_path(name: &str) -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
@@ -807,9 +878,125 @@ fn find_in_path(name: &str) -> bool {
     false
 }
 
+/// Milisegundos desde la época Unix (0 si el reloj está antes de 1970).
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_job() -> PluginJob {
+        PluginJob {
+            id: "job".into(),
+            plugin_id: "p".into(),
+            action: "a".into(),
+            lab_id: "lab".into(),
+            target_kind: "lab".into(),
+            target_name: String::new(),
+            state: "running".into(),
+            exit_code: None,
+            pid: 0,
+            started_at: 0,
+            finished_at: None,
+            duration_ms: None,
+            stdout: String::new(),
+            stderr: String::new(),
+            truncated: false,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn output_is_limited_per_stream_without_splitting_utf8() {
+        let mut job = sample_job();
+        let big = "x".repeat(MAX_OUTPUT + 100);
+        append_limited(&mut job, &big, true);
+        assert_eq!(job.stdout.len(), MAX_OUTPUT);
+        assert!(job.truncated);
+        // El otro flujo conserva su propio cupo.
+        append_limited(&mut job, "hola", false);
+        assert_eq!(job.stderr, "hola");
+
+        // Un carácter multibyte en el borde no debe partirse.
+        let mut job = sample_job();
+        append_limited(&mut job, &"a".repeat(MAX_OUTPUT - 1), true);
+        append_limited(&mut job, "ñ", true);
+        assert_eq!(job.stdout.len(), MAX_OUTPUT - 1);
+        assert!(job.truncated);
+        assert!(std::str::from_utf8(job.stdout.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn ids_and_commands_are_validated() {
+        assert!(valid_id("wireshark-2_lab.v1"));
+        assert!(!valid_id(""));
+        assert!(!valid_id("con espacio"));
+        assert!(!valid_id(&"a".repeat(33)));
+        assert!(valid_command("python3"));
+        assert!(valid_command("g++"));
+        assert!(!valid_command("mal comando"));
+    }
+
+    fn temp_plugin_dir(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("netlab-plugin-unit-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir temporal");
+        dir
+    }
+
+    #[test]
+    fn valid_manifest_loads_and_bad_manifest_is_reported() {
+        let dir = temp_plugin_dir("ok");
+        fs::write(
+            dir.join("plugin.json"),
+            r#"{ "id": "demo", "name": "Demo", "entry": "run", "targets": ["lab"],
+                 "actions": [{ "id": "go", "label": "Ir", "timeout_secs": 0 }] }"#,
+        )
+        .unwrap();
+        let entry = dir.join("run");
+        fs::write(&entry, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
+        let loaded = load_one(&dir, "fallback");
+        assert!(
+            loaded.info.available,
+            "problemas: {:?}",
+            loaded.info.problems
+        );
+        assert_eq!(loaded.info.id, "demo");
+        assert_eq!(loaded.info.actions[0].timeout_secs, 0);
+        assert_eq!(loaded.entry, entry);
+
+        // `entry` con `..` se rechaza aunque el archivo exista fuera.
+        fs::write(
+            dir.join("plugin.json"),
+            r#"{ "id": "demo", "name": "Demo", "entry": "../run", "targets": ["lab"] }"#,
+        )
+        .unwrap();
+        let loaded = load_one(&dir, "fallback");
+        assert!(!loaded.info.available);
+        assert!(loaded
+            .info
+            .problems
+            .iter()
+            .any(|p| p.contains("ruta relativa dentro del plugin")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bad_json_is_listed_as_unavailable() {
+        let dir = temp_plugin_dir("bad");
+        fs::write(dir.join("plugin.json"), "{ no es json }").unwrap();
+        let loaded = load_one(&dir, "roto");
+        assert!(!loaded.info.available);
+        assert_eq!(loaded.info.id, "roto");
+        assert!(loaded.manifest.is_none());
+        assert!(loaded.info.problems[0].contains("plugin.json inválido"));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

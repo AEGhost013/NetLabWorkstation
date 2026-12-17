@@ -1,4 +1,13 @@
-/* NetLab Workstation — paneles flotantes (terminales, consolas y VNC) */
+/**
+ * NetLab Workstation — gestor de paneles flotantes.
+ *
+ * Un panel es un `<section class="float-panel">` dentro de `#panelLayer` con
+ * cabecera arrastrable, asa de redimensionado y API propia (`setStatus`,
+ * `setTitle`, `close`, callbacks `onResize`/`onClose`). Los ids siguen el
+ * formato `tipo:labId[:vm]` para que `closeLabPanels` cierre los del lab.
+ * Los paneles se apilan con z-index incremental y se recolocan al redimensionar
+ * la ventana.
+ */
 (() => {
   'use strict';
 
@@ -24,18 +33,22 @@
     return Array.from(root.querySelectorAll('.float-panel')).find((el) => el.dataset.panel === id) || null;
   }
 
+  /** API del panel `id` (`setStatus`, `setTitle`, `close`, ...) o `null` si no existe. */
   NL.panelById = (id) => {
     const el = elFor(id);
     return el ? el._panelApi || null : null;
   };
+  /** `true` si el panel `id` está abierto. */
   NL.hasPanel = (id) => !!elFor(id);
 
+  /** Ids de los paneles abiertos, en orden DOM. */
   NL.panelIds = () => {
     const root = layer();
     if (!root) return [];
     return Array.from(root.querySelectorAll('.float-panel')).map((el) => el.dataset.panel);
   };
 
+  /** Sube el panel `id` al frente y lo marca como enfocado. */
   NL.focusPanel = (id) => {
     const el = elFor(id);
     if (!el) return;
@@ -46,6 +59,7 @@
     });
   };
 
+  /** Cierra un panel ejecutando su callback `onClose` (p. ej. cerrar WebSocket/PTY). */
   NL.closePanel = (id) => {
     const el = elFor(id);
     if (!el) return;
@@ -56,6 +70,7 @@
     el.remove();
   };
 
+  /** Cierra todos los paneles cuyo id cumpla `predicate(id)`. */
   NL.closePanels = (predicate) => {
     const root = layer();
     if (!root) return;
@@ -74,9 +89,25 @@
     });
   };
 
+  /** Cierra todos los paneles flotantes. */
   NL.closeAllPanels = () => NL.closePanels(() => true);
 
-  /** Abre (o enfoca) un panel flotante movible y redimensionable. */
+  /**
+   * Abre (o enfoca, si ya existe) un panel flotante movible y redimensionable.
+   *
+   * @param {object} opts
+   * @param {string} opts.id           Id único (convención `tipo:labId[:extra]`).
+   * @param {string} opts.title        Título de la cabecera.
+   * @param {string} [opts.subtitle]   Subtítulo de la cabecera.
+   * @param {string} [opts.kind]       Clase CSS `kind-<kind>` (term, vnc, ...).
+   * @param {number} [opts.width]
+   * @param {number} [opts.height]
+   * @param {(body: HTMLElement, api: object) => void} [opts.content]  Rellena el cuerpo.
+   * @param {(size: {width:number,height:number}) => void} [opts.onResize]
+   * @param {() => void} [opts.onClose]
+   * @param {boolean} [opts.autoFocus]
+   * @returns {object|null} API del panel.
+   */
   NL.openPanel = (opts) => {
     const root = layer();
     if (!root) return null;
@@ -165,6 +196,7 @@
     return api;
   };
 
+  /** Permite arrastrar el panel desde su cabecera (salvo botones). */
   function bindDrag(el, api) {
     const head = el.querySelector('.float-head');
     head.addEventListener('pointerdown', (e) => {
@@ -194,6 +226,7 @@
     });
   }
 
+  /** Permite redimensionar el panel desde la esquina inferior derecha. */
   function bindResize(el, api) {
     const handle = el.querySelector('[data-panel-resize]');
     let raf = 0;

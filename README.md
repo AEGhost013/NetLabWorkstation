@@ -216,6 +216,13 @@ directorio encontrado.
   interfaz; la captura en sí llega por `stdin` desde `tcpdump` y funciona igual.
 - `NETLAB_CAPTURE_SECS` permite acortar la captura de prueba (los tests usan `1`).
 
+**Crear un plugin propio.** Crea `plugins/<id>/plugin.json` con `entry` apuntando a un
+ejecutable relativo (por ejemplo `run` con `chmod +x`), declara `targets` y `requires`, y
+lee el contexto JSON de `stdin` o las variables `NETLAB_*`. El backend no necesita
+reiniciarse para plugins nuevos en directorios ya buscados: la lista se recalcula en cada
+consulta. Prueba primero una acción con `timeout_secs` corto y usa el objetivo `lab`; si
+el script falla, el job queda en `failed` con su `stderr` en la UI.
+
 **Seguridad de los plugins.** Un plugin es código local que se ejecuta como proceso hijo
 del backend, con los permisos del usuario del servicio y **fuera** del aislamiento del
 netns del laboratorio (igual que el shell del host). Por eso solo debe escribir en los
@@ -358,22 +365,48 @@ Axum backend (usuario netlab, sin privilegios de red en el host)
 | `WS` | `/ws/labs/{id}/vms/{name}/vnc` | proxy VNC (noVNC) |
 | `WS` | `/ws/host/shell?confirm=host` | shell del host (con confirmación) |
 
-## Tests
+## Tests, calidad y desarrollo
+
+Comprobaciones antes de dar por bueno un cambio (todas deben pasar):
 
 ```bash
-cargo test
+cargo fmt --check                         # formato Rust (rustfmt)
+cargo clippy --all-targets -- -D warnings # lints sin avisos
+cargo test                                # tests unitarios + integración
+for f in assets/*.js; do node --check "$f"; done  # sintaxis del frontend
+bash -n install.sh plugins/wireshark/run  # sintaxis de los scripts de shell
 ```
 
-`tests/integration.rs` arranca el binario real con un `NETLAB_HOME` temporal y un
-puerto libre, habla HTTP crudo y crea **laboratorios descartables**: autenticación,
-CSRF, cabeceras, ciclo de vida de topología (bridges, veth, VLAN, multi-NIC, cloud-init,
-export/import, instantáneas de topología), VM real (arranque, serial, snapshots en
-caliente y en frío, backup/restauración de disco), fallo limpio del uplink sin
-autorización y **plugins**: descubrimiento, manifiestos inválidos, plugin no disponible,
-cancelación y timeout, y el plugin Wireshark (diagnóstico, objetivo VM y captura de prueba
-de 1 s) contra un netns real. Si `unshare -Urnm`, QEMU o los requisitos de Wireshark no
-están disponibles, los tests afectados se omiten o avisan. `NETLAB_TEST_ISO=/ruta/iso`
-opcional hace que el test de VM verifique el arranque por consola serial.
+- **Tests unitarios** (`#[cfg(test)]` en los módulos): validación de ajustes/ISOs,
+  límites de salida de plugins sin partir UTF-8, ids/comandos válidos y carga de
+  manifiestos (incluidos `entry` con `..` y JSON inválido).
+- **Tests de integración** (`tests/integration.rs`): arrancan el binario real con un
+  `NETLAB_HOME` temporal y un puerto libre, hablan HTTP crudo y crean **laboratorios
+  descartables**: autenticación, CSRF, cabeceras, ciclo de vida de topología (bridges,
+  veth, VLAN, multi-NIC, cloud-init, export/import, instantáneas de topología), VM real
+  (arranque, serial, snapshots en caliente y en frío, backup/restauración de disco),
+  fallo limpio del uplink sin autorización y **plugins**: descubrimiento, manifiestos
+  inválidos, plugin no disponible, cancelación y timeout, y el plugin Wireshark
+  (diagnóstico, objetivo VM y captura de prueba de 1 s) contra un netns real. Si
+  `unshare -Urnm`, QEMU o los requisitos de Wireshark no están disponibles, los tests
+  afectados se omiten o avisan. `NETLAB_TEST_ISO=/ruta/iso` opcional hace que el test de
+  VM verifique el arranque por consola serial.
+
+### Convenciones de código y git
+
+- **Rust**: documentación de módulo (`//!`) y de elementos públicos (`///`) explicando el
+  contrato y los efectos laterales; `rustfmt` y `clippy -D warnings` limpios. Estado
+  compartido con `Mutex`/`RwLock`; los errores de validación se convierten en 400 y los de
+  recurso inexistente en 404 en `server.rs`.
+- **Frontend**: JS sin framework, cada archivo es un IIFE que amplía `window.NL`; los
+  comentarios JSDoc de cabecera describen la responsabilidad del módulo y las funciones
+  documentan parámetros/estado que manejan. Todo texto dinámico pasa por `esc()` antes de
+  insertarse como HTML.
+- **Git**: rama `main` (sin remoto configurado), commits en español y atómicos; LF para
+  todo el texto (`.gitattributes` + `core.autocrlf=false`), estilo de indentación en
+  `.editorconfig`. `target/` y el estado local/artefactos (`.netlab-workstation/`,
+  `*.pcap`, `*.log`, `plugin-output/`) están ignorados en `.gitignore`; nunca se commitean
+  binarios de compilación. El repositorio no contiene credenciales ni claves.
 
 ## Limitaciones conocidas
 
@@ -432,5 +465,8 @@ plugins/
 tests/
   integration.rs # tests de integración con labs descartables
 install.sh       # usuario netlab + systemd + sudoers del helper de uplink + plugins
+.editorconfig    # estilo de indentación/finales de línea por tipo de archivo
+.gitattributes   # normaliza texto a LF y marca binarios
+.gitignore       # excluye target/, estado local, capturas, logs y editores
 roadmap.md
 ```

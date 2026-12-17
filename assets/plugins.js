@@ -1,11 +1,16 @@
-/* NetLab Workstation — vista de plugins de integración (Wireshark, etc.) */
+/**
+ * NetLab Workstation — vista «Plugins»: plugins de integración descubiertos
+ * por el backend, selector de objetivo, lanzamiento de acciones y lista de
+ * ejecuciones del laboratorio actual con sondeo periódico (1,2 s) mientras la
+ * vista está activa.
+ */
 (() => {
   'use strict';
 
   const NL = window.NL;
   const { $, esc, state, api, enc } = NL;
 
-  state.plugins = { list: [], dirs: [], jobs: [], error: null, timer: null };
+  // `state.plugins` se define en core.js: { list, dirs, jobs, error, timer }.
 
   const targetSelector = (id) =>
     `[data-plugin-target="${window.CSS && CSS.escape ? CSS.escape(id) : id}"]`;
@@ -18,6 +23,7 @@
     cancelled: ['stopped', 'cancelado'],
   };
 
+  /** Opciones de objetivo válidas para `plugin` según el laboratorio actual. */
   function targetOptions(plugin) {
     const targets = new Set(plugin.targets || ['lab']);
     const opts = [];
@@ -44,12 +50,14 @@
     return opts;
   }
 
+  /** HTML de las opciones de objetivo de `plugin`. */
   function optionsHtml(plugin) {
     return targetOptions(plugin)
       .map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`)
       .join('');
   }
 
+  /** Pinta las tarjetas de plugins con requisitos, problemas y acciones. */
   function renderPlugins() {
     const box = $('#pluginList');
     if (!box) return;
@@ -91,8 +99,11 @@
     }).join('');
   }
 
-  /// Refresca las opciones de objetivo cuando cambia la topología del lab,
-  /// conservando la elección del usuario si sigue existiendo.
+  /**
+   * Refresca las opciones de objetivo cuando cambia la topología del laboratorio,
+   * conservando la elección del usuario si sigue existiendo. Evita reescribir
+   * el `<select>` si el HTML generado no ha cambiado.
+   */
   NL.syncPluginTargets = () => {
     for (const p of state.plugins.list || []) {
       const sel = document.querySelector(targetSelector(p.id));
@@ -106,6 +117,7 @@
     }
   };
 
+  /** Pinta las ejecuciones de plugins del laboratorio (salida combinada, estado y Cancelar). */
   NL.renderPluginJobs = () => {
     const box = $('#pluginJobs');
     if (!box) return;
@@ -140,6 +152,7 @@
     }).join('');
   };
 
+  /** Consulta `GET /api/plugins/jobs?lab_id=` y repinta la lista; ignora respuestas de otro lab. */
   NL.refreshPluginJobs = async () => {
     const id = state.currentLabId;
     if (!id) {
@@ -159,6 +172,7 @@
     NL.renderPluginJobs();
   };
 
+  /** Carga plugins y ejecuciones del laboratorio actual y pinta la vista. */
   NL.loadPlugins = async () => {
     try {
       const res = await api('/api/plugins');
@@ -173,6 +187,7 @@
     await NL.refreshPluginJobs();
   };
 
+  /** Arranca el sondeo de ejecuciones (idempotente; solo consulta si la vista está visible). */
   NL.startPluginPolling = () => {
     if (state.plugins.timer) return;
     state.plugins.timer = setInterval(() => {
@@ -180,6 +195,7 @@
     }, 1200);
   };
 
+  /** Detiene el sondeo de ejecuciones si estaba activo. */
   NL.stopPluginPolling = () => {
     if (state.plugins.timer) {
       clearInterval(state.plugins.timer);
@@ -187,12 +203,14 @@
     }
   };
 
+  /** Limpia el estado de plugins al cambiar o cerrar el laboratorio. */
   NL.resetPluginView = () => {
     NL.stopPluginPolling();
     state.plugins.jobs = [];
     NL.renderPluginJobs();
   };
 
+  /** Lanza `action` del plugin con el objetivo seleccionado y refresca las ejecuciones. */
   function runPlugin(pluginId, action, btn) {
     if (!state.currentLabId) {
       NL.toast('Selecciona un laboratorio', 'err');
@@ -223,6 +241,7 @@
   }
   NL.runPlugin = runPlugin;
 
+  /** Solicita cancelar una ejecución en curso (SIGTERM → SIGKILL en el backend). */
   NL.cancelPluginJob = async (jobId, btn) => {
     if (btn) btn.disabled = true;
     try {

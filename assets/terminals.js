@@ -1,3 +1,8 @@
+/**
+ * NetLab Workstation — terminales y pantallas remotas: paneles xterm.js para
+ * shell del laboratorio, shell del host y consola serial por WebSocket, y
+ * visor noVNC para la pantalla gráfica de las VMs.
+ */
 /* NetLab Workstation — paneles flotantes de terminal (lab/host/serial) y VNC */
 (() => {
   'use strict';
@@ -22,6 +27,7 @@
   const entries = new Map();
   NL.termEntries = entries;
 
+  /** URL `ws(s)://` absoluta con el token de sesión y parámetros extra. */
   function wsUrl(path, params = {}) {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const q = new URLSearchParams({ token: NL.TOKEN, ...params });
@@ -29,6 +35,7 @@
   }
   NL.wsUrl = wsUrl;
 
+  /** Instancia un xterm.js con addon-fit, tema oscuro y `fit()` diferido. */
   function newTerminal(container, { fontSize = 13 } = {}) {
     const term = new window.Terminal({
       cursorBlink: true,
@@ -51,6 +58,7 @@
     return { term, fit, doFit };
   }
 
+  /** Reajusta la terminal si su contenedor está visible. */
   function fitEntry(entry) {
     if (!entry) return;
     try {
@@ -58,12 +66,18 @@
     } catch { /* ignorar */ }
   }
 
+  /** Reajusta todas las terminales abiertas (p. ej. al redimensionar). */
   NL.fitVisibleTerms = () => {
     for (const entry of entries.values()) fitEntry(entry);
   };
 
   /* ---------------- panel de terminal genérico ---------------- */
 
+  /**
+   * Abre (o enfoca) un panel flotante con una terminal xterm.js conectada por
+   * WebSocket a `wsPath`. Reconecta con espera creciente mientras el panel esté
+   * abierto, muestra el estado en la cabecera y libera socket/terminal al cerrar.
+   */
   function termPanel({ id, title, subtitle, wsPath, params, width = 760, height = 440, fontSize = 13 }) {
     if (NL.hasPanel(id)) {
       NL.focusPanel(id);
@@ -147,6 +161,7 @@
 
   /* ---------------- shell del laboratorio ---------------- */
 
+  /** Abre el shell interactivo dentro del netns del laboratorio actual. */
   NL.openLabShell = () => {
     if (!state.currentLabId) {
       NL.toast('Selecciona un laboratorio', 'err');
@@ -165,6 +180,7 @@
 
   /* ---------------- shell del host (con confirmación) ---------------- */
 
+  /** `true` si la casilla de confirmación para el shell del host está marcada. */
   function hostConfirmed() {
     const confirmBox = $('#hostConfirm');
     if (confirmBox && !confirmBox.checked) {
@@ -174,6 +190,10 @@
     return true;
   }
 
+  /**
+   * Abre el shell del host (fuera del aislamiento) con `?confirm=host`.
+   * Sin `force`, exige marcar antes la casilla `#hostConfirm`.
+   */
   NL.openHostShell = (force = false) => {
     if (!force && !hostConfirmed()) return null;
     return termPanel({
@@ -203,6 +223,7 @@
 
   /* ---------------- consola serial interactiva ---------------- */
 
+  /** Abre la consola serial interactiva de una VM en ejecución. */
   NL.openSerial = (vmName) => {
     if (!state.currentLabId) return null;
     const vm = (state.data?.vms || []).find((v) => v.name === vmName);
@@ -222,6 +243,7 @@
 
   /* ---------------- pantalla VNC (noVNC 1.7 vendorizado) ---------------- */
 
+  /** Conecta noVNC a la pantalla VNC de una VM en ejecución vía WebSocket. */
   NL.openVnc = async (vmName) => {
     if (!state.currentLabId) return null;
     const vm = (state.data?.vms || []).find((v) => v.name === vmName);
@@ -319,6 +341,7 @@
 
   /* ---------------- arranque ---------------- */
 
+  /** Engancha los botones de shell del lab y del host; se llama una vez al arrancar. */
   NL.initTerminals = () => {
     const labBtn = $('#labShellBtn');
     if (labBtn) labBtn.addEventListener('click', () => NL.openLabShell());
