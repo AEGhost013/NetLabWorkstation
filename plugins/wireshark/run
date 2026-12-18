@@ -110,6 +110,18 @@ diagnose() {
   done
   if command -v wireshark >/dev/null 2>&1; then
     echo "  Wireshark: $(wireshark --version 2>/dev/null | head -n 1 || true)"
+    local dc
+    dc="$(dirname "$(readlink -f "$(command -v wireshark)" 2>/dev/null || command -v wireshark)")/dumpcap"
+    if [ ! -f "$dc" ]; then
+      dc="$(command -v dumpcap 2>/dev/null || true)"
+    fi
+    if [ -n "$dc" ] && [ -x "$dc" ]; then
+      echo "  dumpcap: $dc (ejecutable por el usuario)"
+    elif [ -n "$dc" ] && [ -r "$dc" ]; then
+      echo "  dumpcap: $dc (no ejecutable por el usuario; «Abrir en Wireshark» usará una copia sin privilegios en la caché)"
+    else
+      echo "  dumpcap: ${dc:-no encontrado} (hace falta uno legible; instala dumpcap o añade el usuario al grupo wireshark)"
+    fi
   else
     echo "  Wireshark no está instalado (p. ej. paquete wireshark-qt). «Abrir en Wireshark» fallará; «Captura de prueba» sigue disponible."
   fi
@@ -142,14 +154,96 @@ for vm in state.get("vms", []):
   fi
 }
 
+# Wireshark busca dumpcap junto a su propio ejecutable y lo usa incluso cuando
+# la captura llega por stdin. En paquetes Linux es habitual que /usr/bin/dumpcap
+# sea root:wireshark 0754 y el usuario no pueda ejecutarlo; entonces Wireshark
+# muestra un error modal y detiene la captura. Si el dumpcap del sistema no es
+# ejecutable, preparamos en la caché del estado una copia de Wireshark y de
+# dumpcap propiedad del usuario (0755, sin setuid ni capabilities): la copia de
+# dumpcap solo abre el pcap que llega por stdin y no puede tocar interfaces del
+# host. Así funciona sin pedir sudo ni modificar el sistema.
+wireshark_cache_root() {
+  if [ -n "${NETLAB_HOME:-}" ]; then
+    printf '%s/cache/wireshark-prefix' "$NETLAB_HOME"
+  elif [ -n "${XDG_CACHE_HOME:-}" ]; then
+    printf '%s/netlab-workstation/wireshark-prefix' "$XDG_CACHE_HOME"
+  else
+    printf '%s/.cache/netlab-workstation/wireshark-prefix' "${HOME:-/tmp}"
+  fi
+}
+
+prepare_wireshark() {
+  local ws ws_real dc sys_prefix cache_root key prefix tmp dir
+  ws="$(command -v wireshark 2>/dev/null || true)"
+  if [ -z "$ws" ]; then
+    echo "wireshark-plugin: Wireshark no está instalado en PATH (paquete p. ej. wireshark-qt). Usa «Captura de prueba» para guardar un .pcap." >&2
+    return 1
+  fi
+  ws_real="$(readlink -f "$ws" 2>/dev/null || printf '%s' "$ws")"
+  dc="$(dirname "$ws_real")/dumpcap"
+  if [ ! -f "$dc" ]; then
+    dc="$(command -v dumpcap 2>/dev/null || true)"
+  fi
+  if [ -n "$dc" ] && [ -x "$dc" ]; then
+    printf '%s\n' "$ws_real"
+    return 0
+  fi
+  if [ -z "$dc" ] || [ ! -f "$dc" ] || [ ! -r "$dc" ]; then
+    echo "wireshark-plugin: dumpcap (${dc:-no encontrado}) no es ejecutable ni legible por el usuario actual; Wireshark lo necesita para abrir la captura por stdin." >&2
+    echo "  Añade el usuario al grupo wireshark (sudo usermod -aG wireshark \"\$USER\" y vuelve a iniciar sesión) o instala el paquete dumpcap; «Captura de prueba» sigue disponible." >&2
+    return 1
+  fi
+
+  sys_prefix="$(cd "$(dirname "$ws_real")/.." 2>/dev/null && pwd -P || true)"
+  cache_root="$(wireshark_cache_root)"
+  key="$(stat -Lc '%d:%i:%s:%Y' "$ws_real" "$dc" 2>/dev/null | cksum 2>/dev/null | awk '{print $1 "-" $2}' || true)"
+  if [ -z "$key" ]; then
+    key="$(basename "$ws_real")-$(basename "$dc")"
+  fi
+  prefix="$cache_root/$key"
+
+  if [ ! -x "$prefix/bin/wireshark" ] || [ ! -x "$prefix/bin/dumpcap" ]; then
+    mkdir -p "$cache_root"
+    [ ! -e "$prefix" ] || rm -rf "$prefix"
+    tmp="$(mktemp -d "$cache_root/.tmp.XXXXXX")"
+    mkdir -p "$tmp/bin"
+    install -m 0755 "$ws_real" "$tmp/bin/wireshark"
+    install -m 0755 "$dc" "$tmp/bin/dumpcap"
+    if [ -n "$sys_prefix" ]; then
+      for dir in share lib lib64; do
+        if [ -e "$sys_prefix/$dir" ]; then
+          ln -s "$sys_prefix/$dir" "$tmp/$dir"
+        fi
+      done
+    fi
+    # Respaldo por si el binario no está en un prefijo <prefix>/bin estándar.
+    if [ ! -e "$tmp/share/wireshark" ] && [ -d /usr/share/wireshark ]; then
+      rm -f "$tmp/share"
+      ln -s /usr/share "$tmp/share"
+    fi
+    if [ ! -e "$tmp/lib" ] && [ -d /usr/lib ]; then
+      ln -s /usr/lib "$tmp/lib"
+    fi
+    if ! mv -T "$tmp" "$prefix" 2>/dev/null; then
+      rm -rf "$tmp"
+      if [ ! -x "$prefix/bin/wireshark" ] || [ ! -x "$prefix/bin/dumpcap" ]; then
+        echo "wireshark-plugin: no se pudo preparar el prefijo de Wireshark en $prefix" >&2
+        return 1
+      fi
+    fi
+  fi
+  printf '%s\n' "$prefix/bin/wireshark"
+}
+
 open_wireshark() {
-  command -v wireshark >/dev/null 2>&1 \
-    || die "Wireshark no está instalado en PATH (paquete p. ej. wireshark-qt). Usa «Captura de prueba» para guardar un .pcap."
   if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
     die "el backend no tiene DISPLAY ni WAYLAND_DISPLAY; no puede abrir la ventana de Wireshark. Usa «Captura de prueba» y abre el .pcap manualmente."
   fi
 
-  local err
+  local err ws_bin
+  if ! ws_bin="$(prepare_wireshark)"; then
+    exit 1
+  fi
   if ! err="$(enter_netns true 2>&1)"; then
     die "no se pudo entrar al netns del supervisor $SUP_PID: ${err:-error desconocido}"
   fi
@@ -162,7 +256,7 @@ open_wireshark() {
   # Wireshark lee el pcap en directo por stdin. El backend mata al grupo de
   # procesos completo (tcpdump + wireshark + este script) al cancelar.
   set +e
-  enter_netns tcpdump -i "$IFACE" -U -s 0 -n -w - | wireshark -k -i -
+  enter_netns tcpdump -i "$IFACE" -U -s 0 -n -w - | "$ws_bin" -k -i -
   local statuses=("${PIPESTATUS[@]}")
   set -e
   local td="${statuses[0]:-0}"

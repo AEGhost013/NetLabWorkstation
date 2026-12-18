@@ -938,6 +938,156 @@ fn uplink_without_authorization_fails_cleanly() {
     assert_eq!(status, 200);
 }
 
+/// Comprueba que «open» prepara una copia sin privilegios de Wireshark y
+/// dumpcap cuando el dumpcap del sistema no es ejecutable por el usuario.
+#[test]
+fn wireshark_plugin_open_uses_private_dumpcap_copy() {
+    if !userns_available() {
+        eprintln!("omitido: unshare -Urnm no está disponible en este entorno");
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+
+    let tag = "ws-open";
+    let base = std::env::temp_dir().join(format!("netlab-it-{}-{tag}-plugs", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("directorio temporal del test");
+
+    // Plugin real del repositorio enlazado.
+    let wireshark_src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/wireshark");
+    std::os::unix::fs::symlink(&wireshark_src, base.join("wireshark")).expect("symlink wireshark");
+
+    // Wireshark falso con un dumpcap hermano legible pero NO ejecutable: el
+    // plugin debe copiarlos a su caché y ejecutar el dumpcap copiado (0755).
+    let fake_prefix = base.join("fake-wireshark");
+    let fake_bin = fake_prefix.join("bin");
+    std::fs::create_dir_all(&fake_bin).unwrap();
+    let fake_ws = fake_bin.join("wireshark");
+    std::fs::write(
+        &fake_ws,
+        r#"#!/bin/sh
+set -eu
+here="$(dirname "$0")"
+[ -x "$here/dumpcap" ] || { echo "dumpcap no ejecutable junto a $0" >&2; exit 7; }
+if [ "${1:-}" = "--version" ]; then
+  echo "Wireshark FAKE"
+  exit 0
+fi
+"$here/dumpcap" --marker >/dev/null 2>&1 || true
+printf 'open ok: %s\n' "$*" >> "$NETLAB_TEST_WS_MARKER"
+cat >/dev/null
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_ws, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fake_dc = fake_bin.join("dumpcap");
+    std::fs::write(
+        &fake_dc,
+        r#"#!/bin/sh
+if [ "${1:-}" = "--marker" ]; then
+  printf 'dumpcap-copiado\n' >> "$NETLAB_TEST_WS_MARKER"
+fi
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_dc, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let marker = base.join("ws-open.marker");
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let path_env = format!("{}:{orig_path}", fake_bin.display());
+    let server = Server::start_with_env(
+        tag,
+        &[
+            ("NETLAB_PLUGINS_DIR", base.to_string_lossy().to_string()),
+            ("NETLAB_CAPTURE_SECS", "1".to_string()),
+            ("PATH", path_env),
+            ("DISPLAY", ":99".to_string()),
+            (
+                "NETLAB_TEST_WS_MARKER",
+                marker.to_string_lossy().to_string(),
+            ),
+        ],
+    );
+
+    let id = server.create_lab("Wireshark open");
+    server.wait_lab(&id, "bridge lab0", |s| {
+        s["bridges"]
+            .as_array()
+            .map(|b| b.iter().any(|x| x["name"] == "lab0"))
+            .unwrap_or(false)
+    });
+
+    let (status, job) = server.api(
+        "POST",
+        "/api/plugins/wireshark/run",
+        Some(json!({
+            "action": "open",
+            "lab_id": id,
+            "target": { "kind": "lab", "name": "" }
+        })),
+    );
+    assert_eq!(status, 200, "lanzar open: {job}");
+    let job_id = job["id"].as_str().expect("id de job").to_string();
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(&marker) {
+            if text.contains("dumpcap-copiado") && text.contains("open ok: -k -i -") {
+                break;
+            }
+        }
+        if Instant::now() > deadline {
+            let (_, current) = server.api("GET", &format!("/api/plugins/jobs/{job_id}"), None);
+            panic!("open no ejecutó Wireshark con el dumpcap copiado; job: {current}");
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+
+    // La captura sigue viva hasta cerrar Wireshark o cancelar el job.
+    let (status, _) = server.api(
+        "POST",
+        &format!("/api/plugins/jobs/{job_id}/cancel"),
+        Some(json!({})),
+    );
+    assert_eq!(status, 200, "cancelar open");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let (_, current) = server.api("GET", &format!("/api/plugins/jobs/{job_id}"), None);
+        if current["state"] != "running" {
+            assert_eq!(
+                current["state"], "cancelled",
+                "job tras cancelar: {current}"
+            );
+            break;
+        }
+        if Instant::now() > deadline {
+            panic!("tiempo agotado esperando cancelación; último: {current}");
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+
+    let cache = server.home.join("cache/wireshark-prefix");
+    let mut found_copied_dumpcap = false;
+    if let Ok(entries) = std::fs::read_dir(&cache) {
+        for entry in entries.flatten() {
+            let dc = entry.path().join("bin/dumpcap");
+            if let Ok(meta) = std::fs::metadata(&dc) {
+                if meta.permissions().mode() & 0o111 != 0 {
+                    found_copied_dumpcap = true;
+                    break;
+                }
+            }
+        }
+    }
+    assert!(
+        found_copied_dumpcap,
+        "debe existir una copia ejecutable de dumpcap en {}",
+        cache.display()
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[test]
 fn plugin_system_and_wireshark_plugin() {
     if !userns_available() {

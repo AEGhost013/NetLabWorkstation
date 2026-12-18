@@ -223,8 +223,17 @@ directorio encontrado.
   - **Diagnóstico** (`diagnose`): comprueba herramientas, sesión gráfica, acceso al
     netns (lista enlaces e interfaces que ve el laboratorio) y taps de las VMs.
 - El pcap se escribe dentro del directorio del laboratorio, así que se borra con él.
-- Wireshark puede avisar de que `dumpcap` no tiene permisos para sus estadísticas de
-  interfaz; la captura en sí llega por `stdin` desde `tcpdump` y funciona igual.
+- Wireshark busca `dumpcap` junto a su ejecutable y lo usa incluso cuando la
+  captura llega por `stdin`. Si el `dumpcap` del sistema no es ejecutable por el usuario
+  (habitual en paquetes Linux: `root:wireshark 0754`), el plugin crea en
+  `<home>/cache/wireshark-prefix/` una copia propia de `wireshark` y `dumpcap` con modo
+  `0755`, sin setuid ni capabilities: la copia de `dumpcap` solo lee el pcap que llega por
+  `stdin` y no abre interfaces del host. Así «Abrir en Wireshark» funciona sin `sudo` ni
+  modificar el sistema; «Diagnóstico» indica si `dumpcap` es ejecutable y qué ruta se usa.
+- Opcionalmente se puede usar el `dumpcap` del sistema añadiendo el usuario al grupo
+  `wireshark` (`sudo usermod -aG wireshark "$USER"` y volver a iniciar sesión).
+  `install.sh` añade al grupo `wireshark`, si existe, al usuario del servicio (`netlab`) y
+  al que invoca `sudo`.
 - `NETLAB_CAPTURE_SECS` permite acortar la captura de prueba (los tests usan `1`).
 
 **Crear un plugin propio.** Crea `plugins/<id>/plugin.json` con `entry` apuntando a un
@@ -286,6 +295,9 @@ servicio `netlab-workstation.service`, la regla `/etc/sudoers.d/netlab-workstati
 - `PORT` y `BIN_SRC` se pueden sobrescribir al instalar:
   `sudo PORT=8790 BIN_SRC=./netlab-workstation ./install.sh`.
 - La UI queda en `http://127.0.0.1:8787` y arranca con el sistema.
+- Si existe el grupo del sistema `wireshark`, el instalador añade a él los usuarios
+  `netlab` y `SUDO_USER` para que `dumpcap` sea ejecutable; el plugin también funciona sin
+  ese permiso con su copia sin privilegios en la caché del estado.
 
 ```bash
 sudo ./install.sh --uninstall   # desinstala (conserva los datos)

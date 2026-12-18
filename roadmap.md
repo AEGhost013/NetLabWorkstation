@@ -151,8 +151,12 @@ Criterios de aceptación del MVP:
 - [x] Plugin de prueba `plugins/wireshark`: `open` (tcpdump en el netns vía
       `nsenter -U -n --preserve-credentials` → `wireshark -k -i -`), `capture`
       (captura de 5 s a `.pcap` en el lab) y `diagnose` (herramientas, sesión gráfica,
-      enlaces del netns y taps de VM); objetivos lab/interface/bridge/vm.
-- [x] `install.sh` copia los plugins del repo a `/home/netlab/.netlab-workstation/plugins`.
+      enlaces del netns y taps de VM); objetivos lab/interface/bridge/vm. Si `dumpcap`
+      del sistema no es ejecutable por el usuario, `open` prepara en
+      `<home>/cache/wireshark-prefix` una copia 0755 de `wireshark`+`dumpcap` sin setuid
+      ni capabilities (solo lee `stdin`); `diagnose` informa del estado de `dumpcap`.
+- [x] `install.sh` copia los plugins del repo a `/home/netlab/.netlab-workstation/plugins`
+      y añade al grupo `wireshark` (si existe) a `netlab` y al usuario que invoca `sudo`.
 - [x] Tests de integración del sistema de plugins y del plugin Wireshark; documentación
       en README (manifiesto, API, seguridad y limitaciones de la GUI en systemd).
 - [ ] Firma/hashes y aislamiento sandbox de plugins (no incluido: los plugins locales

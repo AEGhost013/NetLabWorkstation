@@ -1,8 +1,8 @@
 {
   "id": "wireshark",
   "name": "Wireshark (captura del laboratorio)",
-  "version": "0.1.0",
-  "description": "Plugin de prueba: captura tráfico de un laboratorio aislado con tcpdump dentro de su netns (vía nsenter al supervisor) y lo abre en Wireshark del host. Admite como objetivo el laboratorio completo (any), una interfaz, un bridge o una VM (su primer tap). La acción «Abrir en Wireshark» necesita Wireshark instalado y una sesión gráfica en el entorno del backend; «Captura de prueba» solo necesita tcpdump.",
+  "version": "0.2.0",
+  "description": "Plugin de prueba: captura tráfico de un laboratorio aislado con tcpdump dentro de su netns (vía nsenter al supervisor) y lo abre en Wireshark del host. Objetivos: laboratorio (any), interfaz, bridge o VM (primer tap). «Abrir en Wireshark» necesita Wireshark y sesión gráfica en el backend; si dumpcap del sistema no es ejecutable por el usuario, usa una copia sin privilegios en la caché. «Captura de prueba» solo necesita tcpdump.",
   "entry": "run",
   "targets": ["lab", "interface", "bridge", "vm"],
   "requires": ["python3", "tcpdump", "nsenter"],
@@ -10,7 +10,7 @@
     {
       "id": "open",
       "label": "Abrir en Wireshark",
-      "description": "Lanza tcpdump dentro del netns del laboratorio y transmite el pcap en vivo a Wireshark del host (wireshark -k -i -). Se ejecuta hasta cerrar Wireshark o cancelar la ejecución.",
+      "description": "Lanza tcpdump dentro del netns del laboratorio y transmite el pcap en vivo a Wireshark del host (wireshark -k -i -), preparando una copia sin privilegios de Wireshark/dumpcap si el dumpcap del sistema no es ejecutable. Se ejecuta hasta cerrar Wireshark o cancelar la ejecución.",
       "timeout_secs": 0
     },
     {
@@ -22,7 +22,7 @@
     {
       "id": "diagnose",
       "label": "Diagnóstico",
-      "description": "Comprueba herramientas (tcpdump, nsenter, Wireshark), sesión gráfica, acceso al netns e interfaz de captura resuelta para el objetivo.",
+      "description": "Comprueba herramientas (tcpdump, nsenter, Wireshark y dumpcap), sesión gráfica, acceso al netns e interfaz de captura resuelta para el objetivo.",
       "timeout_secs": 15
     }
   ]

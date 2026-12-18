@@ -66,6 +66,23 @@ if ! id "$USER_NAME" >/dev/null 2>&1; then
   echo "Usuario de sistema $USER_NAME creado."
 fi
 
+# Permisos de dumpcap: en paquetes Linux suele ser root:wireshark 0754 y
+# Wireshark lo necesita incluso para leer una captura por stdin. Si existe el
+# grupo wireshark añadimos al usuario del servicio y al que invocó sudo; el
+# plugin además crea su propia copia sin privilegios cuando hace falta.
+add_dumpcap_group() {
+  local acct="$1"
+  [[ -n "$acct" && "$acct" != "root" ]] || return 0
+  id "$acct" >/dev/null 2>&1 || return 0
+  getent group wireshark >/dev/null 2>&1 || return 0
+  if ! id -nG "$acct" | tr ' ' '\n' | grep -qx wireshark; then
+    usermod -aG wireshark "$acct"
+    echo "Usuario $acct añadido al grupo wireshark (permisos de dumpcap)."
+  fi
+}
+add_dumpcap_group "$USER_NAME"
+add_dumpcap_group "${SUDO_USER:-}"
+
 install -Dm755 "$BIN_SRC" "$BIN_DST"
 install -d -o "$USER_NAME" -g "$USER_NAME" -m 0750 "$STATE_DIR"
 install -d -o "$USER_NAME" -g "$USER_NAME" -m 0750 "$STATE_DIR/labs"
