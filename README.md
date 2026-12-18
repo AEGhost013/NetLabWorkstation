@@ -373,36 +373,56 @@ confirmación explícita del usuario; la descripción de cada herramienta lo
 indica al modelo. Los fallos de una herramienta vuelven como resultado MCP con
 `isError: true` y los errores de protocolo como error JSON-RPC.
 
-## Instalación como servicio
+## Instalación
 
 ```bash
 cargo build --release
 sudo ./install.sh
 ```
 
-Crea el usuario de sistema `netlab`, su home `/home/netlab/.netlab-workstation`, el
-servicio `netlab-workstation.service`, la regla `/etc/sudoers.d/netlab-workstation`
-(solo para `uplink-helper`), precarga los módulos de red y añade un acceso directo
-**NetLab Workstation** al menú de aplicaciones del escritorio.
+El instalador es interactivo y pregunta:
 
-- El lanzador se instala en `/usr/share/applications/netlab-workstation.desktop`, con
-  icono en `/usr/share/icons/hicolor/scalable/apps/netlab-workstation.svg`, y abre
-  `http://127.0.0.1:$PORT/` en el navegador (`xdg-open`). Si el servicio no está
-  arrancado, el navegador mostrará el error de conexión.
-- Categorías del menú: `Development` y `Network` (esta última es la categoría estándar
-  de freedesktop que los escritorios suelen mostrar como **Desarrollo** e **Internet**).
+1. **Qué instalar**: *solo el binario* o *servicio del sistema* (opción por defecto).
+   - **Solo binario**: copia `/usr/local/bin/netlab-workstation`, los plugins en
+     `/usr/local/share/netlab-workstation/plugins` y un lanzador en el menú
+     (`/usr/local/bin/netlab-workstation-launch`) que ejecuta la aplicación en la sesión
+     del usuario con estado en `~/.netlab-workstation`. No crea usuario `netlab`, servicio
+     systemd ni helper de uplink autorizado.
+   - **Servicio del sistema**: crea el usuario `netlab`, su home
+     `/home/netlab/.netlab-workstation`, el servicio `netlab-workstation.service`, la
+     regla `/etc/sudoers.d/netlab-workstation` (solo para `uplink-helper`), copia los
+     plugins en `<estado>/plugins` y precarga los módulos de red.
+2. **Cuándo iniciar el servicio** (solo en modo servicio):
+   - **Al arrancar el sistema** (opción por defecto): `systemctl enable --now`.
+   - **Al hacer clic en la aplicación del menú**: el servicio no se habilita al arranque;
+     el lanzador del menú lo inicia (`systemctl start`) y después abre el navegador.
+     Para ello se instala la regla polkit
+     `/etc/polkit-1/rules.d/50-netlab-workstation.rules`, que permite a usuarios locales
+     activos iniciar/detener únicamente `netlab-workstation.service` sin contraseña.
+
+En ambos modos se añade el acceso directo
+`/usr/share/applications/netlab-workstation.desktop` con icono en
+`/usr/share/icons/hicolor/scalable/apps/netlab-workstation.svg`; las categorías son
+`Development` y `Network` (esta última es la categoría estándar de freedesktop que los
+escritorios suelen mostrar como **Desarrollo** e **Internet**).
+
+- En entornos no interactivos (sin TTY) o para automatizar la instalación se puede fijar
+  la elección con `INSTALL_MODE=binario|servicio` y `SERVICE_START=arranque|menu`
+  (por defecto sin TTY: servicio con arranque al inicio).
 - `PORT` y `BIN_SRC` se pueden sobrescribir al instalar:
   `sudo PORT=8790 BIN_SRC=./netlab-workstation ./install.sh`.
-- La UI queda en `http://127.0.0.1:8787` y arranca con el sistema.
+- La UI queda en `http://127.0.0.1:$PORT`.
 - Si existe el grupo del sistema `wireshark`, el instalador añade a él los usuarios
-  `netlab` y `SUDO_USER` para que `dumpcap` sea ejecutable; el plugin también funciona sin
-  ese permiso con su copia sin privilegios en la caché del estado.
+  `netlab` (en modo servicio) y `SUDO_USER` para que `dumpcap` sea ejecutable; el plugin
+  también funciona sin ese permiso con su copia sin privilegios en la caché del estado.
 
 ```bash
 sudo ./install.sh --uninstall   # desinstala (conserva los datos)
 ```
 
-La desinstalación elimina también el lanzador del menú y el icono instalados.
+La desinstalación elimina los artefactos de ambos modos (binario, lanzador, servicio,
+regla sudoers, regla polkit, plugins del sistema, lanzador del menú e icono) y conserva
+los datos de los laboratorios.
 
 Hardening systemd: `ProtectSystem=strict`, `ProtectHome=read-only`,
 `ReadWritePaths` limitado al estado, `PrivateTmp`, `ProtectKernelTunables/Modules/Logs`,
