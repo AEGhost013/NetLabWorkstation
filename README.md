@@ -270,12 +270,24 @@ sudo ./install.sh
 
 Crea el usuario de sistema `netlab`, su home `/home/netlab/.netlab-workstation`, el
 servicio `netlab-workstation.service`, la regla `/etc/sudoers.d/netlab-workstation`
-(solo para `uplink-helper`) y precarga los módulos de red. La UI queda en
-`http://127.0.0.1:8787` y arranca con el sistema.
+(solo para `uplink-helper`), precarga los módulos de red y añade un acceso directo
+**NetLab Workstation** al menú de aplicaciones del escritorio.
+
+- El lanzador se instala en `/usr/share/applications/netlab-workstation.desktop`, con
+  icono en `/usr/share/icons/hicolor/scalable/apps/netlab-workstation.svg`, y abre
+  `http://127.0.0.1:$PORT/` en el navegador (`xdg-open`). Si el servicio no está
+  arrancado, el navegador mostrará el error de conexión.
+- Categorías del menú: `Development` y `Network` (esta última es la categoría estándar
+  de freedesktop que los escritorios suelen mostrar como **Desarrollo** e **Internet**).
+- `PORT` y `BIN_SRC` se pueden sobrescribir al instalar:
+  `sudo PORT=8790 BIN_SRC=./netlab-workstation ./install.sh`.
+- La UI queda en `http://127.0.0.1:8787` y arranca con el sistema.
 
 ```bash
 sudo ./install.sh --uninstall   # desinstala (conserva los datos)
 ```
+
+La desinstalación elimina también el lanzador del menú y el icono instalados.
 
 Hardening systemd: `ProtectSystem=strict`, `ProtectHome=read-only`,
 `ReadWritePaths` limitado al estado, `PrivateTmp`, `ProtectKernelTunables/Modules/Logs`,
@@ -494,6 +506,7 @@ assets/
   app.css
   vendor/        # xterm.js 5.5 + addon-fit 0.10 (vendorizado)
   novnc/         # noVNC 1.7.0 (vendorizado)
+  netlab-workstation.svg  # icono del lanzador del menú de aplicaciones
 plugins/
   wireshark/     # plugin de prueba: plugin.json + run (tcpdump en el netns → Wireshark)
 tests/

@@ -16,6 +16,14 @@ STATE_DIR="$HOME_DIR/.netlab-workstation"
 BIN_SRC="${BIN_SRC:-$(cd "$(dirname "$0")" && pwd)/target/release/netlab-workstation}"
 BIN_DST=/usr/local/bin/netlab-workstation
 PORT="${PORT:-8787}"
+DESKTOP_FILE=/usr/share/applications/netlab-workstation.desktop
+ICON_DST=/usr/share/icons/hicolor/scalable/apps/netlab-workstation.svg
+ICON_SRC="$(cd "$(dirname "$0")" && pwd)/assets/netlab-workstation.svg"
+
+if ! [[ "$PORT" =~ ^[0-9]+$ ]] || ((PORT < 1 || PORT > 65535)); then
+  echo "PORT inválido: $PORT" >&2
+  exit 1
+fi
 
 if [[ ${EUID} -ne 0 ]]; then
   echo "Ejecuta este instalador con sudo." >&2
@@ -27,6 +35,14 @@ if [[ "${1:-}" == "--uninstall" ]]; then
   rm -f "/etc/systemd/system/$SERVICE.service"
   rm -f "/etc/modules-load.d/$SERVICE.conf"
   rm -f "/etc/sudoers.d/$SERVICE"
+  rm -f "$DESKTOP_FILE"
+  rm -f "$ICON_DST"
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || true
+  fi
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+  fi
   systemctl daemon-reload
   rm -f "$BIN_DST"
   if id "$USER_NAME" >/dev/null 2>&1; then
@@ -139,12 +155,46 @@ UMask=0077
 WantedBy=multi-user.target
 EOF
 
+if [[ -f "$ICON_SRC" ]]; then
+  install -Dm644 "$ICON_SRC" "$ICON_DST"
+else
+  echo "Aviso: no encuentro el icono $ICON_SRC; el acceso directo usará el icono genérico." >&2
+fi
+
+# Acceso directo en el menú de aplicaciones (categorías Desarrollo e Internet/Red).
+install -d -m 0755 /usr/share/applications
+cat >"$DESKTOP_FILE" <<EOF
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=NetLab Workstation
+Comment=Laboratorios de red aislados con VMs y topología en vivo
+Comment[es]=Laboratorios de red aislados con VMs y topología en vivo
+Exec=xdg-open http://127.0.0.1:$PORT/
+Icon=netlab-workstation
+Terminal=false
+Categories=Development;Network;
+Keywords=netlab;network;lab;qemu;kvm;virtualization;red;laboratorio;
+StartupNotify=true
+EOF
+chmod 0644 "$DESKTOP_FILE"
+if command -v desktop-file-validate >/dev/null 2>&1; then
+  desktop-file-validate "$DESKTOP_FILE" >/dev/null || echo "Aviso: desktop-file-validate reportó avisos en $DESKTOP_FILE" >&2
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database -q /usr/share/applications || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
+
 systemctl daemon-reload
 systemctl enable --now "$SERVICE.service"
 
 echo
 echo "NetLab Workstation instalado y arrancado."
 echo "  UI:       http://127.0.0.1:$PORT"
+echo "  Menú:     NetLab Workstation (Desarrollo e Internet)"
 echo "  Estado:   $STATE_DIR"
 echo "  Servicio: systemctl status $SERVICE"
 echo "  Logs:     journalctl -u $SERVICE -f"
