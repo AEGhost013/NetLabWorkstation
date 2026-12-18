@@ -122,6 +122,7 @@
     state.data = null;
     state.selected = null;
     state.positions = {};
+    state.portPick = null;
     state.lastOk = 0;
     state.drag = null;
     NL.loadPositions(id);
@@ -163,10 +164,11 @@
       state.data = data;
       state.lastOk = Date.now();
       chip.classList.remove('stale');
+      if (!state.drag) state.positions = { ...(data.logical?.hood_positions || {}) };
       NL.syncVmPanels(data);
       ensureSelection();
       NL.renderStats();
-      if (!state.drag) NL.renderTopology();
+      if (!state.drag) NL.renderActiveCanvas();
       NL.renderMachines();
       NL.renderNetwork();
       NL.renderTerminalVms();
@@ -203,7 +205,12 @@
     }
     if (sel.kind === 'bridge') exists = (data.bridges || []).some((b) => b.name === sel.name);
     if (sel.kind === 'iface') exists = (data.interfaces || []).some((i) => i.name === sel.name);
+    if (sel.kind === 'lnode') exists = (data.logical?.nodes || []).some((n) => n.id === sel.id);
+    if (sel.kind === 'cable') exists = (data.logical?.cables || []).some((c) => c.id === sel.id);
     if (!exists) state.selected = null;
+    if (state.portPick && !(data.logical?.nodes || []).some((n) => n.id === state.portPick.node && (n.ports || []).some((p) => p.id === state.portPick.port))) {
+      state.portPick = null;
+    }
   }
 
   /** Actualiza el indicador «actualizado hace Ns» y lo marca caducado si > 6 s. */
@@ -244,7 +251,7 @@
     closeSidebar();
     $$('.view').forEach((el) => el.classList.toggle('hidden', el.id !== `view-${view}`));
     updateHeader();
-    if (view === 'topology' && state.data) NL.renderTopology();
+    if (view === 'topology' && state.data) NL.renderActiveCanvas();
     if (view === 'settings' && state.currentLabId) {
       NL.loadSettings();
       NL.loadPreflight();
@@ -258,6 +265,7 @@
       NL.stopPluginPolling();
     }
   }
+  NL.setView = setView;
 
   /* ---------------- acciones ---------------- */
 
@@ -301,6 +309,31 @@
         return NL.confirmDeleteIface(name);
       case 'new-vm-here':
         return NL.openVmModal(name);
+      case 'iface-master': {
+        const select = $('#inspMasterSelect');
+        const master = select && select.value ? select.value : null;
+        return withButton(
+          el,
+          () => api(`/api/labs/${enc(id)}/interfaces/${enc(name)}/master`, { method: 'POST', body: { master } }),
+          master ? `Interfaz ${name} esclavizada a ${master}` : `Interfaz ${name} liberada`,
+          master || 'sin master'
+        );
+      }
+      case 'cable-disconnect':
+        return NL.disconnectCable(el.dataset.id || '');
+      case 'node-delete':
+        return NL.confirmDeleteNode(el.dataset.node || '');
+      case 'node-port-add':
+        return NL.addNodePort(el.dataset.node || '');
+      case 'node-port-del':
+        return NL.deleteNodePort(el.dataset.node || '', el.dataset.port || '');
+      case 'router-shell':
+        return NL.openRouterShell(name);
+      case 'router-config':
+        return NL.openRouterConfigModal(el.dataset.node || '');
+      case 'open-network':
+        NL.setView('network');
+        return;
       case 'insp-attach': {
         const nic = Number(el.dataset.nic || 0);
         const select = $(`#inspectorBody .nic-bridge[data-nic="${nic}"]`);
@@ -376,7 +409,7 @@
 
   /* ---------------- topología: selección, pan y zoom ---------------- */
 
-  /** Enlaza pan/zoom, arrastre de nodos y clic en la topología SVG. */
+  /** Enlaza pan/zoom, arrastre de nodos, puertos/cables y clic en el SVG. */
   function bindTopology() {
     const svg = $('#topology');
     const wrap = $('#canvasWrap');
@@ -391,26 +424,45 @@
       const loc = pt.matrixTransform(ctm.inverse());
       return { x: loc.x, y: loc.y };
     };
-
     const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+    const logicalNode = (id) => (state.data?.logical?.nodes || []).find((n) => n.id === id);
 
     svg.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
+      const logical = state.canvas === 'logical';
+      const portEl = logical ? e.target.closest('.topo-port') : null;
       const nodeEl = e.target.closest('.topo-node');
+      const cableEl = logical ? e.target.closest('.topo-cable') : null;
+      let mode = 'pan';
+      let node = null;
+      let port = null;
+      if (portEl) {
+        mode = 'port';
+        port = { node: portEl.dataset.nodeId, port: portEl.dataset.port };
+      } else if (nodeEl && logical) {
+        const current = logicalNode(nodeEl.dataset.nodeId);
+        if (current) {
+          mode = 'lnode';
+          node = { id: current.id, x: current.x ?? 0, y: current.y ?? 0 };
+        }
+      } else if (nodeEl) {
+        mode = 'node';
+        node = {
+          kind: nodeEl.dataset.kind,
+          name: nodeEl.dataset.name,
+          x: Number(nodeEl.dataset.x) || NL.BASE_VB.w / 2,
+          y: Number(nodeEl.dataset.y) || NL.BASE_VB.h / 2,
+        };
+      }
       state.drag = {
-        mode: nodeEl ? 'node' : 'pan',
+        mode,
+        port,
+        cableId: cableEl ? cableEl.dataset.cableId : null,
         startX: e.clientX,
         startY: e.clientY,
         vb: { ...state.vb },
         loc: pointOf(e),
-        node: nodeEl
-          ? {
-              kind: nodeEl.dataset.kind,
-              name: nodeEl.dataset.name,
-              x: Number(nodeEl.dataset.x) || NL.BASE_VB.w / 2,
-              y: Number(nodeEl.dataset.y) || NL.BASE_VB.h / 2,
-            }
-          : null,
+        node,
         moved: false,
         raf: 0,
       };
@@ -424,6 +476,36 @@
       const dyPx = e.clientY - d.startY;
       if (!d.moved && Math.hypot(dxPx, dyPx) < 4) return;
       d.moved = true;
+
+      if (d.mode === 'port') {
+        const src = logicalNode(d.port.node);
+        if (!src) return;
+        const a = NL.logicalPortPoint(src, d.port.port);
+        const b = pointOf(e);
+        const c1y = Math.max(a.y, b.y) + 52;
+        const pathD = `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} C ${a.x.toFixed(1)} ${c1y.toFixed(1)}, ${b.x.toFixed(1)} ${c1y.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+        let temp = svg.querySelector('#cableTemp');
+        if (!temp) {
+          temp = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          temp.id = 'cableTemp';
+          temp.setAttribute('class', 'topo-cable temp');
+          svg.appendChild(temp);
+        }
+        temp.setAttribute('d', pathD);
+        return;
+      }
+
+      if (d.mode === 'lnode' && d.node) {
+        const loc = pointOf(e);
+        const current = logicalNode(d.node.id);
+        if (!current) return;
+        current.x = clamp(d.node.x + (loc.x - d.loc.x), 92, NL.BASE_VB.w - 92);
+        current.y = clamp(d.node.y + (loc.y - d.loc.y), 55, NL.BASE_VB.h - 62);
+        svg.classList.add('dragging-node');
+        cancelAnimationFrame(d.raf);
+        d.raf = requestAnimationFrame(() => NL.renderLogical());
+        return;
+      }
 
       if (d.mode === 'node' && d.node) {
         const loc = pointOf(e);
@@ -452,13 +534,72 @@
       state.drag = null;
       cancelAnimationFrame(d.raf);
       svg.classList.remove('dragging-node');
+      svg.querySelector('#cableTemp')?.remove();
       try { svg.releasePointerCapture(e.pointerId); } catch { /* */ }
-      if (d.mode === 'node' && d.node) {
+
+      if (d.mode === 'port') {
         if (d.moved) {
-          NL.savePositions();
-        } else {
-          NL.selectNode(d.node.kind, d.node.name);
+          const target = document.elementFromPoint(e.clientX, e.clientY);
+          const portEl = target?.closest?.('.topo-port');
+          const nodeEl = target?.closest?.('.topo-node');
+          let b = null;
+          if (portEl) b = { node: portEl.dataset.nodeId, port: portEl.dataset.port };
+          else if (nodeEl) b = { node: nodeEl.dataset.nodeId, port: 'auto' };
+          if (b) NL.connectPorts(d.port, b);
+          else {
+            state.portPick = null;
+            NL.renderLogical();
+          }
+          return;
         }
+        const pick = state.portPick;
+        if (pick && pick.node === d.port.node && pick.port === d.port.port) {
+          state.portPick = null;
+          NL.renderLogical();
+          return;
+        }
+        if (pick) {
+          NL.connectPorts(pick, d.port);
+          return;
+        }
+        state.portPick = d.port;
+        state.selected = { kind: 'lnode', id: d.port.node };
+        NL.renderLogical();
+        NL.renderInspector();
+        NL.toast('Puerto seleccionado', 'ok', `${logicalNode(d.port.node)?.name || d.port.node}:${d.port.port} · elige el puerto de destino`);
+        return;
+      }
+
+      if (d.mode === 'lnode' && d.node) {
+        if (d.moved) {
+          const current = logicalNode(d.node.id);
+          if (current) NL.saveLayout('logical', { [d.node.id]: { x: current.x, y: current.y } });
+        } else {
+          const pick = state.portPick;
+          if (pick && pick.node !== d.node.id) {
+            NL.connectPorts(pick, { node: d.node.id, port: 'auto' });
+            return;
+          }
+          NL.selectLogicalNode(d.node.id);
+        }
+        return;
+      }
+
+      if (d.moved) {
+        if (d.mode === 'node') {
+          NL.savePositions();
+          NL.saveLayout('hood', state.positions);
+        }
+        return;
+      }
+
+      if (d.cableId) {
+        NL.selectCable(d.cableId);
+        return;
+      }
+
+      if (d.mode === 'node' && d.node) {
+        NL.selectNode(d.node.kind, d.node.name);
       }
     };
     svg.addEventListener('pointerup', finishDrag);
@@ -467,6 +608,7 @@
       if (d) cancelAnimationFrame(d.raf);
       state.drag = null;
       svg.classList.remove('dragging-node');
+      svg.querySelector('#cableTemp')?.remove();
     });
 
     wrap.addEventListener('wheel', (e) => {
@@ -484,9 +626,26 @@
     $('#zoomFitBtn').addEventListener('click', () => NL.resetView());
     const resetLayout = $('#resetLayoutBtn');
     if (resetLayout) {
-      resetLayout.addEventListener('click', () => {
-        NL.clearPositions();
-        NL.toast('Disposición restablecida', 'ok', 'Los nodos vuelven a su posición automática');
+      resetLayout.addEventListener('click', async () => {
+        if (state.canvas === 'logical') {
+          const positions = {};
+          (state.data?.logical?.nodes || []).forEach((n, i) => {
+            const col = i % 4;
+            const row = Math.floor(i / 4);
+            positions[n.id] = { x: 130 + col * 185, y: 120 + row * 150 };
+            n.x = positions[n.id].x;
+            n.y = positions[n.id].y;
+          });
+          await NL.saveLayout('logical', positions);
+          NL.renderLogical();
+          NL.renderInspector();
+          NL.toast('Disposición lógica restablecida', 'ok', 'Posiciones guardadas en el servidor');
+        } else {
+          NL.clearPositions();
+          await NL.saveLayout('hood', {});
+          NL.renderActiveCanvas();
+          NL.toast('Disposición restablecida', 'ok', 'Los nodos vuelven a su posición automática');
+        }
       });
     }
   }
@@ -591,9 +750,22 @@
     const hostIf = $('#uplinkHostIf').value.trim() || 'nluplink0';
     btn.disabled = true;
     try {
-      const res = await api(`/api/labs/${enc(state.currentLabId)}/uplink`, { method: 'POST', body: { nat, host_if: hostIf } });
-      NL.toast('Uplink autorizado', 'ok', res.detail || hostIf);
+      const res = await api(`/api/labs/${enc(state.currentLabId)}/uplink`, {
+        method: 'POST',
+        body: { nat, host_if: hostIf, l2: true },
+      });
+      NL.toast('Uplink L2 autorizado', 'ok', res.detail || hostIf);
       await refreshState(false);
+      const connected = (state.data?.logical?.cables || []).some(
+        (c) => String(c.kind || '').startsWith('uplink_'),
+      );
+      if (!connected) {
+        NL.toast(
+          'Conecta el nodo Internet',
+          'err',
+          'En la vista Lógica, cablea Internet a un router o switch para colocar el extremo del uplink',
+        );
+      }
     } catch (err) {
       NL.toast('Uplink no autorizado o falló', 'err', err.message);
     } finally {
@@ -624,6 +796,13 @@
       if (btn) btn.addEventListener('click', () => NL.openVmModal());
     });
     $('#networkAddBridge').addEventListener('click', () => NL.openBridgeModal());
+    $('#addLogicalNodeBtn')?.addEventListener('click', () => NL.openNodeModal());
+    $('#hoodAddBridgeBtn')?.addEventListener('click', () => NL.openBridgeModal());
+    $('#hoodAddVethBtn')?.addEventListener('click', () => NL.openVethModal());
+    $('#hoodAddVlanBtn')?.addEventListener('click', () => NL.openVlanModal());
+    document.querySelectorAll('[data-canvas]').forEach((btn) => {
+      btn.addEventListener('click', () => NL.setCanvas(btn.dataset.canvas));
+    });
     $('#createVethBtn').addEventListener('click', createVeth);
     $('#createVlanBtn').addEventListener('click', createVlan);
     $('#uplinkBtn').addEventListener('click', createUplink);

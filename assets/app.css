@@ -801,3 +801,107 @@ svg.dragging-node .topo-node { cursor: grabbing; }
   }
   .pulse { animation: none; }
 }
+
+
+/* ---------------- topología lógica y vista «bajo el capó» ---------------- */
+.tool-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(6, 12, 24, .55);
+}
+.tool-switch-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tool-switch-btn:hover { color: var(--text); }
+.tool-switch-btn.active {
+  background: rgba(56, 189, 248, .16);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, .28);
+}
+.canvas-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 16px;
+  border-bottom: 1px solid var(--line-soft);
+  background: rgba(8, 14, 27, .45);
+}
+.canvas-hint { color: var(--muted-2); font-size: 10.5px; line-height: 1.45; }
+.logical-node { cursor: grab; }
+.logical-node:active { cursor: grabbing; }
+.logical-node .node-bg { fill: url(#nodeBgLogical); stroke-width: 1.4; }
+.logical-node.kind-internet .node-bg { stroke: rgba(251, 191, 36, .55); }
+.logical-node.kind-router .node-bg { stroke: rgba(129, 140, 248, .55); }
+.logical-node.kind-switch .node-bg { stroke: rgba(56, 189, 248, .55); }
+.logical-node.kind-equipment .node-bg { stroke: rgba(52, 211, 153, .55); }
+.logical-node.selected .node-bg { stroke: var(--accent); stroke-width: 2.2; filter: url(#glowLogical); }
+.logical-node .node-status.active { fill: var(--green); }
+.logical-node .node-status.running, .logical-node .node-status.up, .logical-node .node-status.active { filter: none; }
+.logical-node .logical-icon-bg { fill: rgba(56, 189, 248, .1); stroke: rgba(56, 189, 248, .25); }
+.logical-node.kind-equipment .logical-icon-bg { fill: rgba(52, 211, 153, .09); stroke: rgba(52, 211, 153, .24); }
+.logical-node.kind-router .logical-icon-bg { fill: rgba(129, 140, 248, .12); stroke: rgba(129, 140, 248, .28); }
+.logical-node.kind-internet .logical-icon-bg { fill: rgba(251, 191, 36, .1); stroke: rgba(251, 191, 36, .26); }
+.logical-node .node-kind { fill: #93c5fd; font-family: var(--mono); font-size: 7.5px; letter-spacing: .08em; text-transform: uppercase; }
+.logical-node .node-sub { font-size: 8px; }
+.topo-port { cursor: crosshair; }
+.topo-port .port-hit { fill: transparent; pointer-events: all; }
+.topo-port .port-dot {
+  fill: #0b1424;
+  stroke: #6b86ac;
+  stroke-width: 1.5;
+  transition: fill .15s ease, stroke .15s ease;
+}
+.topo-port:hover .port-dot { fill: rgba(56, 189, 248, .35); stroke: var(--accent); }
+.topo-port.connected .port-dot { fill: rgba(52, 211, 153, .32); stroke: var(--green); }
+.topo-port.picked .port-dot { fill: rgba(251, 191, 36, .45); stroke: var(--warning, #fbbf24); stroke-width: 2; }
+.topo-port .port-label { fill: #9fb2ce; font-family: var(--mono); font-size: 7px; pointer-events: none; }
+.topo-port.picked .port-label { fill: #fbbf24; }
+.topo-node .node-port-more { fill: #7c93b3; font-family: var(--mono); font-size: 7.5px; }
+.topo-cable {
+  fill: none;
+  stroke: #3b5b8a;
+  stroke-width: 2.1;
+  stroke-linecap: round;
+  cursor: pointer;
+  transition: stroke .15s ease, stroke-width .15s ease;
+}
+.topo-cable:hover { stroke: #60a5fa; stroke-width: 2.8; }
+.topo-cable.selected { stroke: var(--accent); stroke-width: 3; filter: drop-shadow(0 0 3px rgba(56, 189, 248, .45)); }
+.topo-cable.live { stroke: #34d399; stroke-dasharray: 5 6; animation: dash 1.6s linear infinite; }
+.topo-cable.temp { stroke: #fbbf24; stroke-width: 2; stroke-dasharray: 5 4; pointer-events: none; }
+.topo-cable-mid { fill: #8ea0bd; font-family: var(--mono); font-size: 7.5px; pointer-events: none; }
+.port-list { display: grid; gap: 6px; }
+.port-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: rgba(10, 18, 34, .45);
+  font-size: 10.5px;
+}
+.port-row .port-id { font-family: var(--mono); color: var(--accent); min-width: 34px; }
+.port-row .port-meta { color: var(--muted); flex: 1; min-width: 0; word-break: break-all; }
+.port-row .port-state { color: var(--green); }
+.port-row .port-state.free { color: var(--muted-2); }
+.port-row .icon-btn { width: 24px; height: 24px; font-size: 12px; }
+.cable-kind { font-family: var(--mono); font-size: 9.5px; color: var(--muted); }
+@media (max-width: 620px) {
+  .canvas-actions { flex-wrap: wrap; }
+  .canvas-toolbar { padding: 8px 12px; }
+}

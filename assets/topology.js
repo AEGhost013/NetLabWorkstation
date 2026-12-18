@@ -78,7 +78,8 @@
     if (labId) {
       try { localStorage.removeItem(posKey(labId)); } catch { /* */ }
     }
-    NL.renderTopology();
+    if (NL.renderActiveCanvas) NL.renderActiveCanvas();
+    else NL.renderTopology();
   };
 
   /** Pinta las tarjetas de estadísticas (VMs activas, bridges, NICs, aislamiento). */
@@ -478,6 +479,18 @@
           <dt>Direcciones</dt><dd>${iface.addresses.length ? esc(iface.addresses.join(', ')) : '—'}</dd>
           <dt>Tráfico</dt><dd>↓ ${NL.fmtBytes(iface.rx_bytes)} · ↑ ${NL.fmtBytes(iface.tx_bytes)}</dd>
         </dl>
+        ${['loopback', 'bridge'].includes(iface.kind) ? '' : `
+        <div class="insp-section">
+          <h5>Master L2</h5>
+          <div class="field-row">
+            <select id="inspMasterSelect" aria-label="Bridge master de ${esc(iface.name)}">
+              <option value="" ${!iface.master ? 'selected' : ''}>— sin master —</option>
+              ${(data.bridges || []).map((b) => `<option value="${esc(b.name)}" ${b.name === iface.master ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}
+            </select>
+            <button class="btn btn-ghost btn-sm" data-action="iface-master" data-name="${esc(iface.name)}">Aplicar</button>
+          </div>
+          <p class="form-hint">Esclavizar un tap/veth a un bridge actualiza el cableado lógico equivalente.</p>
+        </div>`}
         ${canDelete ? `
         <div class="insp-section">
           <h5>Acciones</h5>
