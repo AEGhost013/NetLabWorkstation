@@ -140,27 +140,41 @@
             <div class="card canvas-card">
               <div class="card-head">
                 <div>
-                  <h3>Topología en vivo</h3>
-                  <p id="topologySub">Arrastra los nodos para colocarlos · arrastra el lienzo para mover la vista · rueda para zoom</p>
+                  <h3 id="canvasTitle">Topología lógica</h3>
+                  <p id="topologySub">Arrastra los nodos para moverlos · arrastra de un puerto a otro para cablear · rueda para zoom</p>
                 </div>
                 <div class="canvas-actions">
+                  <div class="tool-switch" role="tablist" aria-label="Vista de topología">
+                    <button type="button" class="tool-switch-btn active" id="canvasLogicalBtn" data-canvas="logical" role="tab" aria-selected="true">Lógica</button>
+                    <button type="button" class="tool-switch-btn" id="canvasHoodBtn" data-canvas="hood" role="tab" aria-selected="false">Bajo el capó</button>
+                  </div>
                   <button class="icon-btn" id="resetLayoutBtn" title="Restablecer disposición de los nodos" aria-label="Restablecer disposición">⟲</button>
                   <button class="icon-btn" id="zoomOutBtn" title="Alejar" aria-label="Alejar">−</button>
                   <button class="icon-btn" id="zoomInBtn" title="Acercar" aria-label="Acercar">+</button>
                   <button class="icon-btn" id="zoomFitBtn" title="Centrar" aria-label="Centrar topología">⌖</button>
                 </div>
               </div>
+              <div class="canvas-toolbar" id="logicalTools">
+                <button class="btn btn-primary btn-sm" id="addLogicalNodeBtn" type="button">+ Nuevo nodo</button>
+                <span class="canvas-hint">Cableado: arrastra de un puerto a otro o toca el puerto origen y luego el destino. Internet está siempre disponible como nodo.</span>
+              </div>
+              <div class="canvas-toolbar hidden" id="hoodTools">
+                <button class="btn btn-ghost btn-sm" id="hoodAddBridgeBtn" type="button">+ Bridge</button>
+                <button class="btn btn-ghost btn-sm" id="hoodAddVethBtn" type="button">+ veth</button>
+                <button class="btn btn-ghost btn-sm" id="hoodAddVlanBtn" type="button">+ VLAN</button>
+                <span class="canvas-hint">Edición directa de bridges, veth, VLAN y master de interfaces. Los cambios se sincronizan con la vista Lógica.</span>
+              </div>
               <div class="canvas-wrap" id="canvasWrap">
                 <svg id="topology" viewBox="0 0 820 670" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Topología del laboratorio"></svg>
                 <div class="canvas-empty hidden" id="canvasEmpty">
                   <strong>El laboratorio está vacío</strong>
-                  <span>Crea una VM para verla conectada al bridge.</span>
+                  <span>Crea una VM o un nodo lógico para empezar.</span>
                   <button class="btn btn-primary btn-sm" id="canvasCreateVm">Nueva VM</button>
                 </div>
-                <div class="legend">
-                  <span><i class="lg vm"></i>VM</span>
-                  <span><i class="lg bridge"></i>Bridge</span>
-                  <span><i class="lg iface"></i>Interfaz</span>
+                <div class="legend" id="canvasLegend">
+                  <span><i class="lg vm"></i>Equipo</span>
+                  <span><i class="lg bridge"></i>Switch / Bridge</span>
+                  <span><i class="lg iface"></i>Router / Internet</span>
                 </div>
               </div>
             </div>
@@ -246,7 +260,7 @@
               <input id="uplinkHostIf" placeholder="nluplink0" maxlength="15" value="nluplink0" />
               <button class="btn btn-ghost" id="uplinkBtn">Autorizar uplink</button>
             </div>
-            <p class="form-hint">Crea un veth host↔netns y asigna 10.213.x.0/30. Queda registrado en auditoría. Con NAT se añaden reglas de masquerade/forward en iptables para la subred de este laboratorio.</p>
+            <p class="form-hint">Crea un veth host↔netns en modo L2 y asigna 10.213.x.0/30 sin imponer IP ni ruta dentro del lab: el extremo <code>nluplink-l</code> se coloca según el cable del nodo <strong>Internet</strong> en la vista Lógica (a un router netns se le asigna IP y ruta por defecto; a un switch o VM queda como extremo L2). Queda registrado en auditoría. Con NAT se añaden reglas de masquerade/forward en iptables para la subred de este laboratorio.</p>
           </div>
         </section>
 
@@ -376,6 +390,7 @@
   <script src="/core.js"></script>
   <script src="/panels.js"></script>
   <script src="/topology.js"></script>
+  <script src="/logical.js"></script>
   <script src="/views.js"></script>
   <script src="/plugins.js"></script>
   <script src="/terminals.js"></script>

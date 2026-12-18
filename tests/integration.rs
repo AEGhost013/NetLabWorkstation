@@ -23,6 +23,7 @@ struct Server {
     port: u16,
     home: PathBuf,
     token: String,
+    keep_home: bool,
 }
 
 impl Server {
@@ -31,10 +32,21 @@ impl Server {
     }
 
     fn start_with_env(tag: &str, extra_env: &[(&str, String)]) -> Server {
-        let port = free_port();
         let home = std::env::temp_dir().join(format!("netlab-it-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).expect("crear home temporal");
+        Server::start_in_home(home, extra_env)
+    }
+
+    /// Arranca un servidor sobre un `home` existente (para probar la restauración).
+    fn start_existing(home: PathBuf) -> Server {
+        Server::start_in_home(home, &[])
+    }
+
+    fn start_in_home(home: PathBuf, extra_env: &[(&str, String)]) -> Server {
+        let port = free_port();
+        // El token rota en cada arranque; evita leer el de la instancia anterior.
+        let _ = std::fs::remove_file(home.join("session.token"));
         let mut cmd = Command::new(BIN);
         cmd.args(["serve", "--port", &port.to_string(), "--no-open"])
             .env("NETLAB_HOME", &home)
@@ -54,6 +66,7 @@ impl Server {
             port,
             home,
             token: String::new(),
+            keep_home: false,
         };
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -80,6 +93,15 @@ impl Server {
             std::thread::sleep(Duration::from_millis(40));
         }
         server
+    }
+
+    /// Detiene el backend sin borrar el `home`, para simular un reinicio.
+    fn stop_preserving_home(&mut self) {
+        self.keep_home = true;
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        // Da tiempo a que los supervisores detecten la muerte del padre.
+        std::thread::sleep(Duration::from_millis(450));
     }
 
     fn request(
@@ -137,7 +159,9 @@ impl Drop for Server {
         let _ = self.child.wait();
         // Esperar a que los supervisores detecten la muerte del padre.
         std::thread::sleep(Duration::from_millis(250));
-        let _ = std::fs::remove_dir_all(&self.home);
+        if !self.keep_home {
+            let _ = std::fs::remove_dir_all(&self.home);
+        }
     }
 }
 
@@ -554,6 +578,373 @@ fn lab_topology_lifecycle() {
 }
 
 #[test]
+fn labs_are_autosaved_and_restored() {
+    if !userns_available() {
+        eprintln!("omitido: unshare -Urnm no está disponible en este entorno");
+        return;
+    }
+    let mut server = Server::start("persist");
+    let id = server.create_lab("Integración persistente");
+    server.wait_lab(&id, "bridge lab0", |s| {
+        s["bridges"]
+            .as_array()
+            .map(|b| b.iter().any(|x| x["name"] == "lab0"))
+            .unwrap_or(false)
+    });
+
+    // Topología variada: bridge, veth, VLAN y una VM con dos NICs.
+    for (path, body) in [
+        (format!("/api/labs/{id}/bridges"), json!({ "name": "sw1" })),
+        (
+            format!("/api/labs/{id}/links"),
+            json!({ "name": "veth-a", "peer": "veth-b" }),
+        ),
+        (
+            format!("/api/labs/{id}/vlans"),
+            json!({ "parent": "lab0", "id": 30 }),
+        ),
+        (
+            format!("/api/labs/{id}/vms"),
+            json!({
+                "name": "pc-persist",
+                "memory_mb": 128,
+                "cpus": 1,
+                "disk_gb": 1,
+                "nics": [
+                    { "bridge": "lab0", "mac": null },
+                    { "bridge": "sw1", "mac": "52:54:00:aa:bb:02" }
+                ],
+                "cloud_init": null
+            }),
+        ),
+    ] {
+        let (status, value) = server.api("POST", &path, Some(body));
+        assert_eq!(status, 200, "POST {path}: {value}");
+    }
+
+    // El autoguardado se escribe en el directorio del laboratorio.
+    let record_path = server.home.join("labs").join(&id).join("lab.json");
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(&record_path).expect("lab.json autoguardado"))
+            .expect("lab.json válido");
+    assert_eq!(record["version"], 2);
+    assert_eq!(record["id"], id);
+    assert_eq!(record["name"], "Integración persistente");
+    assert_eq!(record["config"]["bridges"], json!(["sw1"]));
+    assert_eq!(record["config"]["veths"][0]["name"], "veth-a");
+    assert_eq!(record["config"]["vlans"][0]["id"], 30);
+    assert_eq!(record["config"]["vms"][0]["name"], "pc-persist");
+    let saved_logical = &record["config"]["logical"];
+    assert!(
+        saved_logical["nodes"]
+            .as_array()
+            .is_some_and(|n| n.iter().any(|x| x["id"] == "vm:pc-persist")),
+        "la topología lógica debe persistirse: {saved_logical}"
+    );
+    assert!(
+        saved_logical["cables"]
+            .as_array()
+            .is_some_and(|c| c.iter().any(|x| x["kind"] == "vm_bridge")),
+        "los cables lógicos deben persistirse: {saved_logical}"
+    );
+
+    // Simula un reinicio del backend conservando el home.
+    let home = server.home.clone();
+    server.stop_preserving_home();
+    let server = Server::start_existing(home);
+
+    let (status, labs) = server.api("GET", "/api/labs", None);
+    assert_eq!(status, 200);
+    let labs = labs.as_array().expect("lista de laboratorios");
+    assert_eq!(labs.len(), 1, "el laboratorio debe reaparecer: {labs:?}");
+    assert_eq!(labs[0]["id"], id);
+    assert_eq!(labs[0]["name"], "Integración persistente");
+
+    // La topología y la VM vuelven; la VM queda detenida y conserva su disco.
+    let state = server.wait_lab(&id, "topología restaurada", |s| {
+        s["vms"].as_array().map(|v| v.len() == 1).unwrap_or(false)
+            && s["bridges"]
+                .as_array()
+                .map(|b| b.iter().any(|x| x["name"] == "sw1"))
+                .unwrap_or(false)
+            && s["interfaces"]
+                .as_array()
+                .map(|i| {
+                    i.iter().any(|x| x["name"] == "veth-a")
+                        && i.iter().any(|x| x["name"] == "lab0.30")
+                })
+                .unwrap_or(false)
+    });
+    assert_eq!(state["vms"][0]["name"], "pc-persist");
+    assert_eq!(state["vms"][0]["state"], "stopped");
+    assert_eq!(state["vms"][0]["nics"].as_array().unwrap().len(), 2);
+    assert_eq!(state["vms"][0]["nics"][1]["bridge"], "sw1");
+    let restored_nodes = state["logical"]["nodes"].as_array().expect("nodos lógicos");
+    assert!(restored_nodes.iter().any(|n| n["id"] == "vm:pc-persist"));
+    let restored_cables = state["logical"]["cables"]
+        .as_array()
+        .expect("cables lógicos");
+    assert!(
+        restored_cables
+            .iter()
+            .filter(|c| c["kind"] == "vm_bridge" && c["a"]["node"] == "vm:pc-persist")
+            .count()
+            == 2,
+        "la VM restaurada debe conservar sus dos cables: {restored_cables:?}"
+    );
+    let disk = state["vms"][0]["disk"].as_str().expect("ruta de disco");
+    assert!(
+        Path::new(disk).is_file(),
+        "el disco debe conservarse: {disk}"
+    );
+
+    let (status, _) = server.api("DELETE", &format!("/api/labs/{id}"), None);
+    assert_eq!(status, 200);
+    assert!(
+        !record_path.exists(),
+        "lab.json se borra con el laboratorio"
+    );
+}
+
+#[test]
+fn logical_nodes_cables_router_and_layout() {
+    if !userns_available() {
+        eprintln!("omitido: unshare -Urnm no está disponible en este entorno");
+        return;
+    }
+    let server = Server::start("logical");
+    let id = server.create_lab("Topología lógica");
+    let state = server.wait_lab(&id, "nodos base", |s| {
+        s["logical"]["nodes"]
+            .as_array()
+            .is_some_and(|n| n.iter().any(|x| x["id"] == "br:lab0"))
+    });
+    let nodes = state["logical"]["nodes"].as_array().expect("nodos");
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["kind"] == "internet" && n["backend"] == "uplink"),
+        "Internet debe existir desde el inicio: {nodes:?}"
+    );
+
+    // Equipo (VM con 2 NICs), router netns y switch bridge.
+    let (status, pc) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/nodes"),
+        Some(json!({
+            "name": "pc1", "kind": "equipment", "backend": "vm",
+            "subtype": "pc", "ports": 2,
+            "vm": { "memory_mb": 128, "cpus": 1, "disk_gb": 1 }
+        })),
+    );
+    assert_eq!(status, 200, "crear equipo: {pc}");
+    assert_eq!(pc["id"], "vm:pc1");
+    let (status, router) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/nodes"),
+        Some(json!({
+            "name": "r1", "kind": "router", "backend": "netns", "ports": 2
+        })),
+    );
+    assert_eq!(status, 200, "crear router netns: {router}");
+    assert_eq!(router["id"], "rt:r1");
+    let (status, sw1) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/nodes"),
+        Some(json!({
+            "name": "sw1", "kind": "switch", "backend": "bridge", "ports": 4
+        })),
+    );
+    assert_eq!(status, 200, "crear switch: {sw1}");
+    let (status, sw2) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/nodes"),
+        Some(json!({
+            "name": "sw2", "kind": "switch", "backend": "bridge", "ports": 2
+        })),
+    );
+    assert_eq!(status, 200, "crear switch 2: {sw2}");
+
+    // Cablear VM ↔ switch.
+    let (status, cable_vm) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/cables"),
+        Some(json!({
+            "a": { "node": "vm:pc1", "port": "nic0" },
+            "b": { "node": "br:sw1", "port": "p1" }
+        })),
+    );
+    assert_eq!(status, 200, "cable VM-switch: {cable_vm}");
+    assert_eq!(cable_vm["kind"], "vm_bridge");
+    assert!(cable_vm["if_a"].is_string());
+
+    // Cablear switch ↔ router netns (veth con un extremo dentro del netns).
+    let (status, cable_router) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/cables"),
+        Some(json!({
+            "a": { "node": "br:sw1", "port": "p2" },
+            "b": { "node": "rt:r1", "port": "p1" }
+        })),
+    );
+    assert_eq!(status, 200, "cable switch-router: {cable_router}");
+    assert_eq!(cable_router["kind"], "bridge_router");
+
+    // Cablear VM ↔ router netns (bridge auxiliar + veth).
+    let (status, cable_aux) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/cables"),
+        Some(json!({
+            "a": { "node": "vm:pc1", "port": "nic1" },
+            "b": { "node": "rt:r1", "port": "p2" }
+        })),
+    );
+    assert_eq!(status, 200, "cable VM-router: {cable_aux}");
+    assert_eq!(cable_aux["kind"], "vm_router");
+    assert!(cable_aux["aux_bridge"].is_string());
+
+    // Un puerto ya ocupado no se puede reconectar a otro nodo.
+    let (status, err) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/cables"),
+        Some(json!({
+            "a": { "node": "vm:pc1", "port": "nic0" },
+            "b": { "node": "br:sw2", "port": "p1" }
+        })),
+    );
+    assert_eq!(status, 400, "puerto ocupado: {err}");
+
+    // Configurar el router: IPs por puerto, forwarding y gateway.
+    let (status, configured) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/nodes/rt:r1/config"),
+        Some(json!({
+            "config": { "forwarding": true, "nat": false, "default_gateway": null, "wan_port": null },
+            "ports": [
+                { "id": "p1", "ipv4": "10.0.0.1/24" },
+                { "id": "p2", "ipv4": "10.0.1.1/24" }
+            ]
+        })),
+    );
+    assert_eq!(status, 200, "config router: {configured}");
+    assert_eq!(configured["router"]["forwarding"], true);
+    assert_eq!(configured["ports"][0]["ipv4"], "10.0.0.1/24");
+
+    // Añadir/quitar NIC a una VM detenida.
+    let (status, added) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/nodes/rt:r1/ports"),
+        Some(json!({})),
+    );
+    assert_eq!(status, 200, "añadir puerto al router: {added}");
+    assert_eq!(added["port"], "p3");
+    let (status, _) = server.api(
+        "DELETE",
+        &format!("/api/labs/{id}/nodes/rt:r1/ports/p3"),
+        None,
+    );
+    assert_eq!(status, 200, "quitar puerto libre del router");
+
+    // Edición «Bajo el capó»: esclavizar los extremos de un veth a dos bridges
+    // crea el cable lógico equivalente.
+    let (status, veth) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/links"),
+        Some(json!({ "name": "hv1", "peer": "hv2" })),
+    );
+    assert_eq!(status, 200, "crear veth: {veth}");
+    let (status, _) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/interfaces/hv1/master"),
+        Some(json!({ "master": "sw1" })),
+    );
+    assert_eq!(status, 200, "esclavizar hv1");
+    let (status, _) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/interfaces/hv2/master"),
+        Some(json!({ "master": "sw2" })),
+    );
+    assert_eq!(status, 200, "esclavizar hv2");
+
+    let state = server.wait_lab(&id, "cables y configuración", |s| {
+        s["logical"]["cables"]
+            .as_array()
+            .is_some_and(|c| c.iter().any(|x| x["kind"] == "vm_router"))
+    });
+    let cables = state["logical"]["cables"].as_array().expect("cables");
+    assert!(cables.iter().any(|c| c["kind"] == "bridge_bridge"));
+    let rnode = state["logical"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "rt:r1")
+        .expect("router lógico");
+    assert_eq!(rnode["ports"][0]["ipv4"], "10.0.0.1/24");
+    assert_eq!(
+        state["vms"][0]["nics"][0]["bridge"], "sw1",
+        "la NIC de la VM debe quedar asociada al switch"
+    );
+    let br_if = cable_router["if_a"].as_str().expect("veth del bridge");
+    assert!(
+        state["interfaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["name"] == br_if && i["master"] == "sw1"),
+        "el veth switch-router debe estar esclavizado al bridge: {}",
+        state["interfaces"]
+    );
+
+    // Posiciones persistidas en servidor para ambas vistas.
+    let (status, _) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/layout"),
+        Some(json!({ "view": "logical", "positions": { "vm:pc1": { "x": 123.0, "y": 234.0 } } })),
+    );
+    assert_eq!(status, 200, "layout lógico");
+    let (status, _) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/layout"),
+        Some(json!({ "view": "hood", "positions": { "br:sw1": { "x": 300.0, "y": 400.0 } } })),
+    );
+    assert_eq!(status, 200, "layout bajo el capó");
+
+    // Desconectar el cable VM ↔ switch libera el puerto y elimina el tap master.
+    let (status, _) = server.api(
+        "DELETE",
+        &format!("/api/labs/{id}/cables/{}", cable_vm["id"].as_str().unwrap()),
+        None,
+    );
+    assert_eq!(status, 200, "desconectar cable");
+
+    // Eliminar un nodo desconecta sus cables y borra su primitiva.
+    let (status, _) = server.api("DELETE", &format!("/api/labs/{id}/nodes/br:sw2"), None);
+    assert_eq!(status, 200, "eliminar switch");
+
+    let state = server.wait_lab(&id, "layout y borrados", |s| {
+        s["logical"]["nodes"]
+            .as_array()
+            .is_some_and(|n| !n.iter().any(|x| x["id"] == "br:sw2"))
+    });
+    let pc = state["logical"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "vm:pc1")
+        .expect("pc1 sigue");
+    assert_eq!(pc["x"], 123.0);
+    assert_eq!(state["logical"]["hood_positions"]["br:sw1"]["x"], 300.0);
+    assert!(state["logical"]["cables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| c["id"] != cable_vm["id"]));
+
+    let (status, _) = server.api("DELETE", &format!("/api/labs/{id}"), None);
+    assert_eq!(status, 200);
+}
+
+#[test]
 fn vm_console_snapshots_and_disk() {
     if !userns_available() {
         eprintln!("omitido: unshare -Urnm no está disponible en este entorno");
@@ -809,6 +1200,156 @@ fn uplink_without_authorization_fails_cleanly() {
     }
     let (status, _) = server.api("DELETE", &format!("/api/labs/{id}"), None);
     assert_eq!(status, 200);
+}
+
+/// Comprueba que «open» prepara una copia sin privilegios de Wireshark y
+/// dumpcap cuando el dumpcap del sistema no es ejecutable por el usuario.
+#[test]
+fn wireshark_plugin_open_uses_private_dumpcap_copy() {
+    if !userns_available() {
+        eprintln!("omitido: unshare -Urnm no está disponible en este entorno");
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+
+    let tag = "ws-open";
+    let base = std::env::temp_dir().join(format!("netlab-it-{}-{tag}-plugs", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("directorio temporal del test");
+
+    // Plugin real del repositorio enlazado.
+    let wireshark_src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/wireshark");
+    std::os::unix::fs::symlink(&wireshark_src, base.join("wireshark")).expect("symlink wireshark");
+
+    // Wireshark falso con un dumpcap hermano legible pero NO ejecutable: el
+    // plugin debe copiarlos a su caché y ejecutar el dumpcap copiado (0755).
+    let fake_prefix = base.join("fake-wireshark");
+    let fake_bin = fake_prefix.join("bin");
+    std::fs::create_dir_all(&fake_bin).unwrap();
+    let fake_ws = fake_bin.join("wireshark");
+    std::fs::write(
+        &fake_ws,
+        r#"#!/bin/sh
+set -eu
+here="$(dirname "$0")"
+[ -x "$here/dumpcap" ] || { echo "dumpcap no ejecutable junto a $0" >&2; exit 7; }
+if [ "${1:-}" = "--version" ]; then
+  echo "Wireshark FAKE"
+  exit 0
+fi
+"$here/dumpcap" --marker >/dev/null 2>&1 || true
+printf 'open ok: %s\n' "$*" >> "$NETLAB_TEST_WS_MARKER"
+cat >/dev/null
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_ws, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fake_dc = fake_bin.join("dumpcap");
+    std::fs::write(
+        &fake_dc,
+        r#"#!/bin/sh
+if [ "${1:-}" = "--marker" ]; then
+  printf 'dumpcap-copiado\n' >> "$NETLAB_TEST_WS_MARKER"
+fi
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_dc, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let marker = base.join("ws-open.marker");
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let path_env = format!("{}:{orig_path}", fake_bin.display());
+    let server = Server::start_with_env(
+        tag,
+        &[
+            ("NETLAB_PLUGINS_DIR", base.to_string_lossy().to_string()),
+            ("NETLAB_CAPTURE_SECS", "1".to_string()),
+            ("PATH", path_env),
+            ("DISPLAY", ":99".to_string()),
+            (
+                "NETLAB_TEST_WS_MARKER",
+                marker.to_string_lossy().to_string(),
+            ),
+        ],
+    );
+
+    let id = server.create_lab("Wireshark open");
+    server.wait_lab(&id, "bridge lab0", |s| {
+        s["bridges"]
+            .as_array()
+            .map(|b| b.iter().any(|x| x["name"] == "lab0"))
+            .unwrap_or(false)
+    });
+
+    let (status, job) = server.api(
+        "POST",
+        "/api/plugins/wireshark/run",
+        Some(json!({
+            "action": "open",
+            "lab_id": id,
+            "target": { "kind": "lab", "name": "" }
+        })),
+    );
+    assert_eq!(status, 200, "lanzar open: {job}");
+    let job_id = job["id"].as_str().expect("id de job").to_string();
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(&marker) {
+            if text.contains("dumpcap-copiado") && text.contains("open ok: -k -i -") {
+                break;
+            }
+        }
+        if Instant::now() > deadline {
+            let (_, current) = server.api("GET", &format!("/api/plugins/jobs/{job_id}"), None);
+            panic!("open no ejecutó Wireshark con el dumpcap copiado; job: {current}");
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+
+    // La captura sigue viva hasta cerrar Wireshark o cancelar el job.
+    let (status, _) = server.api(
+        "POST",
+        &format!("/api/plugins/jobs/{job_id}/cancel"),
+        Some(json!({})),
+    );
+    assert_eq!(status, 200, "cancelar open");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let (_, current) = server.api("GET", &format!("/api/plugins/jobs/{job_id}"), None);
+        if current["state"] != "running" {
+            assert_eq!(
+                current["state"], "cancelled",
+                "job tras cancelar: {current}"
+            );
+            break;
+        }
+        if Instant::now() > deadline {
+            panic!("tiempo agotado esperando cancelación; último: {current}");
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+
+    let cache = server.home.join("cache/wireshark-prefix");
+    let mut found_copied_dumpcap = false;
+    if let Ok(entries) = std::fs::read_dir(&cache) {
+        for entry in entries.flatten() {
+            let dc = entry.path().join("bin/dumpcap");
+            if let Ok(meta) = std::fs::metadata(&dc) {
+                if meta.permissions().mode() & 0o111 != 0 {
+                    found_copied_dumpcap = true;
+                    break;
+                }
+            }
+        }
+    }
+    assert!(
+        found_copied_dumpcap,
+        "debe existir una copia ejecutable de dumpcap en {}",
+        cache.display()
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[test]
@@ -1110,4 +1651,132 @@ fn plugin_system_and_wireshark_plugin() {
     }
 
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn mcp_stdio_expone_herramientas_y_habla_con_la_api() {
+    use std::io::BufRead;
+
+    let server = Server::start("mcp");
+    let mut child = Command::new(BIN)
+        .args(["mcp", "--port", &server.port.to_string()])
+        .env("NETLAB_HOME", &server.home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("lanzar servidor MCP");
+    let mut stdin = child.stdin.take().expect("stdin MCP");
+    let mut stdout = std::io::BufReader::new(child.stdout.take().expect("stdout MCP"));
+
+    fn exchange(stdin: &mut impl Write, stdout: &mut impl BufRead, message: Value) -> Value {
+        let line = format!("{}\n", serde_json::to_string(&message).expect("serializar"));
+        stdin.write_all(line.as_bytes()).expect("escribir MCP");
+        stdin.flush().expect("flush MCP");
+        let mut response = String::new();
+        stdout.read_line(&mut response).expect("leer MCP");
+        serde_json::from_str(&response).expect("respuesta MCP JSON")
+    }
+
+    let init = exchange(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "it", "version": "1" } }
+        }),
+    );
+    assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+    assert_eq!(init["result"]["serverInfo"]["name"], "netlab-workstation");
+
+    // Notificación sin id: no debe haber respuesta; el siguiente id debe responder.
+    stdin
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        .expect("notificación MCP");
+    let list = exchange(
+        &mut stdin,
+        &mut stdout,
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+    );
+    let tools = list["result"]["tools"].as_array().expect("tools");
+    assert!(tools.iter().any(|t| t["name"] == "netlab_create_lab"));
+    assert!(tools.iter().any(|t| t["name"] == "netlab_add_vm"));
+
+    let call_labs = exchange(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "netlab_list_labs", "arguments": {} }
+        }),
+    );
+    assert_eq!(call_labs["result"]["isError"], false);
+    let labs: Value = serde_json::from_str(
+        call_labs["result"]["content"][0]["text"]
+            .as_str()
+            .expect("texto"),
+    )
+    .expect("labs JSON");
+    assert!(labs.as_array().expect("array").is_empty());
+
+    let missing = exchange(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "netlab_get_lab", "arguments": {} }
+        }),
+    );
+    assert_eq!(missing["result"]["isError"], true);
+
+    if userns_available() {
+        let created = exchange(
+            &mut stdin,
+            &mut stdout,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": { "name": "netlab_create_lab", "arguments": { "name": "MCP Test" } }
+            }),
+        );
+        assert_eq!(created["result"]["isError"], false, "crear lab: {created}");
+        let lab: Value = serde_json::from_str(
+            created["result"]["content"][0]["text"]
+                .as_str()
+                .expect("texto"),
+        )
+        .expect("lab JSON");
+        let id = lab["id"].as_str().expect("id lab").to_string();
+
+        let state = server.wait_lab(&id, "bridge lab0", |s| {
+            s["bridges"].as_array().is_some_and(|b| !b.is_empty())
+        });
+        assert_eq!(state["lab_id"], id);
+
+        let deleted = exchange(
+            &mut stdin,
+            &mut stdout,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": { "name": "netlab_delete_lab", "arguments": { "lab_id": id } }
+            }),
+        );
+        assert_eq!(deleted["result"]["isError"], false, "borrar lab: {deleted}");
+    }
+
+    drop(stdin);
+    let status = child.wait().expect("esperar MCP");
+    assert!(
+        status.success(),
+        "el servidor MCP debe salir limpio al cerrar stdin"
+    );
 }

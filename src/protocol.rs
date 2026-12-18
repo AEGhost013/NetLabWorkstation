@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 
 /// Peticiones que el backend envía al supervisor de un laboratorio.
 /// Cada laboratorio vive en su propio user+net namespace, así que todo lo
@@ -74,6 +75,58 @@ pub enum Request {
     ListSnapshots {
         name: String,
     },
+    /// Crea un nodo lógico (y su primitiva de backend).
+    CreateNode {
+        spec: NodeCreateRequest,
+    },
+    /// Borra un nodo lógico, sus cables y su primitiva.
+    DeleteNode {
+        id: String,
+    },
+    /// Conecta dos puertos lógicos creando el cable (tap/veth/bridge auxiliar).
+    ConnectCable {
+        a: CableEndpoint,
+        b: CableEndpoint,
+    },
+    /// Desconecta y elimina un cable y sus primitivas asociadas.
+    DisconnectCable {
+        id: String,
+    },
+    /// Guarda posiciones de una vista (`logical` o `hood`) en el servidor.
+    SetPositions {
+        view: String,
+        positions: HashMap<String, Position>,
+    },
+    /// Configura un router netns (IPs de puertos, forwarding, NAT y gateway).
+    ConfigureRouter {
+        name: String,
+        config: RouterConfig,
+        ports: Vec<RouterPortConfig>,
+    },
+    /// Esclaviza una interfaz a un bridge o la libera (`master: null`).
+    SetMaster {
+        iface: String,
+        master: Option<String>,
+    },
+    /// Añade un puerto/NIC lógica a un nodo (switch, router netns o VM detenida).
+    AddNodePort {
+        node: String,
+    },
+    /// Quita un puerto/NIC lógica liberada (sin cables).
+    DelNodePort {
+        node: String,
+        port: String,
+    },
+    /// Registra los datos del uplink autorizado para el nodo Internet.
+    SetUplinkInfo {
+        info: UplinkInfo,
+    },
+    /// Restaura la topología lógica completa (nodos, cables, posiciones y
+    /// uplink) tras recrear VMs y bridges; si viene vacía, sintetiza los
+    /// nodos y cables a partir de la topología L2 existente.
+    RestoreLogical {
+        logical: LogicalConfig,
+    },
     /// Exportación: topología lógica del laboratorio.
     Config,
     /// Registra un evento externo (p. ej. uplink) en la auditoría del lab.
@@ -113,6 +166,8 @@ pub struct LabConfig {
     pub vlans: Vec<VlanSpec>,
     #[serde(default)]
     pub vms: Vec<VmSpec>,
+    #[serde(default)]
+    pub logical: LogicalConfig,
 }
 
 /// NIC adicional (o principal) de una VM: bridge del laboratorio y MAC opcional.
@@ -142,6 +197,7 @@ pub fn default_ci_user() -> String {
 /// Especificación de alta de una VM (la usan la API, los labs y el import).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VmSpec {
+    #[serde(default)]
     pub name: String,
     #[serde(default = "default_memory")]
     pub memory_mb: u32,
@@ -161,6 +217,12 @@ pub struct VmSpec {
     pub nics: Vec<NicSpec>,
     #[serde(default)]
     pub cloud_init: Option<CloudInit>,
+    /// Rol lógico de la VM: `equipment`, `router_vm` o `switch_vm`.
+    #[serde(default)]
+    pub role: String,
+    /// Subtipo visible en la UI (pc, server, cloud, vm, ...).
+    #[serde(default)]
+    pub subtype: String,
 }
 
 fn default_memory() -> u32 {
@@ -171,6 +233,172 @@ fn default_cpus() -> u32 {
 }
 fn default_disk() -> u32 {
     8
+}
+
+/// Tipo de nodo en la vista lógica.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeKind {
+    #[default]
+    Equipment,
+    Router,
+    Switch,
+    Internet,
+}
+
+/// Implementación real de un nodo lógico.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeBackend {
+    #[default]
+    Vm,
+    Netns,
+    Bridge,
+    Uplink,
+}
+
+/// Coordenada libre de un nodo en el lienzo SVG.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
+pub struct Position {
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+}
+
+/// Puerto lógico de un nodo (NIC de VM, puerto de bridge o interfaz de netns).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LogicalPort {
+    pub id: String,
+    pub name: String,
+    /// Índice de NIC cuando el backend es una VM.
+    #[serde(default)]
+    pub nic: Option<usize>,
+    /// Interfaz real asociada (tap, veth o interfaz dentro del netns).
+    #[serde(default)]
+    pub ifname: Option<String>,
+    /// Dirección IPv4 en notación CIDR (routers netns).
+    #[serde(default)]
+    pub ipv4: Option<String>,
+}
+
+/// Configuración básica de un router netns.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RouterConfig {
+    #[serde(default)]
+    pub forwarding: bool,
+    #[serde(default)]
+    pub nat: bool,
+    #[serde(default)]
+    pub default_gateway: Option<String>,
+    /// Puerto por el que sale hacia Internet (para MASQUERADE).
+    #[serde(default)]
+    pub wan_port: Option<String>,
+}
+
+/// Actualización de configuración de un router netns.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RouterPortConfig {
+    pub id: String,
+    #[serde(default)]
+    pub ipv4: Option<String>,
+}
+
+/// Nodo de la vista lógica.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogicalNode {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub kind: NodeKind,
+    #[serde(default)]
+    pub backend: NodeBackend,
+    #[serde(default)]
+    pub subtype: String,
+    /// Nombre de la primitiva: VM, bridge, router netns o `internet`.
+    #[serde(default)]
+    pub ref_name: String,
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    #[serde(default)]
+    pub ports: Vec<LogicalPort>,
+    #[serde(default)]
+    pub router: Option<RouterConfig>,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Extremo lógico de un cable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CableEndpoint {
+    pub node: String,
+    pub port: String,
+}
+
+/// Cable lógico y primitivas que lo materializan.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LogicalCable {
+    pub id: String,
+    pub a: CableEndpoint,
+    pub b: CableEndpoint,
+    /// `vm_bridge`, `vm_vm`, `vm_router`, `bridge_bridge`, `bridge_router`,
+    /// `router_router`, `uplink_bridge`, `uplink_router` o `uplink_vm`.
+    pub kind: String,
+    #[serde(default)]
+    pub aux_bridge: Option<String>,
+    #[serde(default)]
+    pub if_a: Option<String>,
+    #[serde(default)]
+    pub if_b: Option<String>,
+}
+
+/// Datos del uplink L2 autorizado (se muestran en el inspector de Internet).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct UplinkInfo {
+    pub host_if: String,
+    pub host_ip: String,
+    pub lab_ip: String,
+    pub subnet: String,
+    #[serde(default)]
+    pub nat: bool,
+}
+
+/// Topología lógica persistida: nodos, cables, posiciones y uplink.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LogicalConfig {
+    #[serde(default)]
+    pub nodes: Vec<LogicalNode>,
+    #[serde(default)]
+    pub cables: Vec<LogicalCable>,
+    #[serde(default)]
+    pub hood_positions: HashMap<String, Position>,
+    #[serde(default)]
+    pub uplink: Option<UplinkInfo>,
+}
+
+/// Petición de alta de un nodo lógico.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct NodeCreateRequest {
+    pub name: String,
+    #[serde(default)]
+    pub kind: NodeKind,
+    #[serde(default)]
+    pub backend: NodeBackend,
+    #[serde(default)]
+    pub subtype: String,
+    #[serde(default)]
+    pub ports: u32,
+    #[serde(default)]
+    pub x: Option<f64>,
+    #[serde(default)]
+    pub y: Option<f64>,
+    /// Parámetros de VM cuando el backend es `vm`.
+    #[serde(default)]
+    pub vm: Option<VmSpec>,
 }
 
 /// Respuesta del supervisor a una [`Request`].
@@ -214,6 +442,9 @@ pub struct Iface {
     pub master: Option<String>,
     pub rx_bytes: u64,
     pub tx_bytes: u64,
+    /// `true` para bridges/interfaces auxiliares creados por cables lógicos.
+    #[serde(default)]
+    pub internal: bool,
 }
 
 /// Bridge del laboratorio y puertos actualmente enslazados.
@@ -222,6 +453,8 @@ pub struct BridgeInfo {
     pub name: String,
     pub state: String,
     pub ports: Vec<String>,
+    #[serde(default)]
+    pub internal: bool,
 }
 
 /// NIC de una VM tal como la ve el netns (índice, bridge, tap y MAC).
@@ -255,6 +488,10 @@ pub struct VmInfo {
     pub cloud_init: bool,
     #[serde(default)]
     pub vnc: bool,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub subtype: String,
 }
 
 /// Evento de auditoría del laboratorio (acciones RPC y plugins).
@@ -273,6 +510,8 @@ pub struct LabState {
     pub interfaces: Vec<Iface>,
     pub bridges: Vec<BridgeInfo>,
     pub vms: Vec<VmInfo>,
+    #[serde(default)]
+    pub logical: LogicalConfig,
     pub events: Vec<AuditEvent>,
     pub generated_at: u64,
 }

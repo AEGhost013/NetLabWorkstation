@@ -25,7 +25,7 @@ L2 real (bridges, veth, VLAN 802.1Q, taps) y terminal dentro del laboratorio.
 | Interfaz de red | `ip` (netlink), `sysfs` remontado para no filtrar nombres del host |
 | Hipervisor | `qemu-system-x86_64` con `-accel kvm:tcg`, un tap por NIC, serial multiplexado, QMP y VNC sobre sockets Unix |
 | Frontend | Un solo binario con assets embebidos (`rust-embed`); xterm.js y noVNC vendorizados; topología con nodos arrastrables y posición persistida por lab en `localStorage` |
-| Persistencia | Labs en memoria + discos qcow2, ajustes, ISOs recientes e instantáneas de topología en `~/.netlab-workstation` |
+| Persistencia | Autoguardado por defecto de cada laboratorio en `labs/<id>/lab.json` y restauración al arrancar + discos qcow2, ajustes, ISOs recientes e instantáneas de topología en `~/.netlab-workstation` |
 | Privilegios | Root solo en instalación y en el helper de uplink (`sudo -n` acotado por sudoers) |
 | Auth | Bind localhost + token de sesión rotativo, CSRF, CSP estricta y caducidad por inactividad |
 | Consolas | Paneles flotantes (mover, redimensionar, cerrar, z-order) con xterm.js sobre PTY/WebSocket (lab, host, serial) y noVNC sobre proxy WebSocket→VNC |
@@ -60,11 +60,16 @@ Criterios de aceptación del MVP:
 ## Fase 1 — L2 completo y operación (parcial)
 
 > Lo esencial de L2 (múltiples bridges, veth, VLAN, conexión de VM a bridge desde el
-> inspector) está operativo. La persistencia de laboratorios entre reinicios del backend
-> y el resto de extras (estadísticas, rutas/ARP/DNS, plantillas de nodos, auditoría
-> persistente) siguen pendientes.
+> inspector) está operativo, igual que el autoguardado y la restauración de laboratorios
+> entre reinicios del backend. El resto de extras (estadísticas, rutas/ARP/DNS,
+> plantillas de nodos, auditoría persistente) siguen pendientes.
 
-- Persistencia de laboratorios entre reinicios del backend (reconciliación de procesos).
+- [x] Persistencia de laboratorios entre reinicios del backend: autoguardado en
+      `labs/<id>/lab.json` tras cada cambio de topología y restauración automática al
+      arrancar con los mismos ids/nombres, la topología L2 y las VMs detenidas con sus
+      discos; el uplink debe reautorizarse y los discos de VMs arrancadas no se tocan.
+      (No reconcilia procesos viejos: al parar el backend los supervisores mueren y el
+      siguiente arranque crea supervisores nuevos.)
 - Múltiples bridges y conexión de VM a bridge desde el inspector.
 - Veth entre bridges, VLAN trunks, puertos trunk/access.
 - Estadísticas de tráfico (bytes/paquetes, sparklines).
@@ -146,8 +151,12 @@ Criterios de aceptación del MVP:
 - [x] Plugin de prueba `plugins/wireshark`: `open` (tcpdump en el netns vía
       `nsenter -U -n --preserve-credentials` → `wireshark -k -i -`), `capture`
       (captura de 5 s a `.pcap` en el lab) y `diagnose` (herramientas, sesión gráfica,
-      enlaces del netns y taps de VM); objetivos lab/interface/bridge/vm.
-- [x] `install.sh` copia los plugins del repo a `/home/netlab/.netlab-workstation/plugins`.
+      enlaces del netns y taps de VM); objetivos lab/interface/bridge/vm. Si `dumpcap`
+      del sistema no es ejecutable por el usuario, `open` prepara en
+      `<home>/cache/wireshark-prefix` una copia 0755 de `wireshark`+`dumpcap` sin setuid
+      ni capabilities (solo lee `stdin`); `diagnose` informa del estado de `dumpcap`.
+- [x] `install.sh` copia los plugins del repo a `/home/netlab/.netlab-workstation/plugins`
+      y añade al grupo `wireshark` (si existe) a `netlab` y al usuario que invoca `sudo`.
 - [x] Tests de integración del sistema de plugins y del plugin Wireshark; documentación
       en README (manifiesto, API, seguridad y limitaciones de la GUI en systemd).
 - [ ] Firma/hashes y aislamiento sandbox de plugins (no incluido: los plugins locales
@@ -185,6 +194,47 @@ Criterios de aceptación del MVP:
 - [x] Accesibilidad: enlace «Saltar al contenido», `aria-current` en la navegación,
       regiones `aria-live` para estado y avisos, etiquetas en botones de icono y
       animaciones reducidas si el sistema lo solicita.
+
+## Fase 3.5 — Servidor MCP para agentes de IA (implementada)
+
+- [x] Subcomando `mcp` (`src/mcp.rs`) que expone NetLab como servidor Model
+      Context Protocol por stdio (JSON-RPC 2.0 en una línea por mensaje):
+      `initialize`, `ping`, `tools/list` y `tools/call`, con notificaciones sin
+      respuesta y errores de protocolo JSON-RPC (-32700/-32601/-32602) frente a
+      fallos de herramienta con `isError: true`.
+- [x] Cliente HTTP mínimo sobre `TcpStream` hacia `127.0.0.1:<puerto>` con el
+      token de `<home>/session.token` y reintento único si el token rotó (401);
+      toda acción pasa por la API existente con sus validaciones y auditoría.
+- [x] Herramientas `netlab_*` para preflight, laboratorios (listar, estado,
+      crear, borrar, exportar, importar), bridges, veth, VLAN, VMs (alta, baja,
+      arranque, parada, attach, ISO, serial), instantáneas de VM y topología,
+      uplink autorizado, plugins y sus ejecuciones, y ajustes/ISOs.
+- [x] Tests unitarios del protocolo/HTTP/chunked y test de integración con el
+      binario real (stdio → API → laboratorio descartable).
+- [x] Documentación en README con configuración de cliente MCP y avisos de
+      seguridad para acciones destructivas o con privilegios.
+
+## Fase 3.6 — Nodos lógicos, cableado puerto a puerto y vista «Bajo el capó» (implementada)
+
+- [x] Nodos lógicos canónicos en backend/supervisor: **equipo** (VM con subtipo PC,
+      servidor o cloud-init), **router híbrido** (VM con ISO propia o router ligero en
+      netns Linux sin VM), **switch híbrido** (bridge Linux o VM switch) e **Internet**
+      (nodo uplink autorizado, presente desde el inicio).
+- [x] Cableado puerto a puerto por arrastre o clic origen→destino; cada cable se
+      materializa con tap/bridge, veth, veth movido a netns o bridge auxiliar
+      (`nlaux…`) cuando un extremo es VM o Internet; limpieza al desconectar/borrar.
+- [x] Router netns con shell interactivo por WebSocket dentro de su netns y
+      configuración de IPv4 por puerto, forwarding, ruta por defecto y NAT opcional.
+- [x] Uplink autorizado en modo L2 (`--l2`): sin IP ni ruta impuestas en el lab; el
+      supervisor asigna IP/ruta o esclaviza el extremo según el cable Internet.
+- [x] Vista **Lógica** y vista **Bajo el capó** sincronizadas, ambas editables: crear
+      bridges/veth/VLAN, esclavizar interfaces (`master`) y mantener los cables lógicos
+      equivalentes. Las VLAN se mantienen de momento solo en «Bajo el capó».
+- [x] Persistencia en `lab.json` v2 (`logical`: nodos, puertos, cables, roles,
+      configuración de router y posiciones de ambas vistas), export/import,
+      instantáneas de topología y síntesis compatible de lab.json v1.
+- [x] API REST/WS, herramientas MCP, modales/acciones en español, tests unitarios e
+      integración E2E del ciclo completo (nodos, cables, router, layout, restauración).
 
 ## No objetivos
 

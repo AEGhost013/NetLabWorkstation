@@ -74,14 +74,23 @@ pub fn run(lab_id: String, socket: PathBuf, dir: PathBuf, parent_pid: u32) -> Re
         user_bridges: Vec::new(),
         veths: Vec::new(),
         vlans: Vec::new(),
+        logical: LogicalConfig::default(),
+        routers: HashMap::new(),
     }));
+    {
+        if let Ok(mut s) = sup.lock() {
+            s.ensure_bridge_node("lab0");
+            s.ensure_bridge_node_for("lab0", 8, true);
+            s.ensure_internet_node();
+        }
+    }
 
     // Vigila al backend: si muere (incluso con SIGKILL), este supervisor
     // detiene sus VMs y sale para liberar el netns.
     if parent_pid > 0 {
         let watcher = Arc::clone(&sup);
         std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_secs(1));
+            std::thread::sleep(Duration::from_millis(250));
             let alive = unsafe { libc::kill(parent_pid as i32, 0) } == 0
                 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
             if !alive {
@@ -258,6 +267,52 @@ fn dispatch(s: &mut Sup, req: Request) -> (String, Result<Value>, bool) {
         Request::ListSnapshots { name } => {
             ("list-snapshots".into(), s.list_snapshots(&name), false)
         }
+        Request::CreateNode { spec } => {
+            let action = format!("node-add:{}", spec.name);
+            (action, s.create_node(spec), false)
+        }
+        Request::DeleteNode { id } => {
+            let action = format!("node-del:{id}");
+            (action, s.delete_node(&id), false)
+        }
+        Request::ConnectCable { a, b } => {
+            let action = format!("cable:{}:{}<->{}:{}", a.node, a.port, b.node, b.port);
+            (action, s.connect_cable(a, b), false)
+        }
+        Request::DisconnectCable { id } => {
+            let action = format!("cable-del:{id}");
+            (action, s.disconnect_cable(&id), false)
+        }
+        Request::SetPositions { view, positions } => {
+            ("layout".into(), s.set_positions(&view, positions), false)
+        }
+        Request::ConfigureRouter {
+            name,
+            config,
+            ports,
+        } => {
+            let action = format!("router-config:{name}");
+            (action, s.configure_router(&name, config, ports), false)
+        }
+        Request::SetMaster { iface, master } => {
+            let action = format!(
+                "iface-master:{iface}->{}",
+                master.clone().unwrap_or_default()
+            );
+            (action, s.set_master(&iface, master.as_deref()), false)
+        }
+        Request::AddNodePort { node } => {
+            let action = format!("node-port-add:{node}");
+            (action, s.add_node_port(&node), false)
+        }
+        Request::DelNodePort { node, port } => {
+            let action = format!("node-port-del:{node}:{port}");
+            (action, s.del_node_port(&node, &port), false)
+        }
+        Request::SetUplinkInfo { info } => ("uplink-info".into(), s.set_uplink_info(info), false),
+        Request::RestoreLogical { logical } => {
+            ("logical-restore".into(), s.restore_logical(logical), false)
+        }
         Request::Config => ("config".into(), Ok(s.config_value()), false),
         Request::Record { action, ok, detail } => {
             s.record(format!("ext:{action}"), ok, detail);
@@ -275,6 +330,15 @@ struct Sup {
     user_bridges: Vec<String>,
     veths: Vec<VethSpec>,
     vlans: Vec<VlanSpec>,
+    logical: LogicalConfig,
+    routers: HashMap<String, RouterRuntime>,
+}
+
+/// Proceso persistente y socket de shell de un router `netns`.
+struct RouterRuntime {
+    child: Child,
+    pid: u32,
+    shell_sock: PathBuf,
 }
 
 /// NIC de una VM dentro del netns: tap creado y MAC asignada.
@@ -322,6 +386,7 @@ impl Sup {
             veths: self.veths.clone(),
             vlans: self.vlans.clone(),
             vms,
+            logical: self.config_logical(),
         };
         serde_json::to_value(config).unwrap_or(Value::Null)
     }
@@ -330,6 +395,14 @@ impl Sup {
     /// que la exportación refleje el estado vigente.
     fn sync_spec(&self, rt: &VmRuntime) -> VmSpec {
         let mut spec = rt.spec.clone();
+        // Los bridges auxiliares se recrean al reproducir los cables lógicos;
+        // en la configuración persistida las NICs afectadas salen sin bridge.
+        let aux: HashSet<String> = self
+            .logical
+            .cables
+            .iter()
+            .filter_map(|c| c.aux_bridge.clone())
+            .collect();
         spec.nics = rt
             .nics
             .iter()
@@ -339,7 +412,13 @@ impl Sup {
                     .spec
                     .nics
                     .get(i)
-                    .map(|n| n.bridge.clone())
+                    .map(|n| {
+                        if aux.contains(&n.bridge) {
+                            String::new()
+                        } else {
+                            n.bridge.clone()
+                        }
+                    })
                     .unwrap_or_else(|| spec.bridge.clone()),
                 mac: Some(nic.mac.clone()),
             })
@@ -360,6 +439,9 @@ impl Sup {
         ip(&["link", "add", name, "type", "bridge"])?;
         ip(&["link", "set", name, "up"])?;
         self.user_bridges.push(name.to_string());
+        if name != "lab0" {
+            self.ensure_bridge_node(name);
+        }
         Ok(json!({ "name": name }))
     }
 
@@ -381,8 +463,18 @@ impl Sup {
                 ports.join(", ")
             );
         }
+        let node_id = format!("br:{name}");
+        let has_cables = self
+            .logical
+            .cables
+            .iter()
+            .any(|c| c.a.node == node_id || c.b.node == node_id);
+        if has_cables {
+            bail!("el bridge {name} tiene cables lógicos; desconéctalos primero");
+        }
         ip(&["link", "del", name])?;
         self.user_bridges.retain(|b| b != name);
+        self.logical.nodes.retain(|n| n.id != node_id);
         Ok(json!({ "name": name }))
     }
 
@@ -440,6 +532,18 @@ impl Sup {
         if !link_exists(name) {
             bail!("la interfaz {name} no existe");
         }
+        let used_by_cable = self.logical.cables.iter().any(|c| {
+            c.if_a.as_deref() == Some(name)
+                || c.if_b.as_deref() == Some(name)
+                || self
+                    .logical
+                    .nodes
+                    .iter()
+                    .any(|n| n.ports.iter().any(|p| p.ifname.as_deref() == Some(name)))
+        });
+        if used_by_cable {
+            bail!("la interfaz {name} pertenece a un cable lógico; desconéctalo primero");
+        }
         ip(&["link", "del", name])?;
         self.veths.retain(|v| v.name != name && v.peer != name);
         self.vlans.retain(|v| {
@@ -471,13 +575,15 @@ impl Sup {
 
         // Normaliza las NICs: `bridge`/`mac` (compat) son la NIC 0.
         let mut normalized = spec;
+        if normalized.role.trim().is_empty() {
+            normalized.role = "equipment".into();
+        }
+        if normalized.subtype.trim().is_empty() {
+            normalized.subtype = "pc".into();
+        }
         if normalized.nics.is_empty() {
-            let bridge = normalized.bridge.trim().to_string();
-            if bridge.is_empty() {
-                bail!("indica al menos un bridge para la VM");
-            }
             normalized.nics.push(NicSpec {
-                bridge,
+                bridge: normalized.bridge.trim().to_string(),
                 mac: normalized.mac.take(),
             });
         }
@@ -486,7 +592,8 @@ impl Sup {
         }
         let mut used_macs = HashSet::new();
         for (i, nic) in normalized.nics.iter_mut().enumerate() {
-            if !link_exists(&nic.bridge) {
+            nic.bridge = nic.bridge.trim().to_string();
+            if !nic.bridge.is_empty() && !link_exists(&nic.bridge) {
                 bail!("el bridge {} no existe", nic.bridge);
             }
             let mac = resolve_mac(nic.mac.as_deref(), &normalized.name, i)?;
@@ -581,8 +688,33 @@ impl Sup {
             error: None,
             hub: None,
         };
-        let info = runtime.info();
+        let reg_name = normalized.name.clone();
+        let reg_role = normalized.role.clone();
+        let reg_subtype = normalized.subtype.clone();
+        let reg_nics: Vec<(usize, String)> = normalized
+            .nics
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (i, n.bridge.clone()))
+            .collect();
         self.vms.insert(normalized.name, runtime);
+        self.register_vm_node(&reg_name, &reg_role, &reg_subtype, reg_nics.len());
+        // Una VM creada con bridges en sus NICs debe reflejarse como cables
+        // lógicos desde el primer momento (y no solo tras reiniciar).
+        for (nic, bridge) in reg_nics {
+            if bridge.is_empty() {
+                continue;
+            }
+            if let Err(err) = self.attach_vm_logical(&reg_name, nic, &bridge) {
+                let _ = self.del_vm(&reg_name, true);
+                return Err(err);
+            }
+        }
+        let info = self
+            .vms
+            .get(&reg_name)
+            .map(|rt| rt.info())
+            .ok_or_else(|| anyhow!("la VM {reg_name} no quedó registrada"))?;
         Ok(serde_json::to_value(info)?)
     }
 
@@ -607,7 +739,7 @@ impl Sup {
                 .get(i)
                 .map(|n| n.bridge.clone())
                 .unwrap_or_default();
-            if bridge.is_empty() || !link_exists(&bridge) {
+            if !bridge.is_empty() && !link_exists(&bridge) {
                 bail!("el bridge {bridge} no existe o fue eliminado");
             }
         }
@@ -625,10 +757,14 @@ impl Sup {
         for (i, nic) in rt.nics.iter().enumerate() {
             let bridge = rt.spec.nics[i].bridge.clone();
             let _ = ip(&["link", "del", &nic.tap]);
-            if let Err(err) = ip(&["tuntap", "add", "dev", &nic.tap, "mode", "tap"])
-                .and_then(|_| ip(&["link", "set", &nic.tap, "master", &bridge]))
-                .and_then(|_| ip(&["link", "set", &nic.tap, "up"]))
-            {
+            let mut res = ip(&["tuntap", "add", "dev", &nic.tap, "mode", "tap"]);
+            if res.is_ok() && !bridge.is_empty() {
+                res = ip(&["link", "set", &nic.tap, "master", &bridge]);
+            }
+            if res.is_ok() {
+                res = ip(&["link", "set", &nic.tap, "up"]);
+            }
+            if let Err(err) = res {
                 cleanup_taps(&taps);
                 bail!("no se pudo crear el tap {}: {err}", nic.tap);
             }
@@ -778,8 +914,20 @@ impl Sup {
         if !self.vms.contains_key(name) {
             bail!("la VM {name} no existe");
         }
+        let node_id = format!("vm:{name}");
+        let cables: Vec<String> = self
+            .logical
+            .cables
+            .iter()
+            .filter(|c| c.a.node == node_id || c.b.node == node_id)
+            .map(|c| c.id.clone())
+            .collect();
+        for cid in cables {
+            let _ = self.disconnect_cable(&cid);
+        }
         self.stop_vm(name, true)?;
         let _ = self.vms.remove(name);
+        self.logical.nodes.retain(|n| n.id != node_id);
         if !keep_disk {
             let vm_dir = self.dir.join("vms").join(name);
             let _ = fs::remove_dir_all(vm_dir);
@@ -792,25 +940,91 @@ impl Sup {
         if !link_exists(bridge) {
             bail!("el bridge {bridge} no existe");
         }
-        let rt = self
+        let nic_count = self
             .vms
-            .get_mut(name)
+            .get(name)
+            .map(|rt| rt.nics.len())
             .ok_or_else(|| anyhow!("la VM {name} no existe"))?;
-        if nic >= rt.nics.len() {
+        if nic >= nic_count {
             bail!("la VM {name} no tiene NIC #{nic}");
         }
-        let tap = rt.nics[nic].tap.clone();
-        if link_exists(&tap) {
-            ip(&["link", "set", &tap, "master", bridge])?;
-            ip(&["link", "set", &tap, "up"])?;
+        if self
+            .logical
+            .nodes
+            .iter()
+            .any(|n| n.id == format!("vm:{name}"))
+        {
+            return self.attach_vm_logical(name, nic, bridge);
         }
-        if let Some(n) = rt.spec.nics.get_mut(nic) {
-            n.bridge = bridge.to_string();
+        self.vm_set_nic_bridge(name, nic, Some(bridge))?;
+        Ok(json!({ "name": name, "bridge": bridge, "nic": nic }))
+    }
+
+    /// Extremo lógico correspondiente a la NIC `nic` de una VM.
+    fn vm_endpoint(&self, name: &str, nic: usize) -> Option<CableEndpoint> {
+        let node_id = format!("vm:{name}");
+        let node = self.logical.nodes.iter().find(|n| n.id == node_id)?;
+        let port = node.ports.iter().find(|p| p.nic == Some(nic))?;
+        Some(CableEndpoint {
+            node: node_id,
+            port: port.id.clone(),
+        })
+    }
+
+    /// Conecta una NIC de VM a un bridge actualizando el cable lógico.
+    fn attach_vm_logical(&mut self, name: &str, nic: usize, bridge: &str) -> Result<Value> {
+        validate_ifname(bridge)?;
+        if !link_exists(bridge) {
+            bail!("el bridge {bridge} no existe");
         }
-        if nic == 0 {
-            rt.spec.bridge = bridge.to_string();
+        let Some(ep) = self.vm_endpoint(name, nic) else {
+            self.vm_set_nic_bridge(name, nic, Some(bridge))?;
+            return Ok(json!({ "name": name, "bridge": bridge, "nic": nic }));
+        };
+        if let Some(existing) = self.cable_on_port(&ep) {
+            self.disconnect_cable(&existing.id)?;
+        }
+        let br_node = format!("br:{bridge}");
+        if self.logical.nodes.iter().any(|n| n.id == br_node) {
+            let port = self
+                .alloc_free_port(&br_node)
+                .ok_or_else(|| anyhow!("el switch {bridge} no tiene puertos libres"))?;
+            let b = CableEndpoint {
+                node: br_node,
+                port,
+            };
+            self.connect_cable(ep, b)?;
+        } else {
+            self.vm_set_nic_bridge(name, nic, Some(bridge))?;
+            if let Some(p) = self
+                .logical
+                .nodes
+                .iter_mut()
+                .find(|n| n.id == ep.node)
+                .and_then(|n| n.ports.iter_mut().find(|p| p.id == ep.port))
+            {
+                p.ifname = self
+                    .vms
+                    .get(name)
+                    .and_then(|rt| rt.nics.get(nic))
+                    .map(|n| n.tap.clone());
+            }
         }
         Ok(json!({ "name": name, "bridge": bridge, "nic": nic }))
+    }
+
+    /// Desconecta una NIC de VM de su cable/bridge manteniendo el tap.
+    fn detach_vm_logical(&mut self, name: &str, nic: usize) -> Result<Value> {
+        if let Some(ep) = self.vm_endpoint(name, nic) {
+            if let Some(existing) = self.cable_on_port(&ep) {
+                self.disconnect_cable(&existing.id)?;
+            }
+        }
+        self.vm_set_nic_bridge(name, nic, None)?;
+        if let Some(ep) = self.vm_endpoint(name, nic) {
+            self.set_port_ifname(&ep.node, &ep.port, None);
+        }
+        Ok(json!({ "name": name, "nic": nic, "bridge": "" }))
     }
 
     fn set_vm_iso(&mut self, name: &str, iso: Option<String>) -> Result<Value> {
@@ -912,6 +1126,1848 @@ impl Sup {
         Ok(json!({ "name": name, "snapshots": snapshots }))
     }
 
+    /* ---------------- topología lógica y routers netns ---------------- */
+
+    /// Posición automática para un nodo nuevo dentro del lienzo lógico.
+    fn auto_pos(&self) -> (f64, f64) {
+        let i = self.logical.nodes.len();
+        let col = i % 4;
+        let row = i / 4;
+        (130.0 + col as f64 * 185.0, 120.0 + row as f64 * 150.0)
+    }
+
+    /// Crea (si falta) el nodo lógico «Internet» del laboratorio.
+    fn ensure_internet_node(&mut self) {
+        if self
+            .logical
+            .nodes
+            .iter()
+            .any(|n| n.backend == NodeBackend::Uplink)
+        {
+            return;
+        }
+        self.logical.nodes.push(LogicalNode {
+            id: "inet:internet".into(),
+            name: "Internet".into(),
+            kind: NodeKind::Internet,
+            backend: NodeBackend::Uplink,
+            subtype: "uplink".into(),
+            ref_name: "internet".into(),
+            x: 700.0,
+            y: 110.0,
+            ports: vec![LogicalPort {
+                id: "uplink".into(),
+                name: "uplink".into(),
+                nic: None,
+                ifname: Some(UPLINK_IF.into()),
+                ipv4: self
+                    .logical
+                    .uplink
+                    .as_ref()
+                    .map(|u| format!("{}/30", u.lab_ip)),
+            }],
+            router: None,
+            status: "inactive".into(),
+            error: None,
+        });
+    }
+
+    /// Crea (si falta) el nodo lógico de un bridge y le asigna puertos.
+    fn ensure_bridge_node(&mut self, name: &str) {
+        self.ensure_bridge_node_for(name, 8, true);
+    }
+
+    /// Asegura el nodo lógico de un bridge con `count` puertos.
+    fn ensure_bridge_node_for(&mut self, name: &str, count: u32, reset_ports: bool) {
+        let id = format!("br:{name}");
+        if let Some(n) = self.logical.nodes.iter_mut().find(|n| n.id == id) {
+            if reset_ports && n.ports.is_empty() {
+                n.ports = logical_ports(count.max(1), false);
+            }
+            return;
+        }
+        let (x, y) = self.auto_pos();
+        self.logical.nodes.push(LogicalNode {
+            id,
+            name: name.to_string(),
+            kind: NodeKind::Switch,
+            backend: NodeBackend::Bridge,
+            subtype: "bridge".into(),
+            ref_name: name.to_string(),
+            x,
+            y,
+            ports: logical_ports(count.max(1), false),
+            router: None,
+            status: "up".into(),
+            error: None,
+        });
+    }
+
+    /// Registra el nodo lógico de una VM existente (rol equipo/router/switch).
+    fn register_vm_node(&mut self, name: &str, role: &str, subtype: &str, nic_count: usize) {
+        let id = format!("vm:{name}");
+        if self.logical.nodes.iter().any(|n| n.id == id) {
+            return;
+        }
+        let (x, y) = self.auto_pos();
+        let (kind, sub) = match role {
+            "router_vm" => (NodeKind::Router, "vm"),
+            "switch_vm" => (NodeKind::Switch, "vm"),
+            _ => (
+                NodeKind::Equipment,
+                if subtype.is_empty() { "pc" } else { subtype },
+            ),
+        };
+        let mut ports = logical_ports(nic_count.max(1) as u32, true);
+        ports.truncate(nic_count.max(1));
+        self.logical.nodes.push(LogicalNode {
+            id,
+            name: name.to_string(),
+            kind,
+            backend: NodeBackend::Vm,
+            subtype: if subtype.is_empty() {
+                sub.to_string()
+            } else {
+                subtype.to_string()
+            },
+            ref_name: name.to_string(),
+            x,
+            y,
+            ports,
+            router: None,
+            status: "stopped".into(),
+            error: None,
+        });
+    }
+
+    /// Busca una copia de un nodo lógico por id.
+    fn node_clone(&self, id: &str) -> Option<LogicalNode> {
+        self.logical.nodes.iter().find(|n| n.id == id).cloned()
+    }
+
+    fn node_index(&self, id: &str) -> Option<usize> {
+        self.logical.nodes.iter().position(|n| n.id == id)
+    }
+
+    fn port_clone(&self, node_id: &str, port_id: &str) -> Option<LogicalPort> {
+        self.logical
+            .nodes
+            .iter()
+            .find(|n| n.id == node_id)
+            .and_then(|n| n.ports.iter().find(|p| p.id == port_id))
+            .cloned()
+    }
+
+    fn set_port_ifname(&mut self, node_id: &str, port_id: &str, ifname: Option<String>) {
+        if let Some(n) = self.logical.nodes.iter_mut().find(|n| n.id == node_id) {
+            if let Some(p) = n.ports.iter_mut().find(|p| p.id == port_id) {
+                p.ifname = ifname;
+            }
+        }
+    }
+
+    /// Id de cable determinista para un par de extremos.
+    fn cable_id_for(a: &CableEndpoint, b: &CableEndpoint) -> String {
+        let key = format!("{}:{}|{}:{}", a.node, a.port, b.node, b.port);
+        format!("c{:08x}", fnv1a(key.as_bytes()))
+    }
+
+    fn cable_on_port(&self, ep: &CableEndpoint) -> Option<LogicalCable> {
+        self.logical
+            .cables
+            .iter()
+            .find(|c| c.a == *ep || c.b == *ep)
+            .cloned()
+    }
+
+    /// Primer puerto libre (sin cable) de un nodo.
+    fn free_port_id(&self, node_id: &str) -> Option<String> {
+        let node = self.logical.nodes.iter().find(|n| n.id == node_id)?;
+        node.ports.iter().find_map(|p| {
+            let ep = CableEndpoint {
+                node: node_id.to_string(),
+                port: p.id.clone(),
+            };
+            if self.cable_on_port(&ep).is_none() {
+                Some(p.id.clone())
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Crea un bridge auxiliar interno (no aparece como switch de usuario).
+    fn add_aux_bridge(&mut self, name: &str) -> Result<()> {
+        validate_ifname(name)?;
+        if link_exists(name) {
+            bail!("ya existe una interfaz {name}");
+        }
+        ip(&["link", "add", name, "type", "bridge"])?;
+        ip(&["link", "set", name, "up"])?;
+        Ok(())
+    }
+
+    /// Guarda la asignación de bridge de una NIC de VM (y mueve el tap vivo).
+    fn vm_set_nic_bridge(&mut self, name: &str, nic: usize, bridge: Option<&str>) -> Result<()> {
+        let bridge = bridge.unwrap_or("").trim().to_string();
+        if !bridge.is_empty() && !link_exists(&bridge) {
+            bail!("el bridge {bridge} no existe");
+        }
+        let rt = self
+            .vms
+            .get_mut(name)
+            .ok_or_else(|| anyhow!("la VM {name} no existe"))?;
+        if nic >= rt.nics.len() {
+            bail!("la VM {name} no tiene NIC #{nic}");
+        }
+        let tap = rt.nics[nic].tap.clone();
+        if link_exists(&tap) {
+            if bridge.is_empty() {
+                let _ = ip(&["link", "set", &tap, "nomaster"]);
+            } else {
+                ip(&["link", "set", &tap, "master", &bridge])?;
+                ip(&["link", "set", &tap, "up"])?;
+            }
+        }
+        if let Some(n) = rt.spec.nics.get_mut(nic) {
+            n.bridge = bridge.clone();
+        }
+        if nic == 0 {
+            rt.spec.bridge = bridge;
+        }
+        Ok(())
+    }
+
+    /// Crea un nodo lógico y su primitiva de backend.
+    fn create_node(&mut self, req: NodeCreateRequest) -> Result<Value> {
+        let name = req.name.trim().to_string();
+        validate_logical_name(&name)?;
+        if self.logical.nodes.iter().any(|n| n.name == name) {
+            bail!("ya existe un nodo lógico llamado {name}");
+        }
+        let kind = req.kind;
+        let backend = req.backend;
+        let valid = matches!(
+            (kind, backend),
+            (NodeKind::Equipment, NodeBackend::Vm)
+                | (NodeKind::Router, NodeBackend::Vm)
+                | (NodeKind::Router, NodeBackend::Netns)
+                | (NodeKind::Switch, NodeBackend::Bridge)
+                | (NodeKind::Switch, NodeBackend::Vm)
+                | (NodeKind::Internet, NodeBackend::Uplink)
+        );
+        if !valid {
+            bail!("combinación de tipo y backend no válida para el nodo");
+        }
+        if kind == NodeKind::Internet
+            && self
+                .logical
+                .nodes
+                .iter()
+                .any(|n| n.kind == NodeKind::Internet)
+        {
+            bail!("ya existe un nodo de salida a Internet en este laboratorio");
+        }
+        let (ax, ay) = self.auto_pos();
+        let x = req.x.unwrap_or(ax);
+        let y = req.y.unwrap_or(ay);
+        let subtype = req.subtype.trim().to_string();
+
+        match backend {
+            NodeBackend::Vm => {
+                let ports = if req.ports == 0 {
+                    match kind {
+                        NodeKind::Router => 2,
+                        NodeKind::Switch => 4,
+                        _ => 1,
+                    }
+                } else {
+                    req.ports
+                };
+                if ports == 0 || ports > MAX_NICS as u32 {
+                    bail!("el número de puertos de una VM debe estar entre 1 y {MAX_NICS}");
+                }
+                let base = req.vm.unwrap_or(VmSpec {
+                    name: name.clone(),
+                    memory_mb: 512,
+                    cpus: 1,
+                    disk_gb: 8,
+                    iso: None,
+                    bridge: String::new(),
+                    mac: None,
+                    nics: Vec::new(),
+                    cloud_init: None,
+                    role: String::new(),
+                    subtype: String::new(),
+                });
+                let role = match kind {
+                    NodeKind::Router => "router_vm",
+                    NodeKind::Switch => "switch_vm",
+                    _ => "equipment",
+                };
+                let mut vm = base;
+                vm.name = name.clone();
+                vm.role = role.to_string();
+                vm.subtype = if subtype.is_empty() {
+                    match kind {
+                        NodeKind::Router => "vm".into(),
+                        NodeKind::Switch => "vm".into(),
+                        _ => "pc".into(),
+                    }
+                } else {
+                    subtype.clone()
+                };
+                vm.bridge = String::new();
+                vm.mac = None;
+                vm.nics = (0..ports)
+                    .map(|_| NicSpec {
+                        bridge: String::new(),
+                        mac: None,
+                    })
+                    .collect();
+                let iso = vm.iso.clone();
+                self.add_vm(vm)?;
+                let id = format!("vm:{name}");
+                if let Some(n) = self.logical.nodes.iter_mut().find(|n| n.id == id) {
+                    n.x = x;
+                    n.y = y;
+                    n.kind = kind;
+                    n.subtype = if subtype.is_empty() {
+                        n.subtype.clone()
+                    } else {
+                        subtype.clone()
+                    };
+                }
+                self.logical
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == id)
+                    .cloned()
+                    .map(|n| serde_json::to_value(n).unwrap_or(Value::Null))
+                    .ok_or_else(|| anyhow!("no se pudo registrar el nodo {name}"))
+                    .map(|v| {
+                        if let Some(iso) = iso {
+                            let mut obj = v;
+                            if let Some(m) = obj.as_object_mut() {
+                                m.insert("iso".into(), Value::String(iso));
+                            }
+                            obj
+                        } else {
+                            v
+                        }
+                    })
+            }
+            NodeBackend::Bridge => {
+                let ports = if req.ports == 0 { 8 } else { req.ports };
+                if ports == 0 || ports > 32 {
+                    bail!("el número de puertos de un bridge debe estar entre 1 y 32");
+                }
+                self.add_bridge(&name)?;
+                let id = format!("br:{name}");
+                if let Some(n) = self.logical.nodes.iter_mut().find(|n| n.id == id) {
+                    n.kind = NodeKind::Switch;
+                    n.backend = NodeBackend::Bridge;
+                    n.subtype = if subtype.is_empty() {
+                        "bridge".into()
+                    } else {
+                        subtype.clone()
+                    };
+                    n.x = x;
+                    n.y = y;
+                    n.ports = logical_ports(ports, false);
+                }
+                Ok(json!({ "id": id, "name": name, "kind": "switch", "backend": "bridge" }))
+            }
+            NodeBackend::Netns => {
+                let ports = if req.ports == 0 { 2 } else { req.ports };
+                if ports == 0 || ports > 8 {
+                    bail!("el número de puertos de un router netns debe estar entre 1 y 8");
+                }
+                self.create_netns_router(&name, ports, x, y, &subtype)?;
+                Ok(
+                    json!({ "id": format!("rt:{name}"), "name": name, "kind": "router", "backend": "netns" }),
+                )
+            }
+            NodeBackend::Uplink => {
+                let node = LogicalNode {
+                    id: "inet:internet".into(),
+                    name: name.clone(),
+                    kind: NodeKind::Internet,
+                    backend: NodeBackend::Uplink,
+                    subtype: if subtype.is_empty() {
+                        "uplink".into()
+                    } else {
+                        subtype
+                    },
+                    ref_name: "internet".into(),
+                    x,
+                    y,
+                    ports: vec![LogicalPort {
+                        id: "uplink".into(),
+                        name: "uplink".into(),
+                        nic: None,
+                        ifname: Some("nluplink-l".into()),
+                        ipv4: self
+                            .logical
+                            .uplink
+                            .as_ref()
+                            .map(|u| format!("{}/30", u.lab_ip)),
+                    }],
+                    router: None,
+                    status: "active".into(),
+                    error: None,
+                };
+                self.logical.nodes.push(node.clone());
+                Ok(serde_json::to_value(node)?)
+            }
+        }
+    }
+
+    /// Arranca un proceso portador en un netns anidado y registra su nodo.
+    fn create_netns_router(
+        &mut self,
+        name: &str,
+        ports: u32,
+        x: f64,
+        y: f64,
+        subtype: &str,
+    ) -> Result<()> {
+        validate_logical_name(name)?;
+        let dir = self.dir.join("routers").join(name);
+        fs::create_dir_all(&dir).with_context(|| format!("creando {}", dir.display()))?;
+        let log_path = dir.join("router.log");
+        let log = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&log_path)
+            .with_context(|| format!("abriendo {}", log_path.display()))?;
+        let err_log = log.try_clone()?;
+        let mut cmd = Command::new("unshare");
+        cmd.args(["-n", "--", "sleep", "infinity"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log))
+            .stderr(Stdio::from(err_log));
+        let mut child = spawn_qemu(cmd).context("lanzando netns del router")?;
+        std::thread::sleep(Duration::from_millis(180));
+        if let Some(status) = child.try_wait()? {
+            let tail = tail_file(&log_path, 800);
+            bail!("no se pudo crear el netns del router ({status}): {tail}");
+        }
+        let pid = child.id();
+        if let Err(err) = nsenter_ip(pid, &["link", "set", "lo", "up"]) {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("no se pudo inicializar el netns del router: {err}");
+        }
+        let shell_sock = dir.join("shell.sock");
+        spawn_router_shell_listener(shell_sock.clone(), self.dir.clone(), pid);
+        let id = format!("rt:{name}");
+        let node = LogicalNode {
+            id,
+            name: name.to_string(),
+            kind: NodeKind::Router,
+            backend: NodeBackend::Netns,
+            subtype: if subtype.is_empty() {
+                "netns".into()
+            } else {
+                subtype.to_string()
+            },
+            ref_name: name.to_string(),
+            x,
+            y,
+            ports: logical_ports(ports, false),
+            router: Some(RouterConfig {
+                forwarding: true,
+                nat: false,
+                default_gateway: None,
+                wan_port: None,
+            }),
+            status: "running".into(),
+            error: None,
+        };
+        self.routers.insert(
+            name.to_string(),
+            RouterRuntime {
+                child,
+                pid,
+                shell_sock,
+            },
+        );
+        self.logical.nodes.push(node);
+        Ok(())
+    }
+
+    /// Borra un nodo lógico, sus cables y su primitiva.
+    fn delete_node(&mut self, id: &str) -> Result<Value> {
+        let node = self
+            .node_clone(id)
+            .ok_or_else(|| anyhow!("nodo no encontrado"))?;
+        if node.backend == NodeBackend::Bridge && node.ref_name == "lab0" {
+            bail!("no se puede eliminar el bridge base lab0");
+        }
+        let cables: Vec<String> = self
+            .logical
+            .cables
+            .iter()
+            .filter(|c| c.a.node == id || c.b.node == id)
+            .map(|c| c.id.clone())
+            .collect();
+        for cid in cables {
+            self.disconnect_cable(&cid)?;
+        }
+        match node.backend {
+            NodeBackend::Vm => {
+                self.del_vm(&node.ref_name, true)?;
+            }
+            NodeBackend::Bridge => {
+                if node.ref_name == "lab0" {
+                    bail!("no se puede eliminar el bridge base lab0");
+                }
+                self.del_bridge(&node.ref_name)?;
+            }
+            NodeBackend::Netns => {
+                if let Some(mut rt) = self.routers.remove(&node.ref_name) {
+                    let _ = rt.child.kill();
+                    let _ = rt.child.wait();
+                    let _ = fs::remove_file(&rt.shell_sock);
+                }
+                let _ = fs::remove_dir_all(self.dir.join("routers").join(&node.ref_name));
+                self.logical.nodes.retain(|n| n.id != id);
+            }
+            NodeBackend::Uplink => {
+                self.logical.nodes.retain(|n| n.id != id);
+                self.logical.uplink = None;
+            }
+        }
+        Ok(json!({ "id": id, "deleted": true }))
+    }
+
+    /// Guarda posiciones de la vista lógica o de la vista de detalle.
+    fn set_positions(&mut self, view: &str, positions: HashMap<String, Position>) -> Result<Value> {
+        match view {
+            "logical" => {
+                for n in &mut self.logical.nodes {
+                    if let Some(p) = positions.get(&n.id) {
+                        n.x = p.x;
+                        n.y = p.y;
+                    }
+                }
+            }
+            "hood" => {
+                self.logical.hood_positions = positions;
+            }
+            other => bail!("vista de posiciones inválida: {other}"),
+        }
+        Ok(json!({ "ok": true }))
+    }
+
+    /// Configura un router netns: IPs por puerto, forwarding, gateway y NAT.
+    fn configure_router(
+        &mut self,
+        name: &str,
+        config: RouterConfig,
+        ports: Vec<RouterPortConfig>,
+    ) -> Result<Value> {
+        let idx = self
+            .logical
+            .nodes
+            .iter()
+            .position(|n| n.backend == NodeBackend::Netns && (n.ref_name == name || n.id == name))
+            .ok_or_else(|| anyhow!("router netns no encontrado"))?;
+        let ref_name = self.logical.nodes[idx].ref_name.clone();
+        for pc in &ports {
+            let ip = pc.ipv4.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            if let Some(ip) = ip {
+                if ip.contains(char::is_whitespace) || ip.len() > 48 {
+                    bail!("dirección IPv4 inválida para el puerto {}", pc.id);
+                }
+            }
+        }
+        for pc in &ports {
+            if let Some(p) = self.logical.nodes[idx]
+                .ports
+                .iter_mut()
+                .find(|p| p.id == pc.id)
+            {
+                p.ipv4 = pc
+                    .ipv4
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string());
+            }
+        }
+        if let Some(gw) = config.default_gateway.as_deref() {
+            if gw.contains(char::is_whitespace) || gw.len() > 64 {
+                bail!("gateway inválido");
+            }
+        }
+        self.logical.nodes[idx].router = Some(config);
+        self.sync_router_node(&ref_name)?;
+        Ok(serde_json::to_value(&self.logical.nodes[idx])?)
+    }
+
+    /// Aplica la configuración vigente de un router dentro de su netns.
+    fn sync_router_node(&mut self, name: &str) -> Result<()> {
+        let node = self
+            .logical
+            .nodes
+            .iter()
+            .find(|n| n.backend == NodeBackend::Netns && n.ref_name == name)
+            .cloned()
+            .ok_or_else(|| anyhow!("router netns no encontrado"))?;
+        let pid = self
+            .routers
+            .get(name)
+            .map(|r| r.pid)
+            .ok_or_else(|| anyhow!("el router {name} no está en ejecución"))?;
+        for p in &node.ports {
+            let Some(ifname) = p.ifname.as_deref() else {
+                continue;
+            };
+            let _ = nsenter_ip(pid, &["addr", "flush", "dev", ifname]);
+            if let Some(ipv4) = p.ipv4.as_deref().filter(|s| !s.is_empty()) {
+                nsenter_ip(pid, &["addr", "add", ipv4, "dev", ifname])
+                    .with_context(|| format!("asignando {ipv4} a {ifname}"))?;
+            }
+            let _ = nsenter_ip(pid, &["link", "set", ifname, "up"]);
+        }
+        let cfg = node.router.clone().unwrap_or_default();
+        let fwd = if cfg.forwarding { "1" } else { "0" };
+        let _ = nsenter_sh(pid, &format!("echo {fwd} > /proc/sys/net/ipv4/ip_forward"));
+        if let Some(gw) = cfg
+            .default_gateway
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let _ = nsenter_ip(pid, &["route", "replace", "default", "via", gw]);
+        } else {
+            let _ = nsenter_ip(pid, &["route", "del", "default"]);
+        }
+        let wan = cfg
+            .wan_port
+            .as_deref()
+            .and_then(|pid_port| node.ports.iter().find(|p| p.id == pid_port))
+            .and_then(|p| p.ifname.clone());
+        let _ = nsenter_run(pid, &["iptables", "-t", "nat", "-F", "POSTROUTING"]);
+        if cfg.nat {
+            if let Some(wan) = wan {
+                nsenter_run(
+                    pid,
+                    &[
+                        "iptables",
+                        "-t",
+                        "nat",
+                        "-A",
+                        "POSTROUTING",
+                        "-o",
+                        &wan,
+                        "-j",
+                        "MASQUERADE",
+                    ],
+                )
+                .context("configurando NAT en el router (¿falta iptables?)")?;
+                let _ = nsenter_run(pid, &["iptables", "-P", "FORWARD", "ACCEPT"]);
+            }
+        }
+        Ok(())
+    }
+
+    /// Registra los datos del uplink L2 autorizado y coloca su extremo según
+    /// el cable del nodo Internet (bridge, VM o router netns).
+    fn set_uplink_info(&mut self, info: UplinkInfo) -> Result<Value> {
+        if info.host_if.is_empty()
+            || info.host_if.len() > 15
+            || info.host_if.chars().any(char::is_whitespace)
+        {
+            bail!("interfaz host del uplink inválida");
+        }
+        for value in [&info.host_ip, &info.lab_ip, &info.subnet] {
+            if value.is_empty() || value.len() > 32 || value.chars().any(char::is_whitespace) {
+                bail!("datos de red del uplink inválidos");
+            }
+        }
+        self.logical.uplink = Some(info.clone());
+        if let Some(n) = self
+            .logical
+            .nodes
+            .iter_mut()
+            .find(|n| n.kind == NodeKind::Internet)
+        {
+            if let Some(p) = n.ports.iter_mut().find(|p| p.id == "uplink") {
+                p.ifname = Some(UPLINK_IF.into());
+                p.ipv4 = Some(format!("{}/30", info.lab_ip));
+            }
+        }
+        self.apply_uplink_cable()?;
+        Ok(json!({ "ok": true }))
+    }
+
+    /// Coloca la interfaz `nluplink-l` en el extremo del cable Internet.
+    fn apply_uplink_cable(&mut self) -> Result<()> {
+        if !link_exists(UPLINK_IF) {
+            return Ok(());
+        }
+        let Some(cable) =
+            self.logical
+                .cables
+                .iter()
+                .find(|c| {
+                    self.logical.nodes.iter().any(|n| {
+                        n.kind == NodeKind::Internet && (n.id == c.a.node || n.id == c.b.node)
+                    })
+                })
+                .cloned()
+        else {
+            return Ok(());
+        };
+        let inet_id = self
+            .logical
+            .nodes
+            .iter()
+            .find(|n| {
+                n.kind == NodeKind::Internet && (n.id == cable.a.node || n.id == cable.b.node)
+            })
+            .map(|n| n.id.clone());
+        let Some(inet_id) = inet_id else {
+            return Ok(());
+        };
+        let other_ep = if cable.a.node == inet_id {
+            &cable.b
+        } else {
+            &cable.a
+        };
+        match cable.kind.as_str() {
+            "uplink_bridge" => {
+                let Some(bridge) = self.node_clone(&other_ep.node).map(|n| n.ref_name) else {
+                    bail!("el bridge del cable Internet no existe");
+                };
+                if !link_exists(&bridge) {
+                    bail!("el bridge {bridge} del cable Internet no existe");
+                }
+                ip(&["link", "set", UPLINK_IF, "master", &bridge])?;
+                ip(&["link", "set", UPLINK_IF, "up"])?;
+            }
+            "uplink_vm" => {
+                let Some(aux) = cable.aux_bridge.clone() else {
+                    bail!("falta el bridge auxiliar del cable Internet");
+                };
+                if !link_exists(&aux) {
+                    bail!("el bridge auxiliar {aux} del cable Internet no existe");
+                }
+                ip(&["link", "set", UPLINK_IF, "master", &aux])?;
+                ip(&["link", "set", UPLINK_IF, "up"])?;
+            }
+            "uplink_router" => {
+                let Some(other) = self.node_clone(&other_ep.node) else {
+                    bail!("el router del cable Internet no existe");
+                };
+                let pid = self.router_pid(&other.ref_name)?;
+                ip(&["link", "set", UPLINK_IF, "netns", &pid.to_string()])?;
+                nsenter_ip(pid, &["link", "set", UPLINK_IF, "up"])?;
+                let info = self
+                    .logical
+                    .uplink
+                    .clone()
+                    .ok_or_else(|| anyhow!("faltan datos del uplink autorizado"))?;
+                let cidr = format!("{}/30", info.lab_ip);
+                let _ = nsenter_ip(pid, &["addr", "flush", "dev", UPLINK_IF]);
+                let _ = nsenter_ip(pid, &["addr", "add", &cidr, "dev", UPLINK_IF]);
+                let _ = nsenter_ip(pid, &["route", "replace", "default", "via", &info.host_ip]);
+                if let Some(idx) = self.node_index(&other.id) {
+                    if let Some(p) = self.logical.nodes[idx]
+                        .ports
+                        .iter_mut()
+                        .find(|p| p.id == other_ep.port)
+                    {
+                        p.ipv4 = Some(cidr);
+                        p.ifname = Some(UPLINK_IF.into());
+                    }
+                    let rt = self.logical.nodes[idx]
+                        .router
+                        .get_or_insert_with(RouterConfig::default);
+                    rt.wan_port = Some(other_ep.port.clone());
+                    rt.default_gateway = Some(info.host_ip);
+                    let _ = self.sync_router_node(&other.ref_name);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Esclaviza o libera una interfaz del netns desde la vista de detalle.
+    fn set_master(&mut self, iface: &str, master: Option<&str>) -> Result<Value> {
+        validate_ifname(iface)?;
+        if !link_exists(iface) {
+            bail!("la interfaz {iface} no existe");
+        }
+        if let Some(br) = master {
+            validate_ifname(br)?;
+            if !link_exists(br) {
+                bail!("el bridge {br} no existe");
+            }
+        }
+        // Tap de una VM: se traduce a conectar/desconectar su puerto lógico.
+        let vm_owner = self.vms.values().find_map(|rt| {
+            rt.nics
+                .iter()
+                .position(|n| n.tap == iface)
+                .map(|nic| (rt.spec.name.clone(), nic))
+        });
+        if let Some((vm, nic)) = vm_owner {
+            return match master {
+                Some(br)
+                    if self
+                        .logical
+                        .nodes
+                        .iter()
+                        .any(|n| n.id == format!("br:{br}")) =>
+                {
+                    self.attach_vm_logical(&vm, nic, br)
+                }
+                Some(br) => {
+                    self.detach_vm_logical(&vm, nic)?;
+                    self.vm_set_nic_bridge(&vm, nic, Some(br))?;
+                    Ok(json!({ "iface": iface, "master": master }))
+                }
+                None => self.detach_vm_logical(&vm, nic),
+            };
+        }
+        match master {
+            Some(br) => {
+                ip(&["link", "set", iface, "master", br])?;
+                ip(&["link", "set", iface, "up"])?;
+            }
+            None => {
+                let _ = ip(&["link", "set", iface, "nomaster"]);
+            }
+        }
+        self.sync_manual_veth_cable(iface, master);
+        Ok(json!({ "iface": iface, "master": master }))
+    }
+
+    /// Sincroniza cables lógicos de un veth suelto cuando ambos extremos
+    /// quedan esclavizados a bridges de usuario.
+    fn sync_manual_veth_cable(&mut self, iface: &str, master: Option<&str>) {
+        // Si el extremo se libera, quita el cable lógico asociado sin borrar el veth.
+        if master.is_none() {
+            let peer = self
+                .veths
+                .iter()
+                .find(|v| v.name == iface || v.peer == iface)
+                .map(|v| {
+                    if v.name == iface {
+                        v.peer.clone()
+                    } else {
+                        v.name.clone()
+                    }
+                });
+            let affected: Vec<String> = self
+                .logical
+                .cables
+                .iter()
+                .filter(|c| {
+                    c.kind == "bridge_bridge"
+                        && (c.if_a.as_deref() == Some(iface)
+                            || c.if_b.as_deref() == Some(iface)
+                            || peer.as_deref().is_some_and(|p| {
+                                c.if_a.as_deref() == Some(p) || c.if_b.as_deref() == Some(p)
+                            }))
+                })
+                .map(|c| c.id.clone())
+                .collect();
+            for cid in affected {
+                if let Some(c) = self.logical.cables.iter().find(|c| c.id == cid).cloned() {
+                    let a = c.a.clone();
+                    let b = c.b.clone();
+                    self.logical.cables.retain(|x| x.id != cid);
+                    self.set_port_ifname(&a.node, &a.port, None);
+                    self.set_port_ifname(&b.node, &b.port, None);
+                }
+            }
+            return;
+        }
+        let Some(peer) = self
+            .veths
+            .iter()
+            .find(|v| v.name == iface || v.peer == iface)
+            .map(|v| {
+                if v.name == iface {
+                    v.peer.clone()
+                } else {
+                    v.name.clone()
+                }
+            })
+        else {
+            return;
+        };
+        let Some(bridge_a) = master else { return };
+        let peer_bridge = std::process::Command::new("ip")
+            .args(["-o", "link", "show", &peer])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .and_then(|text| {
+                text.split("master ")
+                    .nth(1)?
+                    .split_whitespace()
+                    .next()
+                    .map(str::to_string)
+            });
+        let Some(bridge_b) = peer_bridge else { return };
+        // Ambos extremos en el mismo bridge no forman un cable entre switches.
+        if bridge_a == bridge_b.as_str() {
+            return;
+        }
+        if !self
+            .logical
+            .nodes
+            .iter()
+            .any(|n| n.id == format!("br:{bridge_a}"))
+            || !self
+                .logical
+                .nodes
+                .iter()
+                .any(|n| n.id == format!("br:{bridge_b}"))
+        {
+            return;
+        }
+        if self.logical.cables.iter().any(|c| {
+            c.kind == "bridge_bridge"
+                && (c.if_a.as_deref() == Some(iface)
+                    || c.if_b.as_deref() == Some(peer.as_str())
+                    || c.if_a.as_deref() == Some(peer.as_str())
+                    || c.if_b.as_deref() == Some(iface))
+        }) {
+            return;
+        }
+        let node_a = format!("br:{bridge_a}");
+        let node_b = format!("br:{bridge_b}");
+        let Some(port_a) = self.alloc_free_port(&node_a) else {
+            return;
+        };
+        let Some(port_b) = self.alloc_free_port(&node_b) else {
+            return;
+        };
+        let a = CableEndpoint {
+            node: node_a,
+            port: port_a,
+        };
+        let b = CableEndpoint {
+            node: node_b,
+            port: port_b,
+        };
+        let id = Self::cable_id_for(&a, &b);
+        let (if_a, if_b) = (iface.to_string(), peer);
+        self.set_port_ifname(&a.node, &a.port, Some(if_a.clone()));
+        self.set_port_ifname(&b.node, &b.port, Some(if_b.clone()));
+        self.logical.cables.push(LogicalCable {
+            id,
+            a,
+            b,
+            kind: "bridge_bridge".into(),
+            aux_bridge: None,
+            if_a: Some(if_a),
+            if_b: Some(if_b),
+        });
+    }
+
+    /// Crea un cable lógico entre dos puertos y materializa las primitivas.
+    fn connect_cable(&mut self, a: CableEndpoint, b: CableEndpoint) -> Result<Value> {
+        let a_node = self
+            .node_clone(&a.node)
+            .ok_or_else(|| anyhow!("nodo lógico no encontrado: {}", a.node))?;
+        let b_node = self
+            .node_clone(&b.node)
+            .ok_or_else(|| anyhow!("nodo lógico no encontrado: {}", b.node))?;
+        if a.node == b.node {
+            bail!("no se puede conectar un nodo consigo mismo");
+        }
+        // Normaliza el orden de backends para reducir combinaciones.
+        let rank = |be: NodeBackend| match be {
+            NodeBackend::Vm => 0,
+            NodeBackend::Bridge => 1,
+            NodeBackend::Netns => 2,
+            NodeBackend::Uplink => 3,
+        };
+        if rank(a_node.backend) > rank(b_node.backend) {
+            return self.connect_cable(b, a);
+        }
+        let mut a = a;
+        let mut b = b;
+        // Permite soltar sobre un nodo switch con puerto "auto"/vacío.
+        if a.port.is_empty() || a.port == "auto" || a.port == "new" {
+            a.port = self
+                .alloc_free_port(&a.node)
+                .ok_or_else(|| anyhow!("el nodo {} no tiene puertos libres", a_node.name))?;
+        }
+        if b.port.is_empty() || b.port == "auto" || b.port == "new" {
+            b.port = self
+                .alloc_free_port(&b.node)
+                .ok_or_else(|| anyhow!("el nodo {} no tiene puertos libres", b_node.name))?;
+        }
+        let Some(a_port) = self.port_clone(&a.node, &a.port) else {
+            bail!("el puerto {} no existe en {}", a.port, a_node.name);
+        };
+        let Some(b_port) = self.port_clone(&b.node, &b.port) else {
+            bail!("el puerto {} no existe en {}", b.port, b_node.name);
+        };
+        if let Some(existing) = self.cable_on_port(&a) {
+            if existing.a == b || existing.b == b {
+                return Ok(serde_json::to_value(existing)?);
+            }
+            bail!("el puerto {}:{} ya está conectado", a_node.name, a.port);
+        }
+        if let Some(existing) = self.cable_on_port(&b) {
+            if existing.a == a || existing.b == a {
+                return Ok(serde_json::to_value(existing)?);
+            }
+            bail!("el puerto {}:{} ya está conectado", b_node.name, b.port);
+        }
+        let internet = [&a_node, &b_node]
+            .into_iter()
+            .find(|n| n.backend == NodeBackend::Uplink);
+        if let Some(inet) = internet {
+            if self
+                .logical
+                .cables
+                .iter()
+                .any(|c| c.a.node == inet.id || c.b.node == inet.id)
+            {
+                bail!("el nodo Internet ya está conectado; desconecta su cable primero");
+            }
+        }
+        let id = Self::cable_id_for(&a, &b);
+        let mut cable = LogicalCable {
+            id: id.clone(),
+            a: a.clone(),
+            b: b.clone(),
+            kind: String::new(),
+            aux_bridge: None,
+            if_a: None,
+            if_b: None,
+        };
+        let tap_of = |vm: &str, nic: usize, sup: &Sup| -> String {
+            sup.vms
+                .get(vm)
+                .and_then(|rt| rt.nics.get(nic))
+                .map(|n| n.tap.clone())
+                .unwrap_or_else(|| tap_name(&format!("{vm}#{nic}")))
+        };
+        let outcome: Result<()> = (|| {
+            match (a_node.backend, b_node.backend) {
+                (NodeBackend::Vm, NodeBackend::Vm) => {
+                    let nic_a = a_port.nic.ok_or_else(|| anyhow!("puerto de VM inválido"))?;
+                    let nic_b = b_port.nic.ok_or_else(|| anyhow!("puerto de VM inválido"))?;
+                    let aux = format!(
+                        "nlaux{:08x}",
+                        fnv1a(format!("{id}:{}:{}", a_node.id, b_node.id).as_bytes())
+                    );
+                    self.add_aux_bridge(&aux)?;
+                    self.vm_set_nic_bridge(&a_node.ref_name, nic_a, Some(&aux))?;
+                    self.vm_set_nic_bridge(&b_node.ref_name, nic_b, Some(&aux))?;
+                    let tap_a = tap_of(&a_node.ref_name, nic_a, self);
+                    let tap_b = tap_of(&b_node.ref_name, nic_b, self);
+                    self.set_port_ifname(&a.node, &a.port, Some(tap_a.clone()));
+                    self.set_port_ifname(&b.node, &b.port, Some(tap_b.clone()));
+                    cable.kind = "vm_vm".into();
+                    cable.aux_bridge = Some(aux);
+                    cable.if_a = Some(tap_a);
+                    cable.if_b = Some(tap_b);
+                }
+                (NodeBackend::Vm, NodeBackend::Bridge) => {
+                    let nic = a_port.nic.ok_or_else(|| anyhow!("puerto de VM inválido"))?;
+                    if !link_exists(&b_node.ref_name) {
+                        bail!("el bridge {} no existe", b_node.ref_name);
+                    }
+                    self.vm_set_nic_bridge(&a_node.ref_name, nic, Some(&b_node.ref_name))?;
+                    let tap = tap_of(&a_node.ref_name, nic, self);
+                    self.set_port_ifname(&a.node, &a.port, Some(tap.clone()));
+                    self.set_port_ifname(&b.node, &b.port, Some(tap.clone()));
+                    cable.kind = "vm_bridge".into();
+                    cable.if_a = Some(tap);
+                }
+                (NodeBackend::Vm, NodeBackend::Netns) => {
+                    let nic = a_port.nic.ok_or_else(|| anyhow!("puerto de VM inválido"))?;
+                    let pid = self.router_pid(&b_node.ref_name)?;
+                    let aux = format!(
+                        "nlaux{:08x}",
+                        fnv1a(format!("{id}:{}{}", a_node.id, b_node.id).as_bytes())
+                    );
+                    self.add_aux_bridge(&aux)?;
+                    self.vm_set_nic_bridge(&a_node.ref_name, nic, Some(&aux))?;
+                    let (va, vb) = veth_names_for(&id, "vr");
+                    ip(&["link", "add", &va, "type", "veth", "peer", "name", &vb])?;
+                    let move_res = ip(&["link", "set", &vb, "netns", &pid.to_string()])
+                        .and_then(|_| nsenter_ip(pid, &["link", "set", &vb, "up"]))
+                        .and_then(|_| ip(&["link", "set", &va, "master", &aux]))
+                        .and_then(|_| ip(&["link", "set", &va, "up"]));
+                    if let Err(err) = move_res {
+                        let _ = ip(&["link", "del", &va]);
+                        bail!("conectando VM con router netns: {err}");
+                    }
+                    let tap = tap_of(&a_node.ref_name, nic, self);
+                    self.set_port_ifname(&a.node, &a.port, Some(tap.clone()));
+                    self.set_port_ifname(&b.node, &b.port, Some(vb.clone()));
+                    cable.kind = "vm_router".into();
+                    cable.aux_bridge = Some(aux);
+                    cable.if_a = Some(va);
+                    cable.if_b = Some(vb);
+                    if self.routers.contains_key(&b_node.ref_name) {
+                        let _ = self.sync_router_node(&b_node.ref_name);
+                    }
+                }
+                (NodeBackend::Vm, NodeBackend::Uplink) => {
+                    let nic = a_port.nic.ok_or_else(|| anyhow!("puerto de VM inválido"))?;
+                    let aux = format!(
+                        "nlaux{:08x}",
+                        fnv1a(format!("{id}:{}upl", a_node.id).as_bytes())
+                    );
+                    self.add_aux_bridge(&aux)?;
+                    self.vm_set_nic_bridge(&a_node.ref_name, nic, Some(&aux))?;
+                    if link_exists(UPLINK_IF) {
+                        ip(&["link", "set", UPLINK_IF, "master", &aux])?;
+                        ip(&["link", "set", UPLINK_IF, "up"])?;
+                    }
+                    let tap = tap_of(&a_node.ref_name, nic, self);
+                    self.set_port_ifname(&a.node, &a.port, Some(tap.clone()));
+                    self.set_port_ifname(&b.node, &b.port, Some(UPLINK_IF.into()));
+                    cable.kind = "uplink_vm".into();
+                    cable.aux_bridge = Some(aux);
+                    cable.if_a = Some(tap);
+                    cable.if_b = Some(UPLINK_IF.into());
+                }
+                (NodeBackend::Bridge, NodeBackend::Bridge) => {
+                    if !link_exists(&a_node.ref_name) || !link_exists(&b_node.ref_name) {
+                        bail!("uno de los bridges del cable no existe");
+                    }
+                    let (va, vb) = veth_names_for(&id, "bb");
+                    ip(&["link", "add", &va, "type", "veth", "peer", "name", &vb])?;
+                    let res = ip(&["link", "set", &va, "master", &a_node.ref_name])
+                        .and_then(|_| ip(&["link", "set", &va, "up"]))
+                        .and_then(|_| ip(&["link", "set", &vb, "master", &b_node.ref_name]))
+                        .and_then(|_| ip(&["link", "set", &vb, "up"]));
+                    if let Err(err) = res {
+                        let _ = ip(&["link", "del", &va]);
+                        bail!("conectando bridges con veth: {err}");
+                    }
+                    self.set_port_ifname(&a.node, &a.port, Some(va.clone()));
+                    self.set_port_ifname(&b.node, &b.port, Some(vb.clone()));
+                    cable.kind = "bridge_bridge".into();
+                    cable.if_a = Some(va);
+                    cable.if_b = Some(vb);
+                }
+                (NodeBackend::Bridge, NodeBackend::Netns) => {
+                    if !link_exists(&a_node.ref_name) {
+                        bail!("el bridge {} no existe", a_node.ref_name);
+                    }
+                    let pid = self.router_pid(&b_node.ref_name)?;
+                    let (va, vb) = veth_names_for(&id, "br");
+                    ip(&["link", "add", &va, "type", "veth", "peer", "name", &vb])?;
+                    let res = ip(&["link", "set", &vb, "netns", &pid.to_string()])
+                        .and_then(|_| nsenter_ip(pid, &["link", "set", &vb, "up"]))
+                        .and_then(|_| ip(&["link", "set", &va, "master", &a_node.ref_name]))
+                        .and_then(|_| ip(&["link", "set", &va, "up"]));
+                    if let Err(err) = res {
+                        let _ = ip(&["link", "del", &va]);
+                        bail!("conectando bridge con router netns: {err}");
+                    }
+                    self.set_port_ifname(&a.node, &a.port, Some(va.clone()));
+                    self.set_port_ifname(&b.node, &b.port, Some(vb.clone()));
+                    cable.kind = "bridge_router".into();
+                    cable.if_a = Some(va);
+                    cable.if_b = Some(vb);
+                    if self.routers.contains_key(&b_node.ref_name) {
+                        let _ = self.sync_router_node(&b_node.ref_name);
+                    }
+                }
+                (NodeBackend::Bridge, NodeBackend::Uplink) => {
+                    if !link_exists(&a_node.ref_name) {
+                        bail!("el bridge {} no existe", a_node.ref_name);
+                    }
+                    if link_exists(UPLINK_IF) {
+                        ip(&["link", "set", UPLINK_IF, "master", &a_node.ref_name])?;
+                        ip(&["link", "set", UPLINK_IF, "up"])?;
+                    }
+                    self.set_port_ifname(&a.node, &a.port, Some(UPLINK_IF.into()));
+                    self.set_port_ifname(&b.node, &b.port, Some(UPLINK_IF.into()));
+                    cable.kind = "uplink_bridge".into();
+                    cable.if_b = Some(UPLINK_IF.into());
+                }
+                (NodeBackend::Netns, NodeBackend::Netns) => {
+                    let pid_a = self.router_pid(&a_node.ref_name)?;
+                    let pid_b = self.router_pid(&b_node.ref_name)?;
+                    let (va, vb) = veth_names_for(&id, "rr");
+                    ip(&["link", "add", &va, "type", "veth", "peer", "name", &vb])?;
+                    let res = ip(&["link", "set", &va, "netns", &pid_a.to_string()])
+                        .and_then(|_| ip(&["link", "set", &vb, "netns", &pid_b.to_string()]))
+                        .and_then(|_| nsenter_ip(pid_a, &["link", "set", &va, "up"]))
+                        .and_then(|_| nsenter_ip(pid_b, &["link", "set", &vb, "up"]));
+                    if let Err(err) = res {
+                        let _ = nsenter_ip(pid_a, &["link", "del", &va]);
+                        bail!("conectando routers netns: {err}");
+                    }
+                    self.set_port_ifname(&a.node, &a.port, Some(va.clone()));
+                    self.set_port_ifname(&b.node, &b.port, Some(vb.clone()));
+                    cable.kind = "router_router".into();
+                    cable.if_a = Some(va);
+                    cable.if_b = Some(vb);
+                    let _ = self.sync_router_node(&a_node.ref_name);
+                    let _ = self.sync_router_node(&b_node.ref_name);
+                }
+                (NodeBackend::Netns, NodeBackend::Uplink) => {
+                    let pid = self.router_pid(&a_node.ref_name)?;
+                    if link_exists(UPLINK_IF) {
+                        ip(&["link", "set", UPLINK_IF, "netns", &pid.to_string()])?;
+                        nsenter_ip(pid, &["link", "set", UPLINK_IF, "up"])?;
+                    }
+                    self.set_port_ifname(&a.node, &a.port, Some(UPLINK_IF.into()));
+                    self.set_port_ifname(&b.node, &b.port, Some(UPLINK_IF.into()));
+                    cable.kind = "uplink_router".into();
+                    cable.if_a = Some(UPLINK_IF.into());
+                    cable.if_b = Some(UPLINK_IF.into());
+                    if let Some(idx) = self.node_index(&a.node) {
+                        let info = self.logical.uplink.clone();
+                        if let Some(rt) = self.logical.nodes[idx].router.as_mut() {
+                            rt.wan_port = Some(a.port.clone());
+                            if let Some(info) = info.as_ref() {
+                                rt.default_gateway = Some(info.host_ip.clone());
+                            }
+                        }
+                        if let Some(info) = info {
+                            let cidr = format!("{}/30", info.lab_ip);
+                            if let Some(p) = self.logical.nodes[idx]
+                                .ports
+                                .iter_mut()
+                                .find(|p| p.id == a.port)
+                            {
+                                p.ipv4 = Some(cidr.clone());
+                            }
+                            if link_exists(UPLINK_IF) {
+                                let _ = nsenter_ip(pid, &["addr", "flush", "dev", UPLINK_IF]);
+                                let _ = nsenter_ip(pid, &["addr", "add", &cidr, "dev", UPLINK_IF]);
+                                let _ = nsenter_ip(
+                                    pid,
+                                    &["route", "replace", "default", "via", &info.host_ip],
+                                );
+                            }
+                        }
+                    }
+                    if self.routers.contains_key(&a_node.ref_name) {
+                        let _ = self.sync_router_node(&a_node.ref_name);
+                    }
+                }
+                _ => bail!("combinación de backends no soportada para cablear"),
+            }
+            Ok(())
+        })();
+        if let Err(err) = outcome {
+            // Limpieza best-effort de lo que se haya podido crear.
+            if let Some(aux) = cable.aux_bridge.as_deref() {
+                if link_exists(aux) {
+                    let _ = ip(&["link", "del", aux]);
+                }
+            }
+            if let Some(node_idx) = self.node_index(&a.node) {
+                if self.logical.nodes[node_idx].backend == NodeBackend::Vm {
+                    if let Some(nic) = a_port.nic {
+                        let _ = self.vm_set_nic_bridge(&a_node.ref_name, nic, None);
+                    }
+                }
+            }
+            if let Some(node_idx) = self.node_index(&b.node) {
+                if self.logical.nodes[node_idx].backend == NodeBackend::Vm {
+                    if let Some(nic) = b_port.nic {
+                        let _ = self.vm_set_nic_bridge(&b_node.ref_name, nic, None);
+                    }
+                }
+            }
+            return Err(err);
+        }
+        self.logical.cables.push(cable.clone());
+        Ok(serde_json::to_value(cable)?)
+    }
+
+    fn router_pid(&self, name: &str) -> Result<u32> {
+        self.routers
+            .get(name)
+            .map(|r| r.pid)
+            .ok_or_else(|| anyhow!("el router netns {name} no está en ejecución"))
+    }
+
+    /// Desconecta un cable, deshaciendo sus primitivas y liberando los puertos.
+    fn disconnect_cable(&mut self, id: &str) -> Result<Value> {
+        let cable = self
+            .logical
+            .cables
+            .iter()
+            .find(|c| c.id == id)
+            .cloned()
+            .ok_or_else(|| anyhow!("cable no encontrado"))?;
+        let a_node = self
+            .node_clone(&cable.a.node)
+            .ok_or_else(|| anyhow!("nodo del cable no encontrado"))?;
+        let b_node = self
+            .node_clone(&cable.b.node)
+            .ok_or_else(|| anyhow!("nodo del cable no encontrado"))?;
+        let a_port = self.port_clone(&cable.a.node, &cable.a.port);
+        let b_port = self.port_clone(&cable.b.node, &cable.b.port);
+
+        // 1. Liberar NICs de VM (desengancha el tap aunque la VM esté viva).
+        for (node, port) in [(&a_node, &a_port), (&b_node, &b_port)] {
+            if node.backend == NodeBackend::Vm {
+                if let Some(nic) = port.as_ref().and_then(|p| p.nic) {
+                    let _ = self.vm_set_nic_bridge(&node.ref_name, nic, None);
+                }
+            }
+        }
+        // 2. Interfaz del extremo Uplink (si no está dentro de un router netns).
+        if (a_node.backend == NodeBackend::Uplink || b_node.backend == NodeBackend::Uplink)
+            && cable.kind != "uplink_router"
+            && link_exists(UPLINK_IF)
+        {
+            let _ = ip(&["link", "set", UPLINK_IF, "nomaster"]);
+            let _ = ip(&["link", "set", UPLINK_IF, "down"]);
+        }
+        // 3. Extremos Netns: borrar veth/interfaz o devolver el uplink al lab.
+        for (node, port) in [(&a_node, &a_port), (&b_node, &b_port)] {
+            if node.backend == NodeBackend::Netns {
+                let Some(ifname) = port.as_ref().and_then(|p| p.ifname.clone()) else {
+                    continue;
+                };
+                if let Ok(pid) = self.router_pid(&node.ref_name) {
+                    if cable.kind == "uplink_router" && ifname == UPLINK_IF {
+                        let _ = nsenter_ip(pid, &["addr", "flush", "dev", UPLINK_IF]);
+                        let _ = nsenter_ip(pid, &["link", "set", UPLINK_IF, "down"]);
+                        let sup_pid = std::process::id().to_string();
+                        let _ = nsenter_ip(pid, &["link", "set", UPLINK_IF, "netns", &sup_pid]);
+                        if link_exists(UPLINK_IF) {
+                            let _ = ip(&["link", "set", UPLINK_IF, "nomaster"]);
+                            let _ = ip(&["link", "set", UPLINK_IF, "down"]);
+                        }
+                        if let Some(idx) = self.logical.nodes.iter().position(|n| n.id == node.id) {
+                            if let Some(rt) = self.logical.nodes[idx].router.as_mut() {
+                                if rt.wan_port.as_deref() == Some(cable.a.port.as_str())
+                                    || rt.wan_port.as_deref() == Some(cable.b.port.as_str())
+                                {
+                                    rt.wan_port = None;
+                                    if rt.default_gateway.is_some() {
+                                        rt.default_gateway = None;
+                                    }
+                                }
+                            }
+                            if let Some(p) = self.logical.nodes[idx]
+                                .ports
+                                .iter_mut()
+                                .find(|p| p.id == port.as_ref().unwrap().id)
+                            {
+                                p.ipv4 = None;
+                            }
+                        }
+                    } else {
+                        let _ = nsenter_ip(pid, &["link", "del", &ifname]);
+                    }
+                }
+            }
+        }
+        // 4. Veth directo entre bridges: borrar un extremo elimina el par.
+        if cable.kind == "bridge_bridge" {
+            if let Some(n) = cable.if_a.as_deref().or(cable.if_b.as_deref()) {
+                if link_exists(n) {
+                    let _ = ip(&["link", "del", n]);
+                }
+            }
+        }
+        // 5. Bridge auxiliar: al borrarlo se liberan taps/veth restantes.
+        if let Some(aux) = cable.aux_bridge.as_deref() {
+            if link_exists(aux) {
+                let _ = ip(&["link", "del", aux]);
+            }
+        }
+        // 6. Limpiar referencias de puertos y quitar el cable.
+        for ep in [&cable.a, &cable.b] {
+            self.set_port_ifname(&ep.node, &ep.port, None);
+        }
+        self.logical.cables.retain(|c| c.id != id);
+        Ok(json!({ "id": id, "deleted": true }))
+    }
+
+    /// Reserva un puerto libre; en un switch-bridge dinámico crea uno nuevo
+    /// (`pN`) si todos los existentes están conectados.
+    fn alloc_free_port(&mut self, node_id: &str) -> Option<String> {
+        if let Some(id) = self.free_port_id(node_id) {
+            return Some(id);
+        }
+        let node = self.logical.nodes.iter_mut().find(|n| n.id == node_id)?;
+        match node.backend {
+            NodeBackend::Bridge | NodeBackend::Netns => {}
+            _ => return None,
+        }
+        if node.backend == NodeBackend::Netns && node.ports.len() >= 8 {
+            return None;
+        }
+        let mut n = node.ports.len() + 1;
+        loop {
+            let id = format!("p{n}");
+            if !node.ports.iter().any(|p| p.id == id) {
+                node.ports.push(LogicalPort {
+                    id: id.clone(),
+                    name: format!("Puerto {n}"),
+                    nic: None,
+                    ifname: None,
+                    ipv4: None,
+                });
+                return Some(id);
+            }
+            n += 1;
+        }
+    }
+
+    /// Copia de la topología lógica persistible (sin refrescar estado vivo).
+    ///
+    /// La autorización del uplink no se persiste: al reiniciar el backend debe
+    /// reautorizarse explícitamente vía el helper root. El nodo Internet, su
+    /// cable y el resto de la topología sí se conservan.
+    fn config_logical(&self) -> LogicalConfig {
+        let mut cfg = self.logical.clone();
+        cfg.uplink = None;
+        for node in &mut cfg.nodes {
+            if node.backend == NodeBackend::Uplink {
+                for port in &mut node.ports {
+                    port.ipv4 = None;
+                }
+            }
+        }
+        cfg.nodes.sort_by(|a, b| a.id.cmp(&b.id));
+        cfg.cables.sort_by(|a, b| a.id.cmp(&b.id));
+        cfg
+    }
+
+    /// Topología lógica con estados/errores refrescados desde los backends.
+    fn state_logical(&mut self) -> LogicalConfig {
+        let mut cfg = self.logical.clone();
+        for node in &mut cfg.nodes {
+            match node.backend {
+                NodeBackend::Vm => {
+                    if let Some(rt) = self.vms.get_mut(&node.ref_name) {
+                        let running = rt.is_running();
+                        node.status = if rt.error.is_some() {
+                            "error".into()
+                        } else if running {
+                            "running".into()
+                        } else {
+                            "stopped".into()
+                        };
+                        node.error = rt.error.clone();
+                        if let Some(port) = node.ports.iter_mut().find(|p| p.nic == Some(0)) {
+                            if let Some(tap) = rt.nics.first().map(|n| n.tap.clone()) {
+                                port.ifname = Some(tap);
+                            }
+                        }
+                    } else {
+                        node.status = "missing".into();
+                        node.error = Some("la VM no existe".into());
+                    }
+                }
+                NodeBackend::Netns => {
+                    if let Some(rt) = self.routers.get_mut(&node.ref_name) {
+                        match rt.child.try_wait() {
+                            Ok(Some(st)) => {
+                                node.status = "error".into();
+                                node.error = Some(format!("el proceso del router terminó ({st})"));
+                            }
+                            Ok(None) => {
+                                node.status = "running".into();
+                                node.error = None;
+                            }
+                            Err(err) => {
+                                node.status = "error".into();
+                                node.error = Some(err.to_string());
+                            }
+                        }
+                    } else {
+                        node.status = "stopped".into();
+                    }
+                }
+                NodeBackend::Bridge => {
+                    node.status = if link_exists(&node.ref_name) {
+                        "up".into()
+                    } else {
+                        "missing".into()
+                    };
+                }
+                NodeBackend::Uplink => {
+                    node.status = if self.logical.uplink.is_some() {
+                        "active".into()
+                    } else {
+                        "inactive".into()
+                    };
+                }
+            }
+        }
+        cfg
+    }
+
+    /// Restaura la topología lógica desde `lab.json` o la sintetiza a partir
+    /// de la topología L2 cuando el laboratorio guardado no la tenía.
+    fn restore_logical(&mut self, cfg: LogicalConfig) -> Result<Value> {
+        if cfg.nodes.is_empty() && cfg.cables.is_empty() && cfg.uplink.is_none() {
+            return self.synthesize_logical();
+        }
+        // El uplink requiere reautorización tras reiniciar el backend.
+        self.logical.uplink = None;
+        for node in &cfg.nodes {
+            if self.logical.nodes.iter().any(|n| n.id == node.id) {
+                let existing_idx = self
+                    .logical
+                    .nodes
+                    .iter()
+                    .position(|n| n.id == node.id)
+                    .unwrap_or(0);
+                let mut merged = node.clone();
+                // Conserva la referencia real del backend ya creado.
+                merged.ref_name = self.logical.nodes[existing_idx].ref_name.clone();
+                if merged.backend == NodeBackend::Uplink {
+                    merged.status = "inactive".into();
+                    for port in &mut merged.ports {
+                        port.ipv4 = None;
+                    }
+                }
+                if merged.backend == NodeBackend::Vm {
+                    // Estado/ifnames reales de los taps.
+                    if let Some(rt) = self.vms.get(&merged.ref_name) {
+                        for p in &mut merged.ports {
+                            if let Some(nic) = p.nic {
+                                if let Some(n) = rt.nics.get(nic) {
+                                    p.ifname = Some(n.tap.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                self.logical.nodes[existing_idx] = merged;
+                continue;
+            }
+            match node.backend {
+                NodeBackend::Netns => {
+                    let ports = node.ports.len().max(1) as u32;
+                    self.create_netns_router(&node.ref_name, ports, node.x, node.y, &node.subtype)?;
+                    if let Some(n) = self.logical.nodes.iter_mut().find(|n| n.id == node.id) {
+                        let mut merged = node.clone();
+                        merged.ref_name = node.ref_name.clone();
+                        merged.status = n.status.clone();
+                        *n = merged;
+                    } else if let Some(n) = self.logical.nodes.last_mut() {
+                        let mut merged = node.clone();
+                        merged.status = n.status.clone();
+                        *n = merged;
+                    }
+                }
+                NodeBackend::Uplink => {
+                    let mut ports = node.ports.clone();
+                    for port in &mut ports {
+                        port.ipv4 = None;
+                    }
+                    self.logical.nodes.push(LogicalNode {
+                        ports,
+                        router: None,
+                        status: "inactive".into(),
+                        error: None,
+                        ..node.clone()
+                    });
+                }
+                NodeBackend::Vm => {
+                    // Una VM ausente en este punto se registra como nodo huérfano.
+                    self.logical.nodes.push(node.clone());
+                }
+                NodeBackend::Bridge => {
+                    if link_exists(&node.ref_name) {
+                        self.logical.nodes.push(node.clone());
+                    }
+                }
+            }
+        }
+        self.logical.hood_positions = cfg.hood_positions;
+        for cable in &cfg.cables {
+            if self.logical.cables.iter().any(|c| c.id == cable.id) {
+                continue;
+            }
+            self.connect_cable(cable.a.clone(), cable.b.clone())?;
+        }
+        // Aplica la configuración de cada router netns después de cablear
+        // (los puertos ya tienen interfaz asignada).
+        let routers: Vec<(String, RouterConfig, Vec<RouterPortConfig>)> = self
+            .logical
+            .nodes
+            .iter()
+            .filter(|n| n.backend == NodeBackend::Netns)
+            .map(|n| {
+                (
+                    n.ref_name.clone(),
+                    n.router.clone().unwrap_or(RouterConfig {
+                        forwarding: true,
+                        ..RouterConfig::default()
+                    }),
+                    n.ports
+                        .iter()
+                        .map(|p| RouterPortConfig {
+                            id: p.id.clone(),
+                            ipv4: p.ipv4.clone(),
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        for (name, config, ports) in routers {
+            self.configure_router(&name, config, ports)?;
+        }
+        Ok(
+            json!({ "restored": true, "nodes": self.logical.nodes.len(), "cables": self.logical.cables.len() }),
+        )
+    }
+
+    /// Sintetiza nodos/cables lógicos a partir de las NICs ya conectadas a
+    /// bridges (migración de laboratorios guardados sin campo `logical`).
+    fn synthesize_logical(&mut self) -> Result<Value> {
+        let vm_names: Vec<String> = self.vms.keys().cloned().collect();
+        for name in vm_names {
+            let (role, subtype) = match self.vms.get(&name) {
+                Some(rt) => (rt.spec.role.clone(), rt.spec.subtype.clone()),
+                None => continue,
+            };
+            let nic_count = self.vms.get(&name).map(|r| r.nics.len()).unwrap_or(1);
+            self.register_vm_node(&name, &role, &subtype, nic_count);
+        }
+        let bridges: Vec<String> = self.user_bridges.clone();
+        for b in &bridges {
+            self.ensure_bridge_node(b);
+        }
+        for name in self.vms.keys().cloned().collect::<Vec<_>>() {
+            let nics: Vec<(usize, String)> = match self.vms.get(&name) {
+                Some(rt) => rt
+                    .spec
+                    .nics
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| (i, n.bridge.clone()))
+                    .collect(),
+                None => continue,
+            };
+            let node_id = format!("vm:{name}");
+            for (i, bridge) in nics {
+                if bridge.is_empty() {
+                    continue;
+                }
+                let br_node = format!("br:{bridge}");
+                if !self.logical.nodes.iter().any(|n| n.id == br_node) {
+                    continue;
+                }
+                let port = self
+                    .logical
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == node_id)
+                    .and_then(|n| n.ports.iter().find(|p| p.nic == Some(i)))
+                    .map(|p| p.id.clone());
+                let Some(port) = port else { continue };
+                let a = CableEndpoint {
+                    node: node_id.clone(),
+                    port,
+                };
+                if self.cable_on_port(&a).is_some() {
+                    continue;
+                }
+                let Some(br_port) = self.alloc_free_port(&br_node) else {
+                    continue;
+                };
+                let b = CableEndpoint {
+                    node: br_node,
+                    port: br_port,
+                };
+                if let Err(err) = self.connect_cable(a, b) {
+                    tracing::warn!("sintetizando cable de VM {name}: {err}");
+                }
+            }
+        }
+        Ok(
+            json!({ "synthesized": true, "nodes": self.logical.nodes.len(), "cables": self.logical.cables.len() }),
+        )
+    }
+
+    /// Añade un puerto/NIC lógico a un switch-bridge, router netns o VM detenida.
+    fn add_node_port(&mut self, node_id: &str) -> Result<Value> {
+        let node = self
+            .node_clone(node_id)
+            .ok_or_else(|| anyhow!("nodo lógico no encontrado: {node_id}"))?;
+        match node.backend {
+            NodeBackend::Bridge => {
+                let port = self
+                    .alloc_free_port(node_id)
+                    .ok_or_else(|| anyhow!("el nodo {} no puede añadir más puertos", node.name))?;
+                Ok(json!({ "node": node_id, "port": port }))
+            }
+            NodeBackend::Netns => {
+                if node.ports.len() >= 8 {
+                    bail!("el router {} ya tiene el máximo de 8 puertos", node.name);
+                }
+                let mut n = node.ports.len() + 1;
+                let port_id = loop {
+                    let id = format!("p{n}");
+                    if !node.ports.iter().any(|p| p.id == id) {
+                        break id;
+                    }
+                    n += 1;
+                };
+                let idx = self
+                    .node_index(node_id)
+                    .ok_or_else(|| anyhow!("nodo lógico no encontrado"))?;
+                self.logical.nodes[idx].ports.push(LogicalPort {
+                    id: port_id.clone(),
+                    name: format!("Puerto {n}"),
+                    nic: None,
+                    ifname: None,
+                    ipv4: None,
+                });
+                Ok(json!({ "node": node_id, "port": port_id }))
+            }
+            NodeBackend::Vm => {
+                let vm_name = node.ref_name.clone();
+                let idx = self
+                    .node_index(node_id)
+                    .ok_or_else(|| anyhow!("nodo lógico no encontrado"))?;
+                let existing_nics = self
+                    .vms
+                    .get(&vm_name)
+                    .map(|rt| rt.nics.len())
+                    .ok_or_else(|| anyhow!("la VM {vm_name} no existe"))?;
+                if existing_nics >= MAX_NICS {
+                    bail!("máximo {MAX_NICS} NICs por VM");
+                }
+                let nic_index = existing_nics;
+                let tap = tap_name(&format!("{vm_name}#{nic_index}"));
+                if self
+                    .vms
+                    .values()
+                    .any(|v| v.nics.iter().any(|n| n.tap == tap))
+                {
+                    bail!("colisión de nombre de tap para {vm_name}");
+                }
+                let (export, port_id, tap) = {
+                    let rt = self
+                        .vms
+                        .get_mut(&vm_name)
+                        .ok_or_else(|| anyhow!("la VM {vm_name} no existe"))?;
+                    if rt.is_running() {
+                        bail!("detén la VM {vm_name} antes de añadir una NIC");
+                    }
+                    let mac = resolve_mac(None, &vm_name, nic_index)?;
+                    rt.spec.nics.push(NicSpec {
+                        bridge: String::new(),
+                        mac: Some(mac.clone()),
+                    });
+                    rt.nics.push(NicRuntime {
+                        tap: tap.clone(),
+                        mac,
+                    });
+                    if let Some(first) = rt.spec.nics.first() {
+                        rt.spec.bridge = first.bridge.clone();
+                        rt.spec.mac = first.mac.clone();
+                    }
+                    let export = serde_json::to_value(rt.info())?;
+                    (export, format!("nic{nic_index}"), tap)
+                };
+                self.logical.nodes[idx].ports.push(LogicalPort {
+                    id: port_id.clone(),
+                    name: format!("NIC {}", idx_nic_label(&port_id)),
+                    nic: Some(idx_nic_index(&port_id).unwrap_or(0)),
+                    ifname: Some(tap),
+                    ipv4: None,
+                });
+                Ok(json!({ "node": node_id, "port": port_id, "vm": export }))
+            }
+            NodeBackend::Uplink => bail!("el nodo Internet no permite puertos adicionales"),
+        }
+    }
+
+    /// Quita un puerto/NIC lógico liberado (sin cables).
+    fn del_node_port(&mut self, node_id: &str, port_id: &str) -> Result<Value> {
+        let node = self
+            .node_clone(node_id)
+            .ok_or_else(|| anyhow!("nodo lógico no encontrado: {node_id}"))?;
+        let Some(port) = node.ports.iter().find(|p| p.id == port_id).cloned() else {
+            bail!("el puerto {port_id} no existe en {}", node.name);
+        };
+        let ep = CableEndpoint {
+            node: node_id.to_string(),
+            port: port_id.to_string(),
+        };
+        if self.cable_on_port(&ep).is_some() {
+            bail!(
+                "el puerto {}:{} tiene un cable conectado",
+                node.name,
+                port_id
+            );
+        }
+        match node.backend {
+            NodeBackend::Bridge => {
+                if node.ports.len() <= 1 {
+                    bail!("el switch debe conservar al menos un puerto");
+                }
+                let idx = self.node_index(node_id).unwrap_or(0);
+                self.logical.nodes[idx].ports.retain(|p| p.id != port_id);
+            }
+            NodeBackend::Netns => {
+                if node.ports.len() <= 1 {
+                    bail!("el router debe conservar al menos un puerto");
+                }
+                if port.ifname.is_some() && self.routers.contains_key(&node.ref_name) {
+                    if let Some(rt) = self.logical.nodes.iter_mut().find(|n| n.id == node_id) {
+                        if rt.router.as_ref().and_then(|r| r.wan_port.as_deref()) == Some(port_id) {
+                            bail!("el puerto {} es el WAN del router", port_id);
+                        }
+                    }
+                }
+                let idx = self.node_index(node_id).unwrap_or(0);
+                self.logical.nodes[idx].ports.retain(|p| p.id != port_id);
+            }
+            NodeBackend::Vm => {
+                let vm_name = node.ref_name.clone();
+                let Some(nic) = port.nic else {
+                    bail!("el puerto {port_id} no corresponde a una NIC");
+                };
+                let Some(max_nic) = node.ports.iter().filter_map(|p| p.nic).max() else {
+                    bail!("la VM no tiene NICs");
+                };
+                if nic != max_nic || node.ports.len() <= 1 {
+                    bail!("solo se puede quitar la última NIC y la VM debe conservar al menos una");
+                }
+                let idx = self.node_index(node_id).unwrap_or(0);
+                {
+                    let rt = self
+                        .vms
+                        .get_mut(&vm_name)
+                        .ok_or_else(|| anyhow!("la VM {vm_name} no existe"))?;
+                    if rt.is_running() {
+                        bail!("detén la VM {vm_name} antes de quitar una NIC");
+                    }
+                    rt.spec.nics.pop();
+                    rt.nics.pop();
+                    if let Some(first) = rt.spec.nics.first() {
+                        rt.spec.bridge = first.bridge.clone();
+                        rt.spec.mac = first.mac.clone();
+                    }
+                }
+                self.logical.nodes[idx].ports.retain(|p| p.id != port_id);
+            }
+            NodeBackend::Uplink => bail!("el nodo Internet no permite quitar su puerto"),
+        }
+        Ok(json!({ "node": node_id, "port": port_id, "deleted": true }))
+    }
+
     fn refresh_vms(&mut self) {
         let names: Vec<String> = self.vms.keys().cloned().collect();
         for name in names {
@@ -948,6 +3004,11 @@ impl Sup {
         for name in names {
             let _ = self.stop_vm(&name, true);
         }
+        for (_, mut rt) in self.routers.drain() {
+            let _ = rt.child.kill();
+            let _ = rt.child.wait();
+            let _ = fs::remove_file(&rt.shell_sock);
+        }
     }
 
     fn state_value(&mut self) -> Result<Value> {
@@ -964,16 +3025,35 @@ impl Sup {
                     .filter(|x| x.master.as_deref() == Some(i.name.as_str()))
                     .map(|x| x.name.clone())
                     .collect(),
+                internal: false,
             })
             .collect::<Vec<_>>();
         let mut vms: Vec<VmInfo> = self.vms.values().map(|rt| rt.info()).collect();
         vms.sort_by(|a, b| a.name.cmp(&b.name));
 
+        let mut interfaces = interfaces;
+        let mut bridges = bridges;
+        let logical = self.state_logical();
+        let aux: HashSet<String> = logical
+            .cables
+            .iter()
+            .filter_map(|c| c.aux_bridge.clone())
+            .collect();
+        for i in &mut interfaces {
+            i.internal = aux.contains(&i.name);
+            if i.name == "nluplink-l" {
+                i.kind = "uplink".into();
+            }
+        }
+        for b in &mut bridges {
+            b.internal = aux.contains(&b.name);
+        }
         let state = LabState {
             lab_id: self.lab_id.clone(),
             interfaces,
             bridges,
             vms,
+            logical,
             events: self.events.iter().cloned().collect(),
             generated_at: now_secs(),
         };
@@ -1086,6 +3166,8 @@ impl VmRuntime {
             nics,
             cloud_init: self.spec.cloud_init.is_some(),
             vnc: running && self.vnc_sock.exists(),
+            role: self.spec.role.clone(),
+            subtype: self.spec.subtype.clone(),
         }
     }
 }
@@ -1163,6 +3245,115 @@ fn link_exists(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Extremo dentro del netns del laboratorio del enlace L2 autorizado.
+const UPLINK_IF: &str = "nluplink-l";
+
+/// Valida un nombre de nodo lógico (1–24 chars, seguro como ruta y sin `..`).
+fn validate_logical_name(name: &str) -> Result<()> {
+    if name.is_empty() || name.len() > 24 {
+        bail!("el nombre del nodo debe tener entre 1 y 24 caracteres");
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    {
+        bail!("nombre de nodo inválido: {name}");
+    }
+    if name.starts_with('.') || name.starts_with('-') || name.contains("..") {
+        bail!("nombre de nodo inválido: {name}");
+    }
+    Ok(())
+}
+
+/// Extrae el índice `N` de un id de puerto `nicN` (o 0 si no aplica).
+fn idx_nic_index(port_id: &str) -> Option<usize> {
+    port_id.strip_prefix("nic")?.parse::<usize>().ok()
+}
+
+/// Etiqueta 1-based para mostrar la NIC `nicN` como `N+1`.
+fn idx_nic_label(port_id: &str) -> usize {
+    idx_nic_index(port_id).map(|n| n + 1).unwrap_or(1)
+}
+
+/// Genera `count` puertos lógicos; con `nic_based` se numeran como `nicN`,
+/// si no como `p1..pN`. Los puertos de VM llevan `nic = Some(i)`.
+fn logical_ports(count: u32, nic_based: bool) -> Vec<LogicalPort> {
+    (0..count)
+        .map(|i| {
+            let (id, name, nic) = if nic_based {
+                (
+                    format!("nic{i}"),
+                    format!("NIC {}", i + 1),
+                    Some(i as usize),
+                )
+            } else {
+                (format!("p{}", i + 1), format!("Puerto {}", i + 1), None)
+            };
+            LogicalPort {
+                id,
+                name,
+                nic,
+                ifname: None,
+                ipv4: None,
+            }
+        })
+        .collect()
+}
+
+/// Nombres deterministas (máx. 15 chars) para un par veth identificado por
+/// `id` y `prefix`.
+fn veth_names_for(id: &str, prefix: &str) -> (String, String) {
+    let a = fnv1a(format!("{prefix}:{id}:a").as_bytes());
+    let b = fnv1a(format!("{prefix}:{id}:b").as_bytes());
+    (
+        format!("nl{prefix}{:06x}", a % 0x1000000),
+        format!("nl{prefix}{:06x}", b % 0x1000000),
+    )
+}
+
+/// Ejecuta una orden dentro del netns de `pid` y devuelve su stdout.
+fn nsenter_ip(pid: u32, args: &[&str]) -> Result<String> {
+    let pid_s = pid.to_string();
+    let out = Command::new("nsenter")
+        .args(["-t", &pid_s, "-n", "--", "ip"])
+        .args(args)
+        .output()
+        .context("ejecutando nsenter ip")?;
+    if !out.status.success() {
+        bail!(
+            "ip {} (netns {}): {}",
+            args.join(" "),
+            pid,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// Ejecuta un programa dentro del netns de `pid` y falla si devuelve error.
+fn nsenter_run(pid: u32, args: &[&str]) -> Result<()> {
+    let pid_s = pid.to_string();
+    let out = Command::new("nsenter")
+        .args(["-t", &pid_s, "-n", "--"])
+        .args(args)
+        .output()
+        .context("ejecutando nsenter")?;
+    if !out.status.success() {
+        bail!(
+            "{} (netns {}): {}",
+            args.join(" "),
+            pid,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+/// Ejecuta un script `sh -c` dentro del netns de `pid`.
+fn nsenter_sh(pid: u32, script: &str) -> Result<()> {
+    nsenter_run(pid, &["sh", "-c", script])
+}
+
 /// Construye la lista de interfaces del netns (con direcciones, estado, MAC,
 /// master y contadores) marcando los taps como `kind = "tap"`.
 fn collect_ifaces(vms: &HashMap<String, VmRuntime>) -> Result<Vec<Iface>> {
@@ -1221,6 +3412,7 @@ fn collect_ifaces(vms: &HashMap<String, VmRuntime>) -> Result<Vec<Iface>> {
                         .filter(|s| !s.is_empty()),
                     rx_bytes: rx,
                     tx_bytes: tx,
+                    internal: false,
                 },
             );
         }
@@ -1649,6 +3841,122 @@ fn spawn_shell_listener(path: PathBuf, dir: PathBuf) {
             }
         }
     });
+}
+
+/// Crea el socket Unix del shell de un router netns y lo atiende en un hilo.
+fn spawn_router_shell_listener(path: PathBuf, dir: PathBuf, pid: u32) {
+    std::thread::spawn(move || {
+        let _ = fs::remove_file(&path);
+        let listener = match UnixListener::bind(&path) {
+            Ok(l) => l,
+            Err(err) => {
+                tracing::warn!("router shell.sock ({}): {err}", path.display());
+                return;
+            }
+        };
+        for conn in listener.incoming() {
+            match conn {
+                Ok(stream) => {
+                    let dir = dir.clone();
+                    std::thread::spawn(move || handle_router_shell_conn(stream, dir, pid));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+}
+
+/// Atiende el shell de un router: abre una PTY con `nsenter -t pid -n bash`.
+fn handle_router_shell_conn(stream: UnixStream, dir: PathBuf, pid: u32) {
+    {
+        let mut w = &stream;
+        let _ = w.write_all(
+            b"Shell interactiva dentro del netns del router.\r\nEscribe 'exit' para cerrar.\r\n\r\n",
+        );
+    }
+    let env = crate::pty::shell_env("router:\\w\\$ ");
+    let pid_s = pid.to_string();
+    let args = [
+        "-t",
+        pid_s.as_str(),
+        "-n",
+        "--",
+        "bash",
+        "--noprofile",
+        "--norc",
+        "-i",
+    ];
+    let pty = match crate::pty::spawn_shell("nsenter", &args, &env, Some(&dir)) {
+        Ok(p) => p,
+        Err(err) => {
+            let mut w = &stream;
+            let _ =
+                w.write_all(format!("No se pudo iniciar bash del router: {err}\r\n").as_bytes());
+            return;
+        }
+    };
+    let child_pid = pty.child.id() as i32;
+    let mut m_read = match pty.master.try_clone() {
+        Ok(f) => f,
+        Err(_) => return,
+    };
+    let mut m_write = pty.master;
+    let mut s_read = match stream.try_clone() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let s_write = match stream.try_clone() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let ctrl = stream;
+    let ctrl1 = ctrl.try_clone().ok();
+    let ctrl2 = ctrl.try_clone().ok();
+    let t1 = std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match m_read.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let mut w = &s_write;
+                    if w.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        if let Some(c) = ctrl1 {
+            let _ = c.shutdown(Shutdown::Both);
+        }
+    });
+    let t2 = std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match s_read.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if m_write.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        unsafe {
+            libc::kill(child_pid, libc::SIGHUP);
+        }
+        if let Some(c) = ctrl2 {
+            let _ = c.shutdown(Shutdown::Both);
+        }
+    });
+    let mut child = pty.child;
+    let _ = child.wait();
+    let _ = ctrl.shutdown(Shutdown::Both);
+    let _ = t1.join();
+    let _ = t2.join();
 }
 
 /// Atiende una conexión al socket del shell: abre una PTY con `bash` dentro

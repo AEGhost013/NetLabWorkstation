@@ -178,6 +178,23 @@
     });
   };
 
+  /** Abre el shell interactivo dentro del netns de un router ligero. */
+  NL.openRouterShell = (routerName) => {
+    if (!state.currentLabId) {
+      NL.toast('Selecciona un laboratorio', 'err');
+      return null;
+    }
+    const id = state.currentLabId;
+    return termPanel({
+      id: `router:${id}:${routerName}`,
+      title: `Shell del router · ${routerName}`,
+      subtitle: `Netns anidado del router · ${id}`,
+      wsPath: `/ws/labs/${enc(id)}/routers/${enc(routerName)}/shell`,
+      width: 780,
+      height: 450,
+    });
+  };
+
   /* ---------------- shell del host (con confirmación) ---------------- */
 
   /** `true` si la casilla de confirmación para el shell del host está marcada. */

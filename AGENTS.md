@@ -22,12 +22,13 @@ No hay Node/React en el proyecto: el frontend son IIFE que amplían
 
 | Ruta | Responsabilidad |
 |---|---|
-| `src/main.rs` | CLI (`serve`, `preflight`, `supervisor`, `uplink-helper`), arranque y tracing |
+| `src/main.rs` | CLI (`serve`, `preflight`, `mcp`, `supervisor`, `uplink-helper`), arranque y tracing |
 | `src/server.rs` | Axum, rutas REST, WebSockets, auth/CSRF, CSP, assets embebidos |
+| `src/mcp.rs` | Servidor MCP por stdio (JSON-RPC) que traduce herramientas a la API local con el token de sesión |
 | `src/auth.rs` | Token de sesión, caducidad por inactividad y rotación |
-| `src/manager.rs` | Ciclo de vida de labs, RPC al supervisor, ajustes/ISOs, topologías, uplink |
-| `src/supervisor.rs` | Netns, L2, QEMU, QMP, serial, VNC, snapshots y shell del lab |
-| `src/uplink.rs` | Helper root (vía `sudo -n`) para uplink/NAT autorizado |
+| `src/manager.rs` | Ciclo de vida de labs, autoguardado/restauración (`labs/<id>/lab.json`), RPC al supervisor, ajustes/ISOs, topologías, uplink |
+| `src/supervisor.rs` | Netns, L2, QEMU, QMP, serial, VNC, snapshots, shell del lab, nodos lógicos/cables y routers netns |
+| `src/uplink.rs` | Helper root (vía `sudo -n`) para uplink L2/L3 y NAT autorizado |
 | `src/settings.rs` | Ajustes persistentes (`<home>/settings.json`) |
 | `src/pty.rs` | PTY para shell del laboratorio y del host |
 | `src/protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
@@ -40,9 +41,11 @@ No hay Node/React en el proyecto: el frontend son IIFE que amplían
 
 Módulos JS (`assets/`), en orden de carga: `core.js` (estado `window.NL.state`,
 API con token, modales, ISOs), `panels.js` (paneles flotantes),
-`topology.js` (SVG, zoom, posiciones, inspector), `views.js` (tablas, vistas y
-modales), `plugins.js` (vista Plugins), `terminals.js` (xterm/noVNC) y
-`app.js` (orquestación, polling y arranque).
+`topology.js` (SVG, zoom, posiciones, inspector «Bajo el capó»), `logical.js`
+(vista Lógica, nodos, puertos, cables, router netns y modales), `views.js`
+(tablas, vistas y modales), `plugins.js` (vista Plugins), `terminals.js`
+(xterm/noVNC y shell de router) y `app.js` (orquestación, polling, arrastre de
+nodos/puertos y arranque).
 
 ## Reglas de seguridad (no negociables)
 

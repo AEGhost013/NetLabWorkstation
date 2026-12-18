@@ -23,6 +23,9 @@ pub struct UplinkArgs {
     pub lab_id: Option<String>,
     pub host_if: String,
     pub nat: bool,
+    /// Modo L2: deja el extremo del lab sin IP ni ruta por defecto para que el
+    /// supervisor lo conecte al nodo Internet (router, switch o VM).
+    pub l2: bool,
     pub cleanup: bool,
 }
 
@@ -96,31 +99,35 @@ pub fn run(args: UplinkArgs) -> Result<()> {
     )?;
     run_cmd("ip", &["link", "set", &args.host_if, "up"])?;
 
-    // 2. Configurar el extremo dentro del netns del laboratorio.
-    run_cmd(
-        "nsenter",
-        &[
-            "-t",
-            &pid_s,
-            "-n",
-            "ip",
-            "addr",
-            "add",
-            &format!("{lab_ip}/30"),
-            "dev",
-            LAB_IF,
-        ],
-    )?;
-    run_cmd(
-        "nsenter",
-        &["-t", &pid_s, "-n", "ip", "link", "set", LAB_IF, "up"],
-    )?;
-    run_allow_fail(
-        "nsenter",
-        &[
-            "-t", &pid_s, "-n", "ip", "route", "replace", "default", "via", &host_ip,
-        ],
-    );
+    // 2. Configurar el extremo dentro del netns del laboratorio. En modo L2
+    // no se asigna IP ni ruta: el supervisor mueve/esclaviza el extremo según
+    // el cable del nodo Internet.
+    if !args.l2 {
+        run_cmd(
+            "nsenter",
+            &[
+                "-t",
+                &pid_s,
+                "-n",
+                "ip",
+                "addr",
+                "add",
+                &format!("{lab_ip}/30"),
+                "dev",
+                LAB_IF,
+            ],
+        )?;
+        run_cmd(
+            "nsenter",
+            &["-t", &pid_s, "-n", "ip", "link", "set", LAB_IF, "up"],
+        )?;
+        run_allow_fail(
+            "nsenter",
+            &[
+                "-t", &pid_s, "-n", "ip", "route", "replace", "default", "via", &host_ip,
+            ],
+        );
+    }
 
     // 3. Guardar estado para poder limpiar después (aunque el netns muera).
     fs::create_dir_all(STATE_DIR).ok();
@@ -128,7 +135,11 @@ pub fn run(args: UplinkArgs) -> Result<()> {
         "lab_id": lab_id,
         "host_if": args.host_if,
         "octet": octet,
+        "host_ip": host_ip,
+        "lab_ip": lab_ip,
+        "subnet": subnet,
         "nat": args.nat,
+        "l2": args.l2,
     });
     fs::write(format!("{STATE_DIR}/{lab_id}.json"), state.to_string()).ok();
 
@@ -140,13 +151,20 @@ pub fn run(args: UplinkArgs) -> Result<()> {
             let _ = fs::remove_file(format!("{STATE_DIR}/{lab_id}.json"));
             return Err(err);
         }
+    }
+    let mode = if args.l2 {
+        "L2, extremo colocado por el cable Internet"
+    } else {
+        "L3"
+    };
+    if args.nat {
         println!(
-            "uplink listo: {} {host_ip}/30 <-> {LAB_IF} {lab_ip}/30 (NAT a Internet activado)",
+            "uplink listo ({mode}): {} {host_ip}/30 <-> {LAB_IF} {lab_ip}/30 (NAT a Internet activado)",
             args.host_if
         );
     } else {
         println!(
-            "uplink listo: {} {host_ip}/30 <-> {LAB_IF} {lab_ip}/30 (sin NAT: solo host↔lab)",
+            "uplink listo ({mode}): {} {host_ip}/30 <-> {LAB_IF} {lab_ip}/30 (sin NAT: solo host↔lab)",
             args.host_if
         );
     }

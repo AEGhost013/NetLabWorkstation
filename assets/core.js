@@ -35,6 +35,8 @@
     timer: null,
     drag: null,
     positions: {},
+    canvas: 'logical',
+    portPick: null,
     vb: { x: 0, y: 0, w: 820, h: 670 },
     settings: { iso_dir: null },
     isos: { iso_dir: null, isos: [], recent: [], error: null },
