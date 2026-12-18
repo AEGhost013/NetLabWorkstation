@@ -35,7 +35,7 @@ pub struct LabManager {
 /// Archivo de autoguardado dentro del directorio de cada laboratorio.
 const LAB_RECORD_FILE: &str = "lab.json";
 /// Versión del formato de `lab.json` que entiende este backend.
-const LAB_RECORD_VERSION: u32 = 1;
+const LAB_RECORD_VERSION: u32 = 2;
 
 /// Datos de ejecución de un laboratorio que necesitan los plugins.
 #[derive(Debug, Clone)]
@@ -322,7 +322,7 @@ impl LabManager {
             .await?;
         Ok(serde_json::json!({
             "format": "netlab-lab",
-            "version": 1,
+            "version": 2,
             "exported_at": now_secs(),
             "name": name,
             "config": config,
@@ -470,6 +470,9 @@ impl LabManager {
         if self.labs.lock().await.contains_key(&record.id) {
             bail!("el laboratorio ya está cargado");
         }
+        // Limpia un posible uplink huérfano de una ejecución anterior antes de
+        // arrancar el supervisor nuevo (el uplink debe reautorizarse).
+        self.cleanup_uplink(&record.id).await;
         let socket = dir.join("control.sock");
         let log_path = dir.join("supervisor.log");
         let child = spawn_supervisor(&record.id, dir, &socket, &log_path).await?;
@@ -592,7 +595,13 @@ impl LabManager {
 
     /// Autoriza un uplink ejecutando el helper root vía `sudo -n`.
     /// Devuelve la salida del helper (resumen de interfaces creadas).
-    pub async fn uplink(&self, lab_id: &str, nat: bool, host_if: Option<String>) -> Result<String> {
+    pub async fn uplink(
+        &self,
+        lab_id: &str,
+        nat: bool,
+        host_if: Option<String>,
+        l2: bool,
+    ) -> Result<String> {
         let dir = self.lab_dir(lab_id).await?;
         let pid: u32 = std::fs::read_to_string(dir.join("supervisor.pid"))
             .context("el supervisor del laboratorio no está listo")?
@@ -611,6 +620,7 @@ impl LabManager {
         {
             bail!("nombre de interfaz host inválido");
         }
+        let host_if_value = host_if.clone();
         let exe = std::env::current_exe().context("resolviendo el binario actual")?;
         let mut args: Vec<String> = vec![
             "-n".into(),
@@ -626,6 +636,9 @@ impl LabManager {
         if nat {
             args.push("--nat".into());
         }
+        if l2 {
+            args.push("--l2".into());
+        }
         let out = tokio::task::spawn_blocking(move || Command::new("sudo").args(&args).output())
             .await
             .context("ejecutando el helper de uplink")?
@@ -638,7 +651,29 @@ impl LabManager {
                 "uplink no autorizado o falló: {detail}. Instala el helper con sudo ./install.sh (regla sudoers) o ejecuta el helper como root."
             ));
         }
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        let detail = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if l2 {
+            let octet = uplink_octet(lab_id);
+            let info = UplinkInfo {
+                host_if: host_if_value,
+                host_ip: format!("10.213.{octet}.1"),
+                lab_ip: format!("10.213.{octet}.2"),
+                subnet: format!("10.213.{octet}.0/30"),
+                nat,
+            };
+            if let Err(err) = self
+                .request(
+                    lab_id,
+                    Request::SetUplinkInfo { info },
+                    Duration::from_secs(8),
+                )
+                .await
+            {
+                self.cleanup_uplink(lab_id).await;
+                return Err(err).context("aplicando el uplink L2 al laboratorio");
+            }
+        }
+        Ok(detail)
     }
 
     /// Limpia el uplink de un laboratorio si existe (mejor esfuerzo, sin fallar).
@@ -661,15 +696,22 @@ impl LabManager {
 
     /// Apaga ordenadamente todos los supervisores (al detener el backend).
     pub async fn shutdown_all(&self) {
-        let mut labs = self.labs.lock().await;
-        for entry in labs.values_mut() {
-            let _ = rpc(&entry.socket, &Request::Shutdown, Duration::from_secs(2)).await;
-            if entry.child.try_wait().ok().flatten().is_none() {
-                let _ = entry.child.kill();
+        let ids: Vec<String> = {
+            let mut labs = self.labs.lock().await;
+            for entry in labs.values_mut() {
+                let _ = rpc(&entry.socket, &Request::Shutdown, Duration::from_secs(2)).await;
+                if entry.child.try_wait().ok().flatten().is_none() {
+                    let _ = entry.child.kill();
+                }
+                let _ = entry.child.wait();
             }
-            let _ = entry.child.wait();
+            let ids = labs.keys().cloned().collect();
+            labs.clear();
+            ids
+        };
+        for id in ids {
+            self.cleanup_uplink(&id).await;
         }
-        labs.clear();
     }
 }
 
@@ -745,6 +787,17 @@ async fn spawn_supervisor(id: &str, dir: &Path, socket: &Path, log_path: &Path) 
     }
 }
 
+/// Subred determinista /30 asignada al uplink de un laboratorio (coincide con
+/// la fórmula del helper root en `uplink.rs`).
+fn uplink_octet(lab_id: &str) -> u8 {
+    let mut hash: u32 = 0x811c9dc5;
+    for b in lab_id.as_bytes() {
+        hash ^= *b as u32;
+        hash = hash.wrapping_mul(0x01000193);
+    }
+    (hash % 250) as u8 + 1
+}
+
 /// `true` si la petición modifica la topología que se guarda en `lab.json`.
 fn changes_topology(req: &Request) -> bool {
     matches!(
@@ -758,6 +811,15 @@ fn changes_topology(req: &Request) -> bool {
             | Request::DelVm { .. }
             | Request::AttachVm { .. }
             | Request::SetVmIso { .. }
+            | Request::CreateNode { .. }
+            | Request::DeleteNode { .. }
+            | Request::ConnectCable { .. }
+            | Request::DisconnectCable { .. }
+            | Request::SetPositions { .. }
+            | Request::ConfigureRouter { .. }
+            | Request::SetMaster { .. }
+            | Request::SetUplinkInfo { .. }
+            | Request::RestoreLogical { .. }
     )
 }
 
@@ -815,8 +877,17 @@ async fn apply_config_to_socket(socket: &Path, config: &LabConfig) -> Result<Vec
     }
 
     let mut warnings = Vec::new();
+    // Con topología lógica persistida (v2), las NICs se reconectan al
+    // reproducir los cables; se crean sin bridge para no duplicar primitivas.
+    let restore_logical_cables = !config.logical.nodes.is_empty();
     for vm in &config.vms {
         let mut spec = vm.clone();
+        if restore_logical_cables {
+            spec.bridge.clear();
+            for nic in &mut spec.nics {
+                nic.bridge.clear();
+            }
+        }
         if let Some(iso) = spec.iso.clone() {
             if !Path::new(&iso).is_file() {
                 warnings.push(format!(
@@ -830,6 +901,17 @@ async fn apply_config_to_socket(socket: &Path, config: &LabConfig) -> Result<Vec
             warnings.push(format!("VM {}: {err}", spec.name));
         }
     }
+    // Restaura nodos lógicos, cables, layout y routers netns. Un laboratorio
+    // exportado con la versión 1 (sin `logical`) se sintetiza desde las NICs.
+    rpc(
+        socket,
+        &Request::RestoreLogical {
+            logical: config.logical.clone(),
+        },
+        timeout,
+    )
+    .await
+    .context("restaurando topología lógica")?;
     Ok(warnings)
 }
 
@@ -954,6 +1036,8 @@ mod tests {
             mac: None,
             nics: Vec::new(),
             cloud_init: None,
+            role: String::new(),
+            subtype: String::new(),
         };
         for req in [
             Request::AddBridge { name: "b".into() },

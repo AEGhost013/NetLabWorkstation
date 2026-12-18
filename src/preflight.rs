@@ -1,8 +1,9 @@
 //! Comprobaciones previas del entorno (`preflight` y `GET /api/preflight`).
 //!
 //! Verifica que estén las capacidades que necesita la app: `unshare` con user
-//! namespaces, L2 aislado (bridge/veth/VLAN), KVM, TAP/TUN, QEMU, qemu-img,
-//! xorriso (opcional), módulos del kernel e `ip`. No modifica el sistema.
+//! namespaces, L2 aislado (bridge/veth/VLAN), netns anidado y `nsenter` para
+//! routers netns, KVM, TAP/TUN, QEMU, qemu-img, xorriso (opcional), módulos del
+//! kernel e `ip`. No modifica el sistema.
 
 use serde::Serialize;
 use std::path::Path;
@@ -84,6 +85,30 @@ pub fn run_checks() -> Vec<Check> {
             "bridge, veth y VLAN 802.1Q creados dentro del netns".into()
         } else {
             l2.1
+        },
+        required: true,
+    });
+
+    let nested = cmd("unshare", &["-Urnm", "unshare", "-n", "true"]);
+    checks.push(Check {
+        name: "Netns anidado (router netns)".into(),
+        ok: nested.0,
+        detail: if nested.0 {
+            "unshare -n funciona dentro del netns del laboratorio".into()
+        } else {
+            nested.1
+        },
+        required: true,
+    });
+
+    let nsenter = cmd("nsenter", &["--version"]);
+    checks.push(Check {
+        name: "nsenter".into(),
+        ok: nsenter.0,
+        detail: if nsenter.0 {
+            first_line(&nsenter.1)
+        } else {
+            "nsenter no encontrado (necesario para routers netns y plugins)".into()
         },
         required: true,
     });

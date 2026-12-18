@@ -30,6 +30,7 @@ use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -134,6 +135,24 @@ fn router(state: Arc<AppState>) -> Router {
             post(restore_topology_snapshot),
         )
         .route("/api/labs/{id}/uplink", post(create_uplink))
+        .route("/api/labs/{id}/nodes", post(create_node))
+        .route("/api/labs/{id}/nodes/{node}", delete_route(delete_node))
+        .route("/api/labs/{id}/nodes/{node}/ports", post(add_node_port))
+        .route(
+            "/api/labs/{id}/nodes/{node}/ports/{port}",
+            delete_route(delete_node_port),
+        )
+        .route("/api/labs/{id}/nodes/{node}/config", post(configure_router))
+        .route("/api/labs/{id}/cables", post(connect_cable))
+        .route(
+            "/api/labs/{id}/cables/{cable}",
+            delete_route(disconnect_cable),
+        )
+        .route("/api/labs/{id}/layout", post(set_layout))
+        .route(
+            "/api/labs/{id}/interfaces/{iface}/master",
+            post(set_interface_master),
+        )
         .route("/api/labs/{id}/bridges", post(add_bridge))
         .route("/api/labs/{id}/bridges/{name}", delete_route(delete_bridge))
         .route("/api/labs/{id}/links", post(add_link))
@@ -160,6 +179,7 @@ fn router(state: Arc<AppState>) -> Router {
             delete_route(delete_snapshot),
         )
         .route("/ws/labs/{id}/shell", get(ws_lab_shell))
+        .route("/ws/labs/{id}/routers/{name}/shell", get(ws_router_shell))
         .route("/ws/labs/{id}/vms/{name}/serial", get(ws_vm_serial))
         .route("/ws/labs/{id}/vms/{name}/vnc", get(ws_vm_vnc))
         .route("/ws/host/shell", get(ws_host_shell))
@@ -718,6 +738,9 @@ struct UplinkBody {
     #[serde(default)]
     nat: bool,
     host_if: Option<String>,
+    /// Modo L2 (por defecto se conserva el flujo L3 histórico).
+    #[serde(default)]
+    l2: bool,
 }
 
 async fn create_uplink(
@@ -728,7 +751,7 @@ async fn create_uplink(
     app.auth.touch();
     require_id(&id)?;
     let nat = body.nat;
-    match app.manager.uplink(&id, nat, body.host_if).await {
+    match app.manager.uplink(&id, nat, body.host_if, body.l2).await {
         Ok(detail) => {
             let _ = app
                 .manager
@@ -760,6 +783,174 @@ async fn create_uplink(
             Err(err.into())
         }
     }
+}
+
+/* ---------------- topología lógica, cables y routers ---------------- */
+
+async fn create_node(
+    State(app): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(spec): Json<NodeCreateRequest>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(&id, Request::CreateNode { spec }, ACTION_TIMEOUT)
+        .await?;
+    Ok(Json(value))
+}
+
+async fn delete_node(
+    State(app): State<Arc<AppState>>,
+    Path((id, node)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(&id, Request::DeleteNode { id: node }, ACTION_TIMEOUT)
+        .await?;
+    Ok(Json(value))
+}
+
+async fn add_node_port(
+    State(app): State<Arc<AppState>>,
+    Path((id, node)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(&id, Request::AddNodePort { node }, ACTION_TIMEOUT)
+        .await?;
+    Ok(Json(value))
+}
+
+async fn delete_node_port(
+    State(app): State<Arc<AppState>>,
+    Path((id, node, port)): Path<(String, String, String)>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(&id, Request::DelNodePort { node, port }, ACTION_TIMEOUT)
+        .await?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+struct RouterConfigBody {
+    config: RouterConfig,
+    #[serde(default)]
+    ports: Vec<RouterPortConfig>,
+}
+
+async fn configure_router(
+    State(app): State<Arc<AppState>>,
+    Path((id, node)): Path<(String, String)>,
+    Json(body): Json<RouterConfigBody>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(
+            &id,
+            Request::ConfigureRouter {
+                name: node,
+                config: body.config,
+                ports: body.ports,
+            },
+            ACTION_TIMEOUT,
+        )
+        .await?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+struct CableBody {
+    a: CableEndpoint,
+    b: CableEndpoint,
+}
+
+async fn connect_cable(
+    State(app): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<CableBody>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(
+            &id,
+            Request::ConnectCable {
+                a: body.a,
+                b: body.b,
+            },
+            ACTION_TIMEOUT,
+        )
+        .await?;
+    Ok(Json(value))
+}
+
+async fn disconnect_cable(
+    State(app): State<Arc<AppState>>,
+    Path((id, cable)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(&id, Request::DisconnectCable { id: cable }, ACTION_TIMEOUT)
+        .await?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+struct LayoutBody {
+    view: String,
+    positions: HashMap<String, Position>,
+}
+
+async fn set_layout(
+    State(app): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<LayoutBody>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(
+            &id,
+            Request::SetPositions {
+                view: body.view,
+                positions: body.positions,
+            },
+            Duration::from_secs(10),
+        )
+        .await?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+struct MasterBody {
+    master: Option<String>,
+}
+
+async fn set_interface_master(
+    State(app): State<Arc<AppState>>,
+    Path((id, iface)): Path<(String, String)>,
+    Json(body): Json<MasterBody>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(
+            &id,
+            Request::SetMaster {
+                iface,
+                master: body.master,
+            },
+            ACTION_TIMEOUT,
+        )
+        .await?;
+    Ok(Json(value))
 }
 
 /* ---------------- bridges, veth, VLANs ---------------- */
@@ -1104,6 +1295,19 @@ async fn delete_snapshot(
 
 /* ---------------- backup de disco (qcow2) ---------------- */
 
+/// `true` si el nombre es seguro como componente de ruta (sin `/` ni `..`).
+fn safe_component(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && !name.contains('/')
+        && !name.contains("..")
+        && name != "."
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+}
+
 fn safe_vm(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 24
@@ -1231,6 +1435,33 @@ async fn ws_lab_shell(
     };
     ws.on_upgrade(move |socket| async move {
         bridge_unix(socket, dir.join("shell.sock"), app).await;
+    })
+}
+
+/// WebSocket del shell interactivo dentro del netns de un router.
+async fn ws_router_shell(
+    ws: WebSocketUpgrade,
+    State(app): State<Arc<AppState>>,
+    Path((id, name)): Path<(String, String)>,
+) -> Response {
+    if require_id(&id).is_err() || !safe_component(&name) {
+        return (StatusCode::BAD_REQUEST, "parámetros inválidos").into_response();
+    }
+    app.auth.touch();
+    let dir = match app.manager.lab_dir(&id).await {
+        Ok(d) => d,
+        Err(err) => return (StatusCode::NOT_FOUND, err.to_string()).into_response(),
+    };
+    let sock = dir.join("routers").join(&name).join("shell.sock");
+    if !sock.exists() {
+        return (
+            StatusCode::CONFLICT,
+            "el router netns no está en ejecución (shell no disponible)",
+        )
+            .into_response();
+    }
+    ws.on_upgrade(move |socket| async move {
+        bridge_unix(socket, sock, app).await;
     })
 }
 

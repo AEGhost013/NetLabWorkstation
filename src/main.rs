@@ -93,6 +93,10 @@ enum Command {
         host_if: String,
         #[arg(long)]
         nat: bool,
+        /// Modo L2: no asigna IP ni ruta en el netns del laboratorio; el
+        /// supervisor coloca el extremo según el cable del nodo Internet.
+        #[arg(long)]
+        l2: bool,
         #[arg(long)]
         cleanup: bool,
     },
@@ -155,12 +159,14 @@ async fn main() -> anyhow::Result<()> {
             lab_id,
             host_if,
             nat,
+            l2,
             cleanup,
         } => uplink::run(uplink::UplinkArgs {
             lab_pid,
             lab_id,
             host_if,
             nat,
+            l2,
             cleanup,
         }),
     }

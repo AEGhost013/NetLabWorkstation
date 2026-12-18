@@ -117,7 +117,7 @@ fn initialize_result(params: &Value) -> Value {
             "name": "netlab-workstation",
             "version": env!("CARGO_PKG_VERSION")
         },
-        "instructions": "Administra NetLab Workstation: crea laboratorios aislados, bridges, veth, VLAN 802.1Q, VMs QEMU/KVM, instantáneas, uplink autorizado y plugins locales. Las acciones destructivas o con privilegios (borrar laboratorios/VMs, uplink) requieren confirmación explícita del usuario. La API solo escucha en 127.0.0.1 y el backend `serve` debe estar en marcha."
+        "instructions": "Administra NetLab Workstation: crea laboratorios aislados, bridges, veth, VLAN 802.1Q, VMs QEMU/KVM, instantáneas, uplink autorizado y plugins locales. Las acciones destructivas o con privilegios (borrar laboratorios/VMs/nodos/cables, uplink) requieren confirmación explícita del usuario. La API solo escucha en 127.0.0.1 y el backend `serve` debe estar en marcha."
     })
 }
 
@@ -417,8 +417,96 @@ fn tools() -> Vec<Value> {
             "inputSchema": schema(json!({
                 "lab_id": lab_id,
                 "nat": { "type": "boolean", "description": "Activar NAT (masquerade) del laboratorio" },
-                "host_if": { "type": "string", "description": "Interfaz del host para el uplink (opcional)" }
+                "host_if": { "type": "string", "description": "Interfaz del host para el uplink (opcional)" },
+                "l2": { "type": "boolean", "description": "Modo L2: sin IP ni ruta dentro del lab; el supervisor coloca el extremo según el cable del nodo Internet (por defecto false, flujo L3 histórico)" }
             }), &["lab_id"])
+        }),
+        json!({
+            "name": "netlab_create_node",
+            "description": "Crea un nodo lógico (equipment/router/switch/internet) y su primitiva real: VM QEMU/KVM, router netns Linux, switch bridge o uplink autorizado. kind: equipment|router|switch|internet; backend: vm|netns|bridge|uplink.",
+            "inputSchema": schema(json!({
+                "lab_id": lab_id,
+                "name": { "type": "string", "description": "Nombre del nodo" },
+                "kind": { "type": "string", "enum": ["equipment", "router", "switch", "internet"] },
+                "backend": { "type": "string", "enum": ["vm", "netns", "bridge", "uplink"] },
+                "subtype": { "type": "string", "description": "pc, server, cloud, vm, netns, bridge..." },
+                "ports": { "type": "integer", "minimum": 1, "maximum": 32, "description": "Puertos/NICs iniciales" },
+                "x": { "type": "number" },
+                "y": { "type": "number" },
+                "vm": { "type": "object", "description": "Parámetros VmSpec para backend vm (memory_mb, cpus, disk_gb, iso, cloud_init)" }
+            }), &["lab_id", "name", "kind", "backend"])
+        }),
+        json!({
+            "name": "netlab_delete_node",
+            "description": "Elimina un nodo lógico, sus cables y su primitiva. Acción destructiva: confirmar con el usuario.",
+            "inputSchema": schema(json!({
+                "lab_id": lab_id,
+                "node": { "type": "string", "description": "Id del nodo lógico (vm:nombre, rt:nombre, br:nombre, inet:internet)" }
+            }), &["lab_id", "node"])
+        }),
+        json!({
+            "name": "netlab_add_node_port",
+            "description": "Añade un puerto/NIC lógica a un switch, router netns o VM detenida.",
+            "inputSchema": schema(json!({
+                "lab_id": lab_id,
+                "node": { "type": "string", "description": "Id del nodo lógico" }
+            }), &["lab_id", "node"])
+        }),
+        json!({
+            "name": "netlab_delete_node_port",
+            "description": "Quita un puerto/NIC lógica liberada (sin cables) de un nodo.",
+            "inputSchema": schema(json!({
+                "lab_id": lab_id,
+                "node": { "type": "string", "description": "Id del nodo lógico" },
+                "port": { "type": "string", "description": "Id del puerto/NIC" }
+            }), &["lab_id", "node", "port"])
+        }),
+        json!({
+            "name": "netlab_connect_cable",
+            "description": "Conecta dos puertos lógicos y materializa el cable (tap al bridge, veth, bridge auxiliar o extremo uplink). Usa puerto \"auto\" para el primer puerto libre del nodo.",
+            "inputSchema": schema(json!({
+                "lab_id": lab_id,
+                "a_node": { "type": "string", "description": "Id del nodo origen" },
+                "a_port": { "type": "string", "description": "Puerto/NIC origen (p1, nic0, uplink...)" },
+                "b_node": { "type": "string", "description": "Id del nodo destino" },
+                "b_port": { "type": "string", "description": "Puerto/NIC destino o auto" }
+            }), &["lab_id", "a_node", "a_port", "b_node", "b_port"])
+        }),
+        json!({
+            "name": "netlab_disconnect_cable",
+            "description": "Desconecta y elimina un cable lógico y sus primitivas asociadas.",
+            "inputSchema": schema(json!({
+                "lab_id": lab_id,
+                "cable": { "type": "string", "description": "Id del cable lógico" }
+            }), &["lab_id", "cable"])
+        }),
+        json!({
+            "name": "netlab_set_nodes_layout",
+            "description": "Guarda posiciones de nodos de una vista (logical o hood) en el servidor.",
+            "inputSchema": schema(json!({
+                "lab_id": lab_id,
+                "view": { "type": "string", "enum": ["logical", "hood"] },
+                "positions": { "type": "object", "description": "Mapa id/key -> {x, y}" }
+            }), &["lab_id", "view", "positions"])
+        }),
+        json!({
+            "name": "netlab_configure_router",
+            "description": "Configura un router netns: IPv4 por puerto, forwarding, gateway por defecto y NAT opcional.",
+            "inputSchema": schema(json!({
+                "lab_id": lab_id,
+                "name": { "type": "string", "description": "Nombre real del router netns" },
+                "config": { "type": "object", "description": "RouterConfig: forwarding, nat, default_gateway, wan_port" },
+                "ports": { "type": "array", "description": "Lista de {id, ipv4}" }
+            }), &["lab_id", "name", "config"])
+        }),
+        json!({
+            "name": "netlab_set_interface_master",
+            "description": "Esclaviza una interfaz del netns a un bridge (master string) o la libera (master null).",
+            "inputSchema": schema(json!({
+                "lab_id": lab_id,
+                "iface": { "type": "string", "description": "Interfaz del netns" },
+                "master": { "type": ["string", "null"], "description": "Bridge destino o null" }
+            }), &["lab_id", "iface"])
         }),
         json!({
             "name": "netlab_list_plugins",
@@ -776,7 +864,10 @@ fn call_tool(name: &str, args: &Value, client: &ApiClient) -> Result<String, Too
         }
         "netlab_create_uplink" => {
             let lab = req_str(args, "lab_id")?;
-            let mut body = json!({ "nat": opt_bool(args, "nat", false) });
+            let mut body = json!({
+                "nat": opt_bool(args, "nat", false),
+                "l2": opt_bool(args, "l2", false)
+            });
             if let Some(host_if) = args.get("host_if").and_then(Value::as_str) {
                 body["host_if"] = json!(host_if);
             }
@@ -784,6 +875,122 @@ fn call_tool(name: &str, args: &Value, client: &ApiClient) -> Result<String, Too
                 "POST",
                 format!("/api/labs/{}/uplink", enc(&lab)),
                 Some(body),
+            )
+        }
+        "netlab_create_node" => {
+            let lab = req_str(args, "lab_id")?;
+            let mut body = body_without(args, &["lab_id"]);
+            let kind = req_str(&body, "kind")?;
+            let backend = req_str(&body, "backend")?;
+            for (field, allowed) in [
+                ("kind", &["equipment", "router", "switch", "internet"][..]),
+                ("backend", &["vm", "netns", "bridge", "uplink"][..]),
+            ] {
+                let value = if field == "kind" { &kind } else { &backend };
+                if !allowed.contains(&value.as_str()) {
+                    return Err(ToolError::Failed(format!(
+                        "valor inválido para {field}: {value}"
+                    )));
+                }
+            }
+            body["kind"] = json!(kind);
+            body["backend"] = json!(backend);
+            api("POST", format!("/api/labs/{}/nodes", enc(&lab)), Some(body))
+        }
+        "netlab_delete_node" => {
+            let lab = req_str(args, "lab_id")?;
+            let node = req_str(args, "node")?;
+            api(
+                "DELETE",
+                format!("/api/labs/{}/nodes/{}", enc(&lab), enc(&node)),
+                None,
+            )
+        }
+        "netlab_add_node_port" => {
+            let lab = req_str(args, "lab_id")?;
+            let node = req_str(args, "node")?;
+            api(
+                "POST",
+                format!("/api/labs/{}/nodes/{}/ports", enc(&lab), enc(&node)),
+                Some(json!({})),
+            )
+        }
+        "netlab_delete_node_port" => {
+            let lab = req_str(args, "lab_id")?;
+            let node = req_str(args, "node")?;
+            let port = req_str(args, "port")?;
+            api(
+                "DELETE",
+                format!(
+                    "/api/labs/{}/nodes/{}/ports/{}",
+                    enc(&lab),
+                    enc(&node),
+                    enc(&port)
+                ),
+                None,
+            )
+        }
+        "netlab_connect_cable" => {
+            let lab = req_str(args, "lab_id")?;
+            let a_node = req_str(args, "a_node")?;
+            let a_port = req_str(args, "a_port")?;
+            let b_node = req_str(args, "b_node")?;
+            let b_port = req_str(args, "b_port")?;
+            let body = json!({
+                "a": { "node": a_node, "port": a_port },
+                "b": { "node": b_node, "port": b_port }
+            });
+            api(
+                "POST",
+                format!("/api/labs/{}/cables", enc(&lab)),
+                Some(body),
+            )
+        }
+        "netlab_disconnect_cable" => {
+            let lab = req_str(args, "lab_id")?;
+            let cable = req_str(args, "cable")?;
+            api(
+                "DELETE",
+                format!("/api/labs/{}/cables/{}", enc(&lab), enc(&cable)),
+                None,
+            )
+        }
+        "netlab_set_nodes_layout" => {
+            let lab = req_str(args, "lab_id")?;
+            let view = req_str(args, "view")?;
+            if view != "logical" && view != "hood" {
+                return Err(ToolError::Failed("view debe ser logical o hood".into()));
+            }
+            let positions = args.get("positions").cloned().ok_or_else(|| {
+                ToolError::Failed("falta el argumento obligatorio «positions»".into())
+            })?;
+            api(
+                "POST",
+                format!("/api/labs/{}/layout", enc(&lab)),
+                Some(json!({ "view": view, "positions": positions })),
+            )
+        }
+        "netlab_configure_router" => {
+            let lab = req_str(args, "lab_id")?;
+            let name_router = req_str(args, "name")?;
+            let config = args.get("config").cloned().ok_or_else(|| {
+                ToolError::Failed("falta el argumento obligatorio «config»".into())
+            })?;
+            let ports = args.get("ports").cloned().unwrap_or_else(|| json!([]));
+            api(
+                "POST",
+                format!("/api/labs/{}/nodes/{}/config", enc(&lab), enc(&name_router)),
+                Some(json!({ "config": config, "ports": ports })),
+            )
+        }
+        "netlab_set_interface_master" => {
+            let lab = req_str(args, "lab_id")?;
+            let iface = req_str(args, "iface")?;
+            let master = args.get("master").cloned().unwrap_or(Value::Null);
+            api(
+                "POST",
+                format!("/api/labs/{}/interfaces/{}/master", enc(&lab), enc(&iface)),
+                Some(json!({ "master": master })),
             )
         }
         "netlab_list_plugins" => api("GET", "/api/plugins".into(), None),
@@ -1028,6 +1235,8 @@ mod tests {
         let tools = resp["result"]["tools"].as_array().expect("array tools");
         assert!(tools.iter().any(|t| t["name"] == "netlab_create_lab"));
         assert!(tools.iter().any(|t| t["name"] == "netlab_add_vm"));
+        assert!(tools.iter().any(|t| t["name"] == "netlab_create_node"));
+        assert!(tools.iter().any(|t| t["name"] == "netlab_connect_cable"));
         assert!(tools.iter().any(|t| t["name"] == "netlab_run_plugin"));
         for tool in tools {
             assert!(tool["name"].is_string());
