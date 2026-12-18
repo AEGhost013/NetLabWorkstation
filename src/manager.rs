@@ -5,6 +5,10 @@
 //! vive en su propio user+net namespace. El backend no toca la red del host:
 //! solo habla con el supervisor por un socket Unix (`control.sock`) usando
 //! JSON por línea, y para el uplink invoca el helper privilegiado vía sudo.
+//!
+//! Los laboratorios se autoguardan en `<home>/labs/<id>/lab.json` tras cada
+//! cambio de topología; al arrancar el backend se restauran automáticamente
+//! (red y VMs, con los discos existentes y las VMs detenidas).
 
 use crate::protocol::*;
 use crate::settings::{self, IsoListing, Settings};
@@ -12,6 +16,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -24,7 +29,13 @@ pub struct LabManager {
     home: PathBuf,
     labs: Mutex<HashMap<String, LabEntry>>,
     settings: Mutex<Settings>,
+    persist: Mutex<()>,
 }
+
+/// Archivo de autoguardado dentro del directorio de cada laboratorio.
+const LAB_RECORD_FILE: &str = "lab.json";
+/// Versión del formato de `lab.json` que entiende este backend.
+const LAB_RECORD_VERSION: u32 = 1;
 
 /// Datos de ejecución de un laboratorio que necesitan los plugins.
 #[derive(Debug, Clone)]
@@ -42,6 +53,26 @@ struct LabEntry {
     socket: PathBuf,
     child: Child,
     created_at: u64,
+}
+
+fn default_record_version() -> u32 {
+    LAB_RECORD_VERSION
+}
+
+/// Representación persistida de un laboratorio (`lab.json`). Guarda solo la
+/// topología lógica y metadatos; los discos qcow2 y snapshots viven aparte.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct LabRecord {
+    #[serde(default = "default_record_version")]
+    version: u32,
+    id: String,
+    name: String,
+    #[serde(default)]
+    created_at: u64,
+    #[serde(default)]
+    saved_at: u64,
+    #[serde(default)]
+    config: LabConfig,
 }
 
 /// Instantánea persistida de la topología lógica de un laboratorio.
@@ -74,6 +105,7 @@ impl LabManager {
             home,
             labs: Mutex::new(HashMap::new()),
             settings: Mutex::new(loaded),
+            persist: Mutex::new(()),
         })
     }
 
@@ -179,6 +211,7 @@ impl LabManager {
                 created_at: summary.created_at,
             },
         );
+        self.autosave_lab(&id).await;
         Ok(summary)
     }
 
@@ -199,7 +232,11 @@ impl LabManager {
             }
             entry.socket.clone()
         };
-        rpc(&socket, &request, timeout).await
+        let result = rpc(&socket, &request, timeout).await;
+        if result.is_ok() && changes_topology(&request) {
+            self.autosave_lab(lab_id).await;
+        }
+        result
     }
 
     /// Estado completo del laboratorio (interfaces, bridges, VMs, auditoría).
@@ -300,81 +337,184 @@ impl LabManager {
         config: &LabConfig,
     ) -> Result<(LabSummary, Vec<String>)> {
         let summary = self.create(name).await?;
-        if let Err(err) = self.replay_topology(&summary.id, config).await {
-            let _ = self.delete(&summary.id).await;
-            return Err(err);
-        }
-
-        let mut warnings: Vec<String> = Vec::new();
-        for vm in &config.vms {
-            let mut spec = vm.clone();
-            if let Some(iso) = spec.iso.clone() {
-                if !Path::new(&iso).is_file() {
-                    warnings.push(format!(
-                        "VM {}: la ISO {iso} no existe; se creó sin ISO",
-                        spec.name
-                    ));
-                    spec.iso = None;
-                }
+        let Some(socket) = self
+            .labs
+            .lock()
+            .await
+            .get(&summary.id)
+            .map(|entry| entry.socket.clone())
+        else {
+            bail!("laboratorio no encontrado");
+        };
+        match apply_config_to_socket(&socket, config).await {
+            Ok(warnings) => {
+                self.autosave_lab(&summary.id).await;
+                Ok((summary, warnings))
             }
-            if let Err(err) = self
-                .request(
-                    &summary.id,
-                    Request::AddVm { spec: spec.clone() },
-                    Duration::from_secs(20),
-                )
-                .await
-            {
-                warnings.push(format!("VM {}: {err}", spec.name));
+            Err(err) => {
+                let _ = self.delete(&summary.id).await;
+                Err(err)
             }
         }
-        Ok((summary, warnings))
     }
 
-    /// Recrea bridges, veth y VLAN de una topología exportada. Los bridges
-    /// `lab0` ya existen en todo laboratorio, así que se omiten.
-    async fn replay_topology(&self, lab_id: &str, config: &LabConfig) -> Result<()> {
-        let timeout = Duration::from_secs(20);
-        for bridge in &config.bridges {
-            if bridge == "lab0" {
+    /* ---------------- autoguardado y restauración ---------------- */
+
+    /// Escribe `lab.json` tras un cambio de topología; los fallos solo se
+    /// registran en el log para no romper la operación solicitada.
+    async fn autosave_lab(&self, lab_id: &str) {
+        if let Err(err) = self.try_autosave_lab(lab_id).await {
+            tracing::warn!("no se pudo autoguardar el laboratorio {lab_id}: {err:#}");
+        }
+    }
+
+    async fn try_autosave_lab(&self, lab_id: &str) -> Result<()> {
+        let _guard = self.persist.lock().await;
+        let (name, dir, created_at, socket) = {
+            let mut labs = self.labs.lock().await;
+            let entry = labs
+                .get_mut(lab_id)
+                .ok_or_else(|| anyhow!("laboratorio no encontrado"))?;
+            if entry.child.try_wait().ok().flatten().is_some() {
+                bail!("el supervisor del laboratorio no está en ejecución");
+            }
+            (
+                entry.name.clone(),
+                entry.dir.clone(),
+                entry.created_at,
+                entry.socket.clone(),
+            )
+        };
+        // RPC directo (no `self.request`) para no crear recursión async.
+        let value = rpc(&socket, &Request::Config, Duration::from_secs(10)).await?;
+        let config: LabConfig =
+            serde_json::from_value(value).context("configuración del laboratorio inválida")?;
+        let record = LabRecord {
+            version: LAB_RECORD_VERSION,
+            id: lab_id.to_string(),
+            name,
+            created_at,
+            saved_at: now_secs(),
+            config,
+        };
+        write_lab_record(&dir, &record)
+    }
+
+    /// Restaura los laboratorios guardados en `<home>/labs/*/lab.json`.
+    ///
+    /// Se llama una vez al arrancar el backend. Cada laboratorio recupera su
+    /// mismo id, nombre, topología L2 y VMs (con los discos qcow2 existentes),
+    /// pero las VMs se restauran detenidas. Un laboratorio que falle no impide
+    /// restaurar los demás ni borra su `lab.json` para reintentar más adelante.
+    pub async fn restore_saved(&self) {
+        let labs_dir = self.home.join("labs");
+        let Ok(entries) = std::fs::read_dir(&labs_dir) else {
+            return;
+        };
+        let mut pending: Vec<(PathBuf, LabRecord)> = Vec::new();
+        for dir in entries.flatten().map(|e| e.path()) {
+            if !dir.is_dir() {
                 continue;
             }
-            self.request(
-                lab_id,
-                Request::AddBridge {
-                    name: bridge.clone(),
-                },
-                timeout,
-            )
-            .await
-            .with_context(|| format!("creando bridge {bridge}"))?;
+            let path = dir.join(LAB_RECORD_FILE);
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            match serde_json::from_slice::<LabRecord>(&bytes) {
+                Ok(record) => pending.push((dir, record)),
+                Err(err) => tracing::warn!("lab.json inválido en {}: {err}", dir.display()),
+            }
         }
-        for veth in &config.veths {
-            self.request(
-                lab_id,
-                Request::AddVeth {
-                    name: veth.name.clone(),
-                    peer: veth.peer.clone(),
-                },
-                timeout,
-            )
-            .await
-            .with_context(|| format!("creando veth {}<->{}", veth.name, veth.peer))?;
+        pending.sort_by(|(_, a), (_, b)| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let mut restored = 0usize;
+        for (dir, record) in pending {
+            match self.restore_one(&dir, &record).await {
+                Ok(warnings) => {
+                    restored += 1;
+                    for warning in warnings {
+                        tracing::warn!("laboratorio {}: {warning}", record.id);
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!("no se pudo restaurar el laboratorio {}: {err:#}", record.id);
+                }
+            }
         }
-        for vlan in &config.vlans {
-            self.request(
-                lab_id,
-                Request::AddVlan {
-                    parent: vlan.parent.clone(),
-                    id: vlan.id,
-                    name: vlan.name.clone(),
-                },
-                timeout,
-            )
-            .await
-            .with_context(|| format!("creando VLAN {}.{}", vlan.parent, vlan.id))?;
+        if restored > 0 {
+            tracing::info!("{restored} laboratorio(s) restaurado(s) desde disco");
         }
-        Ok(())
+    }
+
+    async fn restore_one(&self, dir: &Path, record: &LabRecord) -> Result<Vec<String>> {
+        if record.version > LAB_RECORD_VERSION {
+            bail!(
+                "lab.json con versión {} no soportada (máx. {LAB_RECORD_VERSION})",
+                record.version
+            );
+        }
+        if !valid_lab_id(&record.id) {
+            bail!("id de laboratorio inválido en lab.json");
+        }
+        let dir_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if dir_name != record.id {
+            bail!("el id de lab.json no coincide con la carpeta {dir_name}");
+        }
+        let name = record.name.trim();
+        if name.is_empty() || name.len() > 48 || name.chars().any(|c| c.is_control()) {
+            bail!("nombre de laboratorio inválido en lab.json");
+        }
+        if self.labs.lock().await.contains_key(&record.id) {
+            bail!("el laboratorio ya está cargado");
+        }
+        let socket = dir.join("control.sock");
+        let log_path = dir.join("supervisor.log");
+        let child = spawn_supervisor(&record.id, dir, &socket, &log_path).await?;
+        self.labs.lock().await.insert(
+            record.id.clone(),
+            LabEntry {
+                name: name.to_string(),
+                dir: dir.to_path_buf(),
+                socket: socket.clone(),
+                child,
+                created_at: record.created_at,
+            },
+        );
+
+        // Se reproduce con RPC directo (no `self.request`) para no reescribir
+        // `lab.json` a medias si la restauración falla.
+        match apply_config_to_socket(&socket, &record.config).await {
+            Ok(warnings) => {
+                if !warnings.is_empty() {
+                    let detail = warnings.join("; ");
+                    let _ = rpc(
+                        &socket,
+                        &Request::Record {
+                            action: "restaurar".into(),
+                            ok: false,
+                            detail,
+                        },
+                        Duration::from_secs(3),
+                    )
+                    .await;
+                }
+                Ok(warnings)
+            }
+            Err(err) => {
+                let entry = self.labs.lock().await.remove(&record.id);
+                if let Some(mut entry) = entry {
+                    let _ = rpc(&entry.socket, &Request::Shutdown, Duration::from_secs(2)).await;
+                    if entry.child.try_wait().ok().flatten().is_none() {
+                        let _ = entry.child.kill();
+                    }
+                    let _ = entry.child.wait();
+                }
+                Err(err)
+            }
+        }
     }
 
     /* ---------------- instantáneas de topología ---------------- */
@@ -553,6 +693,11 @@ async fn spawn_supervisor(id: &str, dir: &Path, socket: &Path, log_path: &Path) 
         .write(true)
         .open(log_path)?;
 
+    // Un supervisor huérfano de un backend anterior puede seguir escuchando en
+    // este socket (caída con SIGKILL). Se desenlaza antes de lanzar el nuevo
+    // para que el `Ping` de arranque no lo confunda con el proceso recién creado.
+    let _ = std::fs::remove_file(socket);
+
     let exe = std::env::current_exe().context("resolviendo el binario actual")?;
     let mut cmd = Command::new("unshare");
     cmd.args(["-Urnm", "--fork", "--kill-child"])
@@ -598,6 +743,114 @@ async fn spawn_supervisor(id: &str, dir: &Path, socket: &Path, log_path: &Path) 
             }
         }
     }
+}
+
+/// `true` si la petición modifica la topología que se guarda en `lab.json`.
+fn changes_topology(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::AddBridge { .. }
+            | Request::DelBridge { .. }
+            | Request::AddVeth { .. }
+            | Request::AddVlan { .. }
+            | Request::DelLink { .. }
+            | Request::AddVm { .. }
+            | Request::DelVm { .. }
+            | Request::AttachVm { .. }
+            | Request::SetVmIso { .. }
+    )
+}
+
+/// Valida un id de laboratorio (alfanumérico, no vacío, hasta 64 caracteres).
+fn valid_lab_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// Recrea la configuración lógica de un laboratorio mediante RPC directo al
+/// supervisor: bridges de usuario (omite `lab0`), veth, VLAN y VMs.
+///
+/// Devuelve avisos no fatales (ISO ausente o VM que no se pudo añadir); los
+/// errores de red (bridges/veth/VLAN) sí abortan para no dejar una topología
+/// parcial inconsistente.
+async fn apply_config_to_socket(socket: &Path, config: &LabConfig) -> Result<Vec<String>> {
+    let timeout = Duration::from_secs(20);
+    for bridge in &config.bridges {
+        if bridge == "lab0" {
+            continue;
+        }
+        rpc(
+            socket,
+            &Request::AddBridge {
+                name: bridge.clone(),
+            },
+            timeout,
+        )
+        .await
+        .with_context(|| format!("creando bridge {bridge}"))?;
+    }
+    for veth in &config.veths {
+        rpc(
+            socket,
+            &Request::AddVeth {
+                name: veth.name.clone(),
+                peer: veth.peer.clone(),
+            },
+            timeout,
+        )
+        .await
+        .with_context(|| format!("creando veth {}<->{}", veth.name, veth.peer))?;
+    }
+    for vlan in &config.vlans {
+        rpc(
+            socket,
+            &Request::AddVlan {
+                parent: vlan.parent.clone(),
+                id: vlan.id,
+                name: vlan.name.clone(),
+            },
+            timeout,
+        )
+        .await
+        .with_context(|| format!("creando VLAN {}.{}", vlan.parent, vlan.id))?;
+    }
+
+    let mut warnings = Vec::new();
+    for vm in &config.vms {
+        let mut spec = vm.clone();
+        if let Some(iso) = spec.iso.clone() {
+            if !Path::new(&iso).is_file() {
+                warnings.push(format!(
+                    "VM {}: la ISO {iso} no existe; se omitió",
+                    spec.name
+                ));
+                spec.iso = None;
+            }
+        }
+        if let Err(err) = rpc(socket, &Request::AddVm { spec: spec.clone() }, timeout).await {
+            warnings.push(format!("VM {}: {err}", spec.name));
+        }
+    }
+    Ok(warnings)
+}
+
+/// Escribe `lab.json` de forma atómica (tmp + rename) con permisos 0600.
+fn write_lab_record(dir: &Path, record: &LabRecord) -> Result<()> {
+    let path = dir.join(LAB_RECORD_FILE);
+    let tmp = dir.join("lab.json.tmp");
+    let bytes = serde_json::to_vec_pretty(record)?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(&tmp)
+        .with_context(|| format!("creando {}", tmp.display()))?;
+    std::io::Write::write_all(&mut file, &bytes)?;
+    file.sync_all().ok();
+    drop(file);
+    std::fs::rename(&tmp, &path)
+        .with_context(|| format!("renombrando {} -> {}", tmp.display(), path.display()))?;
+    Ok(())
 }
 
 fn summary_of(snap: &TopologySnapshot) -> TopologySnapshotSummary {
@@ -683,4 +936,94 @@ fn safe_component(value: &str) -> bool {
         && !value.contains("..")
         && value != "."
         && value != ".."
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn topology_changes_trigger_autosave() {
+        let spec = VmSpec {
+            name: "vm1".into(),
+            memory_mb: 128,
+            cpus: 1,
+            disk_gb: 1,
+            iso: None,
+            bridge: "lab0".into(),
+            mac: None,
+            nics: Vec::new(),
+            cloud_init: None,
+        };
+        for req in [
+            Request::AddBridge { name: "b".into() },
+            Request::DelBridge { name: "b".into() },
+            Request::AddVeth {
+                name: "a".into(),
+                peer: "b".into(),
+            },
+            Request::AddVlan {
+                parent: "lab0".into(),
+                id: 10,
+                name: None,
+            },
+            Request::DelLink { name: "a".into() },
+            Request::AddVm { spec: spec.clone() },
+            Request::DelVm {
+                name: "vm1".into(),
+                keep_disk: false,
+            },
+            Request::AttachVm {
+                name: "vm1".into(),
+                bridge: "lab0".into(),
+                nic: 0,
+            },
+            Request::SetVmIso {
+                name: "vm1".into(),
+                iso: None,
+            },
+        ] {
+            assert!(changes_topology(&req), "{req:?} debe autoguardar");
+        }
+        for req in [
+            Request::Ping,
+            Request::State,
+            Request::Config,
+            Request::StartVm { name: "vm1".into() },
+            Request::StopVm {
+                name: "vm1".into(),
+                force: false,
+            },
+            Request::SnapshotVm {
+                name: "vm1".into(),
+                snapshot: "s".into(),
+            },
+        ] {
+            assert!(!changes_topology(&req), "{req:?} no modifica la topología");
+        }
+    }
+
+    #[test]
+    fn lab_record_roundtrip_and_defaults() {
+        let record = LabRecord {
+            version: LAB_RECORD_VERSION,
+            id: "abc123".into(),
+            name: "Lab".into(),
+            created_at: 42,
+            saved_at: 43,
+            config: LabConfig {
+                bridges: vec!["sw1".into()],
+                ..LabConfig::default()
+            },
+        };
+        let text = serde_json::to_string(&record).unwrap();
+        let back: LabRecord = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.id, "abc123");
+        assert_eq!(back.version, LAB_RECORD_VERSION);
+        assert_eq!(back.config.bridges, vec!["sw1".to_string()]);
+        // Campos opcionales ausentes de versiones futuras/antiguas no rompen.
+        let minimal: LabRecord = serde_json::from_str(r#"{"id":"x","name":"Y"}"#).unwrap();
+        assert_eq!(minimal.version, LAB_RECORD_VERSION);
+        assert!(minimal.config.vms.is_empty());
+    }
 }

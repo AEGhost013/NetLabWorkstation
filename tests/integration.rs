@@ -23,6 +23,7 @@ struct Server {
     port: u16,
     home: PathBuf,
     token: String,
+    keep_home: bool,
 }
 
 impl Server {
@@ -31,10 +32,21 @@ impl Server {
     }
 
     fn start_with_env(tag: &str, extra_env: &[(&str, String)]) -> Server {
-        let port = free_port();
         let home = std::env::temp_dir().join(format!("netlab-it-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).expect("crear home temporal");
+        Server::start_in_home(home, extra_env)
+    }
+
+    /// Arranca un servidor sobre un `home` existente (para probar la restauración).
+    fn start_existing(home: PathBuf) -> Server {
+        Server::start_in_home(home, &[])
+    }
+
+    fn start_in_home(home: PathBuf, extra_env: &[(&str, String)]) -> Server {
+        let port = free_port();
+        // El token rota en cada arranque; evita leer el de la instancia anterior.
+        let _ = std::fs::remove_file(home.join("session.token"));
         let mut cmd = Command::new(BIN);
         cmd.args(["serve", "--port", &port.to_string(), "--no-open"])
             .env("NETLAB_HOME", &home)
@@ -54,6 +66,7 @@ impl Server {
             port,
             home,
             token: String::new(),
+            keep_home: false,
         };
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -80,6 +93,15 @@ impl Server {
             std::thread::sleep(Duration::from_millis(40));
         }
         server
+    }
+
+    /// Detiene el backend sin borrar el `home`, para simular un reinicio.
+    fn stop_preserving_home(&mut self) {
+        self.keep_home = true;
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        // Da tiempo a que los supervisores detecten la muerte del padre.
+        std::thread::sleep(Duration::from_millis(450));
     }
 
     fn request(
@@ -137,7 +159,9 @@ impl Drop for Server {
         let _ = self.child.wait();
         // Esperar a que los supervisores detecten la muerte del padre.
         std::thread::sleep(Duration::from_millis(250));
-        let _ = std::fs::remove_dir_all(&self.home);
+        if !self.keep_home {
+            let _ = std::fs::remove_dir_all(&self.home);
+        }
     }
 }
 
@@ -551,6 +575,109 @@ fn lab_topology_lifecycle() {
         std::thread::sleep(Duration::from_millis(120));
     }
     let _ = std::fs::remove_file(iso);
+}
+
+#[test]
+fn labs_are_autosaved_and_restored() {
+    if !userns_available() {
+        eprintln!("omitido: unshare -Urnm no está disponible en este entorno");
+        return;
+    }
+    let mut server = Server::start("persist");
+    let id = server.create_lab("Integración persistente");
+    server.wait_lab(&id, "bridge lab0", |s| {
+        s["bridges"]
+            .as_array()
+            .map(|b| b.iter().any(|x| x["name"] == "lab0"))
+            .unwrap_or(false)
+    });
+
+    // Topología variada: bridge, veth, VLAN y una VM con dos NICs.
+    for (path, body) in [
+        (format!("/api/labs/{id}/bridges"), json!({ "name": "sw1" })),
+        (
+            format!("/api/labs/{id}/links"),
+            json!({ "name": "veth-a", "peer": "veth-b" }),
+        ),
+        (
+            format!("/api/labs/{id}/vlans"),
+            json!({ "parent": "lab0", "id": 30 }),
+        ),
+        (
+            format!("/api/labs/{id}/vms"),
+            json!({
+                "name": "pc-persist",
+                "memory_mb": 128,
+                "cpus": 1,
+                "disk_gb": 1,
+                "nics": [
+                    { "bridge": "lab0", "mac": null },
+                    { "bridge": "sw1", "mac": "52:54:00:aa:bb:02" }
+                ],
+                "cloud_init": null
+            }),
+        ),
+    ] {
+        let (status, value) = server.api("POST", &path, Some(body));
+        assert_eq!(status, 200, "POST {path}: {value}");
+    }
+
+    // El autoguardado se escribe en el directorio del laboratorio.
+    let record_path = server.home.join("labs").join(&id).join("lab.json");
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(&record_path).expect("lab.json autoguardado"))
+            .expect("lab.json válido");
+    assert_eq!(record["version"], 1);
+    assert_eq!(record["id"], id);
+    assert_eq!(record["name"], "Integración persistente");
+    assert_eq!(record["config"]["bridges"], json!(["sw1"]));
+    assert_eq!(record["config"]["veths"][0]["name"], "veth-a");
+    assert_eq!(record["config"]["vlans"][0]["id"], 30);
+    assert_eq!(record["config"]["vms"][0]["name"], "pc-persist");
+
+    // Simula un reinicio del backend conservando el home.
+    let home = server.home.clone();
+    server.stop_preserving_home();
+    let server = Server::start_existing(home);
+
+    let (status, labs) = server.api("GET", "/api/labs", None);
+    assert_eq!(status, 200);
+    let labs = labs.as_array().expect("lista de laboratorios");
+    assert_eq!(labs.len(), 1, "el laboratorio debe reaparecer: {labs:?}");
+    assert_eq!(labs[0]["id"], id);
+    assert_eq!(labs[0]["name"], "Integración persistente");
+
+    // La topología y la VM vuelven; la VM queda detenida y conserva su disco.
+    let state = server.wait_lab(&id, "topología restaurada", |s| {
+        s["vms"].as_array().map(|v| v.len() == 1).unwrap_or(false)
+            && s["bridges"]
+                .as_array()
+                .map(|b| b.iter().any(|x| x["name"] == "sw1"))
+                .unwrap_or(false)
+            && s["interfaces"]
+                .as_array()
+                .map(|i| {
+                    i.iter().any(|x| x["name"] == "veth-a")
+                        && i.iter().any(|x| x["name"] == "lab0.30")
+                })
+                .unwrap_or(false)
+    });
+    assert_eq!(state["vms"][0]["name"], "pc-persist");
+    assert_eq!(state["vms"][0]["state"], "stopped");
+    assert_eq!(state["vms"][0]["nics"].as_array().unwrap().len(), 2);
+    assert_eq!(state["vms"][0]["nics"][1]["bridge"], "sw1");
+    let disk = state["vms"][0]["disk"].as_str().expect("ruta de disco");
+    assert!(
+        Path::new(disk).is_file(),
+        "el disco debe conservarse: {disk}"
+    );
+
+    let (status, _) = server.api("DELETE", &format!("/api/labs/{id}"), None);
+    assert_eq!(status, 200);
+    assert!(
+        !record_path.exists(),
+        "lab.json se borra con el laboratorio"
+    );
 }
 
 #[test]

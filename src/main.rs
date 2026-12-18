@@ -102,6 +102,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Serve { port, no_open } => {
             init_tracing();
             let manager = Arc::new(LabManager::new(home.clone())?);
+            manager.restore_saved().await;
             let idle_secs: u64 = std::env::var("NETLAB_IDLE_SECS")
                 .ok()
                 .and_then(|s| s.parse().ok())

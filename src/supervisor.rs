@@ -81,7 +81,7 @@ pub fn run(lab_id: String, socket: PathBuf, dir: PathBuf, parent_pid: u32) -> Re
     if parent_pid > 0 {
         let watcher = Arc::clone(&sup);
         std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_secs(1));
+            std::thread::sleep(Duration::from_millis(250));
             let alive = unsafe { libc::kill(parent_pid as i32, 0) } == 0
                 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
             if !alive {

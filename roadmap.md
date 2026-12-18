@@ -25,7 +25,7 @@ L2 real (bridges, veth, VLAN 802.1Q, taps) y terminal dentro del laboratorio.
 | Interfaz de red | `ip` (netlink), `sysfs` remontado para no filtrar nombres del host |
 | Hipervisor | `qemu-system-x86_64` con `-accel kvm:tcg`, un tap por NIC, serial multiplexado, QMP y VNC sobre sockets Unix |
 | Frontend | Un solo binario con assets embebidos (`rust-embed`); xterm.js y noVNC vendorizados; topología con nodos arrastrables y posición persistida por lab en `localStorage` |
-| Persistencia | Labs en memoria + discos qcow2, ajustes, ISOs recientes e instantáneas de topología en `~/.netlab-workstation` |
+| Persistencia | Autoguardado por defecto de cada laboratorio en `labs/<id>/lab.json` y restauración al arrancar + discos qcow2, ajustes, ISOs recientes e instantáneas de topología en `~/.netlab-workstation` |
 | Privilegios | Root solo en instalación y en el helper de uplink (`sudo -n` acotado por sudoers) |
 | Auth | Bind localhost + token de sesión rotativo, CSRF, CSP estricta y caducidad por inactividad |
 | Consolas | Paneles flotantes (mover, redimensionar, cerrar, z-order) con xterm.js sobre PTY/WebSocket (lab, host, serial) y noVNC sobre proxy WebSocket→VNC |
@@ -60,11 +60,16 @@ Criterios de aceptación del MVP:
 ## Fase 1 — L2 completo y operación (parcial)
 
 > Lo esencial de L2 (múltiples bridges, veth, VLAN, conexión de VM a bridge desde el
-> inspector) está operativo. La persistencia de laboratorios entre reinicios del backend
-> y el resto de extras (estadísticas, rutas/ARP/DNS, plantillas de nodos, auditoría
-> persistente) siguen pendientes.
+> inspector) está operativo, igual que el autoguardado y la restauración de laboratorios
+> entre reinicios del backend. El resto de extras (estadísticas, rutas/ARP/DNS,
+> plantillas de nodos, auditoría persistente) siguen pendientes.
 
-- Persistencia de laboratorios entre reinicios del backend (reconciliación de procesos).
+- [x] Persistencia de laboratorios entre reinicios del backend: autoguardado en
+      `labs/<id>/lab.json` tras cada cambio de topología y restauración automática al
+      arrancar con los mismos ids/nombres, la topología L2 y las VMs detenidas con sus
+      discos; el uplink debe reautorizarse y los discos de VMs arrancadas no se tocan.
+      (No reconcilia procesos viejos: al parar el backend los supervisores mueren y el
+      siguiente arranque crea supervisores nuevos.)
 - Múltiples bridges y conexión de VM a bridge desde el inspector.
 - Veth entre bridges, VLAN trunks, puertos trunk/access.
 - Estadísticas de tráfico (bytes/paquetes, sparklines).

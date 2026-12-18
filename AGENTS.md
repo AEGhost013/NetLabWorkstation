@@ -25,7 +25,7 @@ No hay Node/React en el proyecto: el frontend son IIFE que amplían
 | `src/main.rs` | CLI (`serve`, `preflight`, `supervisor`, `uplink-helper`), arranque y tracing |
 | `src/server.rs` | Axum, rutas REST, WebSockets, auth/CSRF, CSP, assets embebidos |
 | `src/auth.rs` | Token de sesión, caducidad por inactividad y rotación |
-| `src/manager.rs` | Ciclo de vida de labs, RPC al supervisor, ajustes/ISOs, topologías, uplink |
+| `src/manager.rs` | Ciclo de vida de labs, autoguardado/restauración (`labs/<id>/lab.json`), RPC al supervisor, ajustes/ISOs, topologías, uplink |
 | `src/supervisor.rs` | Netns, L2, QEMU, QMP, serial, VNC, snapshots y shell del lab |
 | `src/uplink.rs` | Helper root (vía `sudo -n`) para uplink/NAT autorizado |
 | `src/settings.rs` | Ajustes persistentes (`<home>/settings.json`) |

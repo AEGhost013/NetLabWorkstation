@@ -42,13 +42,17 @@ cargo run --release -- serve --port 8787
 ```
 
 El estado se guarda en `~/.netlab-workstation` (cámbialo con `--home` o
-`NETLAB_HOME`). Los laboratorios viven mientras el backend y su supervisor estén en
-ejecución; los discos, ajustes, ISOs recordadas, instantáneas de topología y backups
-quedan en disco.
+`NETLAB_HOME`). Cada laboratorio se **autoguarda** en `<home>/labs/<id>/lab.json`
+(0600) tras cada cambio de topología (bridges, veth, VLAN, VMs, NICs, ISO y cloud-init):
+al arrancar el backend se restauran automáticamente con su mismo id y nombre, la
+topología L2 y las VMs con sus discos existentes. Las VMs se restauran **detenidas**
+(aunque estuvieran arrancadas) y el uplink autorizado debe reautorizarse; los discos,
+ajustes, ISOs recordadas, instantáneas de topología y backups también quedan en disco.
 
 ### Recorrido por la interfaz
 
 1. **Crear laboratorio**: levanta un supervisor en su propio netns y crea el bridge `lab0`.
+   El laboratorio se autoguarda y reaparece tras reiniciar el backend.
 2. **Nueva VM**: plantillas (PC / servidor / cloud-init), nombre, memoria, vCPUs, disco,
    ISO y **varias NICs** (hasta 8) con bridge y MAC opcional. El campo ISO tiene
    desplegable con las ISOs detectadas en el directorio configurado y las usadas
@@ -316,6 +320,9 @@ Axum backend (usuario netlab, sin privilegios de red en el host)
 ```
 
 - El backend habla con cada supervisor por un socket Unix con JSON por línea.
+- Cada laboratorio se autoguarda en `<home>/labs/<id>/lab.json` tras cada cambio de
+  topología; al arrancar el backend se lanza un supervisor nuevo por cada `lab.json` y se
+  recrean bridges, veth, VLAN y VMs (detenidas) con sus discos.
 - Los QEMU se lanzan desde un hilo lanzador persistente con `PR_SET_PDEATHSIG`, así
   que no sobreviven al supervisor ni mantienen vivo el netns.
 - La UI nunca llama a `ip` ni a QEMU: todo pasa por el supervisor del laboratorio.
@@ -402,7 +409,8 @@ bash -n install.sh plugins/wireshark/run  # sintaxis de los scripts de shell
 - **Tests de integración** (`tests/integration.rs`): arrancan el binario real con un
   `NETLAB_HOME` temporal y un puerto libre, hablan HTTP crudo y crean **laboratorios
   descartables**: autenticación, CSRF, cabeceras, ciclo de vida de topología (bridges,
-  veth, VLAN, multi-NIC, cloud-init, export/import, instantáneas de topología), VM real
+  veth, VLAN, multi-NIC, cloud-init, export/import, instantáneas de topología),
+  autoguardado en `lab.json` y restauración tras reiniciar el backend, VM real
   (arranque, serial, snapshots en caliente y en frío, backup/restauración de disco),
   fallo limpio del uplink sin autorización y **plugins**: descubrimiento, manifiestos
   inválidos, plugin no disponible, cancelación y timeout, y el plugin Wireshark
@@ -429,8 +437,12 @@ bash -n install.sh plugins/wireshark/run  # sintaxis de los scripts de shell
 
 ## Limitaciones conocidas
 
-- Los laboratorios no sobreviven a un reinicio del backend (los discos y las
-  instantáneas de topología sí; se pueden reimportar).
+- Al reiniciar el backend los laboratorios se restauran con la topología y sus VMs
+  **detenidas**: las que estaban arrancadas no se encienden solas (pulsa *Arrancar*) y
+  el uplink autorizado no se conserva. Los laboratorios creados con versiones anteriores
+  (sin `lab.json`) no se pueden restaurar; sus discos siguen en `<home>/labs/<id>/vms`.
+- `lab.json` incluye la configuración de cloud-init (incluida la contraseña, si la hay):
+  vive con permisos 0600 dentro del estado local y no se exporta fuera de él.
 - **Contenedores rootless (Podman) dentro del netns**: no incluidos. Estaban planteados
   en la Fase 3 «si se aprueba» y no se ha aprobado su inclusión.
 - Un bridge con puertos no se puede eliminar hasta vaciarlo.
