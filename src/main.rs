@@ -4,6 +4,8 @@
 //! Un único binario cumple varios roles:
 //! - `serve`: backend Axum en `127.0.0.1` que sirve la UI embebida y la API.
 //! - `preflight`: comprueba namespaces, KVM, QEMU y módulos del kernel.
+//! - `mcp`: servidor MCP por stdio que expone herramientas a agentes de IA y
+//!   las traduce a la API local del backend en marcha.
 //! - `supervisor` (interno): un proceso por laboratorio dentro de
 //!   `unshare -Urnm` que administra bridges, veth, VLAN, taps, QEMU y serial.
 //! - `uplink-helper` (interno, root vía sudo): crea el uplink autorizado y su NAT.
@@ -14,6 +16,7 @@
 mod assets;
 mod auth;
 mod manager;
+mod mcp;
 mod plugins;
 mod preflight;
 mod protocol;
@@ -61,6 +64,12 @@ enum Command {
     },
     /// Comprueba namespaces, KVM, QEMU y módulos del kernel
     Preflight,
+    /// Servidor MCP (JSON-RPC por stdio) para agentes de IA
+    Mcp {
+        /// Puerto TCP en loopback donde escucha el backend `serve`.
+        #[arg(long, default_value_t = 8787)]
+        port: u16,
+    },
     /// (interno) Supervisor de un laboratorio dentro de su netns
     #[command(hide = true)]
     Supervisor {
@@ -131,6 +140,7 @@ async fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
+        Command::Mcp { port } => mcp::run(home, port),
         Command::Supervisor {
             lab,
             socket,

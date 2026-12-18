@@ -274,6 +274,49 @@ curl -s -H "x-netlab-token: $TOKEN" -H 'Content-Type: application/json' \
   http://127.0.0.1:8787/api/plugins/wireshark/run | jq .
 ```
 
+### Servidor MCP para agentes de IA
+
+El subcomando `mcp` expone NetLab Workstation como servidor **Model Context
+Protocol** por stdio (JSON-RPC 2.0, un objeto compacto por línea). No habla
+directamente con netns, QEMU ni el host: traduce cada herramienta a la API HTTP
+local del backend `serve` en `127.0.0.1:<puerto>` y se autentica con el token de
+`<home>/session.token` (el mismo de la UI; si la sesión caduca y el token rota,
+relee el archivo y reintenta una vez).
+
+Requisitos:
+
+- El backend `netlab-workstation serve` debe estar arrancado en el mismo
+  `NETLAB_HOME` y puerto (por defecto `8787`).
+- El proceso MCP se ejecuta con el mismo usuario y `NETLAB_HOME` que el servicio
+  para poder leer `session.token` (0600).
+
+Configuración típica en un cliente MCP (Claude Desktop, OpenCode, etc.):
+
+```json
+{
+  "mcpServers": {
+    "netlab-workstation": {
+      "command": "/ruta/a/netlab-workstation",
+      "args": ["mcp", "--port", "8787"],
+      "env": { "NETLAB_HOME": "/home/tu-usuario/.netlab-workstation" }
+    }
+  }
+}
+```
+
+Herramientas disponibles (prefijo `netlab_`): preflight; listar, consultar,
+crear, borrar, exportar e importar laboratorios; bridges, veth y VLAN;
+alta/baja/arranque/parada de VMs, attach de NICs, ISO y consola serial;
+instantáneas de VM y de topología; uplink autorizado; plugins y sus
+ejecuciones; y ajustes/ISOs.
+
+Seguridad: el MCP hereda todas las validaciones y la auditoría de la API. Las
+acciones destructivas o privilegiadas (`netlab_delete_lab`, `netlab_delete_vm`,
+`netlab_delete_bridge`/`link`, `netlab_create_uplink`) solo deben invocarse con
+confirmación explícita del usuario; la descripción de cada herramienta lo
+indica al modelo. Los fallos de una herramienta vuelven como resultado MCP con
+`isError: true` y los errores de protocolo como error JSON-RPC.
+
 ## Instalación como servicio
 
 ```bash
@@ -507,8 +550,9 @@ sus licencias originales (véanse sus archivos `LICENSE`/`*LICENSE*`).
 
 ```
 src/
-  main.rs        # CLI: serve / preflight / supervisor / uplink-helper
+  main.rs        # CLI: serve / preflight / mcp / supervisor / uplink-helper
   server.rs      # Axum, API REST, WebSockets, auth, CSP
+  mcp.rs         # servidor MCP por stdio (JSON-RPC) que usa la API local
   auth.rs        # token de sesión y caducidad por inactividad
   manager.rs     # ciclo de vida de labs, ajustes/ISOs, topología, uplink
   plugins.rs     # plugins de integración: manifiestos, ejecución, jobs, cancelación

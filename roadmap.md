@@ -195,6 +195,25 @@ Criterios de aceptación del MVP:
       regiones `aria-live` para estado y avisos, etiquetas en botones de icono y
       animaciones reducidas si el sistema lo solicita.
 
+## Fase 3.5 — Servidor MCP para agentes de IA (implementada)
+
+- [x] Subcomando `mcp` (`src/mcp.rs`) que expone NetLab como servidor Model
+      Context Protocol por stdio (JSON-RPC 2.0 en una línea por mensaje):
+      `initialize`, `ping`, `tools/list` y `tools/call`, con notificaciones sin
+      respuesta y errores de protocolo JSON-RPC (-32700/-32601/-32602) frente a
+      fallos de herramienta con `isError: true`.
+- [x] Cliente HTTP mínimo sobre `TcpStream` hacia `127.0.0.1:<puerto>` con el
+      token de `<home>/session.token` y reintento único si el token rotó (401);
+      toda acción pasa por la API existente con sus validaciones y auditoría.
+- [x] Herramientas `netlab_*` para preflight, laboratorios (listar, estado,
+      crear, borrar, exportar, importar), bridges, veth, VLAN, VMs (alta, baja,
+      arranque, parada, attach, ISO, serial), instantáneas de VM y topología,
+      uplink autorizado, plugins y sus ejecuciones, y ajustes/ISOs.
+- [x] Tests unitarios del protocolo/HTTP/chunked y test de integración con el
+      binario real (stdio → API → laboratorio descartable).
+- [x] Documentación en README con configuración de cliente MCP y avisos de
+      seguridad para acciones destructivas o con privilegios.
+
 ## No objetivos
 
 - Tocar `wlan0`, `br0` o las VMs del host.

@@ -22,8 +22,9 @@ No hay Node/React en el proyecto: el frontend son IIFE que amplían
 
 | Ruta | Responsabilidad |
 |---|---|
-| `src/main.rs` | CLI (`serve`, `preflight`, `supervisor`, `uplink-helper`), arranque y tracing |
+| `src/main.rs` | CLI (`serve`, `preflight`, `mcp`, `supervisor`, `uplink-helper`), arranque y tracing |
 | `src/server.rs` | Axum, rutas REST, WebSockets, auth/CSRF, CSP, assets embebidos |
+| `src/mcp.rs` | Servidor MCP por stdio (JSON-RPC) que traduce herramientas a la API local con el token de sesión |
 | `src/auth.rs` | Token de sesión, caducidad por inactividad y rotación |
 | `src/manager.rs` | Ciclo de vida de labs, autoguardado/restauración (`labs/<id>/lab.json`), RPC al supervisor, ajustes/ISOs, topologías, uplink |
 | `src/supervisor.rs` | Netns, L2, QEMU, QMP, serial, VNC, snapshots y shell del lab |
