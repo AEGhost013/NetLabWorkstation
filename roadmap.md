@@ -92,8 +92,10 @@ Criterios de aceptación del MVP:
       `X-Frame-Options`, `nosniff`, `no-store`; caducidad por inactividad con rotación de token.
 - [x] Hardening systemd (`ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp`,
       `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`,
-      `RestrictNamespaces=~user net mount`, `ProtectKernel*`, `ProtectControlGroups`,
-      `ProtectClock`, `UMask=0077`; `NoNewPrivileges=no` solo por el `sudo -n` del helper).
+      `RestrictNamespaces=~user net mount`, `ProtectKernelTunables=no` para el
+      `ip_forward` del uplink y los routers netns, `ProtectKernelModules/Logs`,
+      `ProtectControlGroups`, `ProtectClock`, `UMask=0077`; `NoNewPrivileges=no` solo
+      por el `sudo -n` del helper).
 - [x] Export/import de laboratorios (JSON, con avisos) y backup/restauración de discos
       qcow2 desde el inspector (descarga con token, subida validando firma qcow2).
 - [x] ISOs recordadas entre reinicios + directorio configurable con desplegable.

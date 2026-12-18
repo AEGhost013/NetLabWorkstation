@@ -425,7 +425,9 @@ regla sudoers, regla polkit, plugins del sistema, lanzador del menú e icono) y 
 los datos de los laboratorios.
 
 Hardening systemd: `ProtectSystem=strict`, `ProtectHome=read-only`,
-`ReadWritePaths` limitado al estado, `PrivateTmp`, `ProtectKernelTunables/Modules/Logs`,
+`ReadWritePaths` limitado al estado, `PrivateTmp`, `ProtectKernelTunables=no`
+(necesario para que el helper y los routers netns activen `ip_forward`),
+`ProtectKernelModules/Logs`,
 `ProtectControlGroups`, `ProtectClock`, `ProtectHostname`,
 `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`,
 `RestrictNamespaces=~user net mount`, `RestrictSUIDSGID`, `RestrictRealtime`,

@@ -340,7 +340,10 @@ PrivateDevices=no
 RestrictSUIDSGID=yes
 LockPersonality=yes
 RestrictRealtime=yes
-ProtectKernelTunables=yes
+# ProtectKernelTunables debe quedar en `no`: el helper de uplink (y el router
+# netns del laboratorio) escriben `net.ipv4.ip_forward` en /proc/sys; con
+# `yes` esa escritura falla con «Read-only file system» incluso como root.
+ProtectKernelTunables=no
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectControlGroups=yes
