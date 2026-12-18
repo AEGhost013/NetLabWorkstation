@@ -214,6 +214,28 @@ Criterios de aceptación del MVP:
 - [x] Documentación en README con configuración de cliente MCP y avisos de
       seguridad para acciones destructivas o con privilegios.
 
+## Fase 3.6 — Nodos lógicos, cableado puerto a puerto y vista «Bajo el capó» (implementada)
+
+- [x] Nodos lógicos canónicos en backend/supervisor: **equipo** (VM con subtipo PC,
+      servidor o cloud-init), **router híbrido** (VM con ISO propia o router ligero en
+      netns Linux sin VM), **switch híbrido** (bridge Linux o VM switch) e **Internet**
+      (nodo uplink autorizado, presente desde el inicio).
+- [x] Cableado puerto a puerto por arrastre o clic origen→destino; cada cable se
+      materializa con tap/bridge, veth, veth movido a netns o bridge auxiliar
+      (`nlaux…`) cuando un extremo es VM o Internet; limpieza al desconectar/borrar.
+- [x] Router netns con shell interactivo por WebSocket dentro de su netns y
+      configuración de IPv4 por puerto, forwarding, ruta por defecto y NAT opcional.
+- [x] Uplink autorizado en modo L2 (`--l2`): sin IP ni ruta impuestas en el lab; el
+      supervisor asigna IP/ruta o esclaviza el extremo según el cable Internet.
+- [x] Vista **Lógica** y vista **Bajo el capó** sincronizadas, ambas editables: crear
+      bridges/veth/VLAN, esclavizar interfaces (`master`) y mantener los cables lógicos
+      equivalentes. Las VLAN se mantienen de momento solo en «Bajo el capó».
+- [x] Persistencia en `lab.json` v2 (`logical`: nodos, puertos, cables, roles,
+      configuración de router y posiciones de ambas vistas), export/import,
+      instantáneas de topología y síntesis compatible de lab.json v1.
+- [x] API REST/WS, herramientas MCP, modales/acciones en español, tests unitarios e
+      integración E2E del ciclo completo (nodos, cables, router, layout, restauración).
+
 ## No objetivos
 
 - Tocar `wlan0`, `br0` o las VMs del host.

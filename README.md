@@ -7,7 +7,15 @@ alcance salvo autorización explícita de uplink.
 
 - Backend **Rust + Axum**, frontend HTML/CSS/JS embebido en el binario (sin CDN).
 - VMs **QEMU/KVM** directas dentro del netns, sin libvirt ni Docker.
-- Topología SVG en vivo con **nodos movibles** (posición libre por laboratorio) e inspector de nodos, multi-NIC y MAC configurables.
+- **Nodos lógicos** (equipo, router, switch e Internet) con **cableado puerto a puerto**
+  por arrastre (o clic origen→destino), router híbrido (VM con ISO propia o router ligero
+  en netns Linux sin VM) y switch híbrido (bridge Linux o VM switch).
+- **Dos vistas sincronizadas**: **Lógica** (nodos, puertos y cables) y **Bajo el capó**
+  (bridges, veth, taps, VLAN e `ip link set master`), ambas editables; la topología
+  lógica, los cables y las posiciones se guardan en el servidor (`lab.json`, export/import
+  e instantáneas de topología).
+- Topología SVG en vivo con **nodos movibles** (posición libre por laboratorio guardada
+  en el servidor) e inspector de nodos, cables, routers y puertos, multi-NIC y MAC configurables.
 - **Paneles flotantes** para terminal del laboratorio, terminal del host, consola serial por VM y pantalla VNC (noVNC): se mueven por la cabecera, se redimensionan y se cierran con ×.
 - Cloud-init (NoCloud), plantillas de VM, instantáneas de VM (QMP) y de topología.
 - **Plugins de integración** locales con manifiesto (`plugin.json`), ejecuciones con salida y cancelación, y vista propia en la UI; incluye el plugin de prueba **Wireshark**.
@@ -16,7 +24,7 @@ alcance salvo autorización explícita de uplink.
 ## Requisitos
 
 - Linux con user namespaces habilitados (`unshare -Urnm true` funciona).
-- `ip` (iproute2), `unshare` (util-linux), `mount`, `socat`.
+- `ip` (iproute2), `unshare` (util-linux), `nsenter` (util-linux), `mount`, `socat`.
 - `qemu-system-x86_64` y `qemu-img`.
 - `xorriso` para generar el seed de cloud-init (opcional; solo si usas cloud-init).
 - Módulos `bridge`, `tun`, `veth` y `8021q` (el instalador los precarga).
@@ -43,11 +51,14 @@ cargo run --release -- serve --port 8787
 
 El estado se guarda en `~/.netlab-workstation` (cámbialo con `--home` o
 `NETLAB_HOME`). Cada laboratorio se **autoguarda** en `<home>/labs/<id>/lab.json`
-(0600) tras cada cambio de topología (bridges, veth, VLAN, VMs, NICs, ISO y cloud-init):
+(0600) tras cada cambio de topología (bridges, veth, VLAN, VMs, NICs, ISO, cloud-init,
+nodos lógicos, puertos, cables, configuración de routers y posiciones de ambas vistas):
 al arrancar el backend se restauran automáticamente con su mismo id y nombre, la
 topología L2 y las VMs con sus discos existentes. Las VMs se restauran **detenidas**
 (aunque estuvieran arrancadas) y el uplink autorizado debe reautorizarse; los discos,
 ajustes, ISOs recordadas, instantáneas de topología y backups también quedan en disco.
+Los `lab.json` de versión 1 (sin campo `logical`) se migran al arrancar sintetizando
+nodos y cables a partir de las VMs y los bridges existentes.
 
 ### Recorrido por la interfaz
 
@@ -79,12 +90,45 @@ ajustes, ISOs recordadas, instantáneas de topología y backups también quedan 
     contra el netns del laboratorio, con objetivo (lab, interfaz, bridge o VM), salida en
     vivo y botón *Cancelar*. Ver «Plugins de integración» abajo.
 
-La topología se refresca cada 2 s; también puedes pulsar *Refrescar*. Arrastra un
-nodo (VM, bridge o interfaz) para colocarlo donde quieras: las aristas lo siguen y la
-posición queda guardada en el navegador (`localStorage`) por laboratorio. Un clic sin
-arrastre selecciona el nodo y resalta sus enlaces; el botón ⟲ restablece la disposición
-automática. El arrastre sobre el lienzo vacío sigue moviendo la vista, y la rueda hace
-zoom.
+La topología se refresca cada 2 s; también puedes pulsar *Refrescar*. El selector
+**Lógica / Bajo el capó** cambia entre las dos vistas sin perder el estado del
+laboratorio: en ambas se arrastran los nodos para colocarlos (la posición se guarda en
+el servidor vía `POST /api/labs/{id}/layout`), se hace clic sin arrastre para
+seleccionar y el lienzo vacío permite mover la vista con rueda de zoom. El botón ⟲
+restablece la disposición guardada de la vista activa.
+
+### Topología lógica, router netns y vista «Bajo el capó»
+
+- **Vista Lógica**: muestra nodos de tipo **Equipo** (VM con subtipo PC Linux,
+  servidor o cloud-init), **Router** (VM con ISO propia o router ligero en un netns
+  Linux dentro del lab, sin VM), **Switch** (bridge Linux o VM switch) e **Internet**
+  (siempre presente; representa el uplink autorizado). Cada nodo expone sus puertos
+  lógicos con su interfaz real (tap/veth/interfaz de netns) e IPv4 si aplica.
+- **Cableado**: arrastra de un puerto a otro puerto (o a un nodo switch/router para
+  usar su primer puerto libre), o toca el puerto origen y luego el destino para
+  dispositivos táctiles o teclado. Cada cable se materializa con primitivas reales:
+  tap esclavizado al bridge del switch (`vm_bridge`), veth entre switches
+  (`bridge_bridge`), veth con un extremo dentro del netns del router (`bridge_router`,
+  `router_router`, `vm_router`) y **bridge auxiliar** (`nlaux…`) para cables directos
+  VM↔VM, VM↔router o VM↔Internet, porque un veth no puede entrar en una VM.
+  Un puerto solo admite un cable; el nodo Internet solo admite un cable (desconéctalo
+  antes de moverlo). Al desconectar o borrar un nodo se eliminan sus primitivas y el
+  bridge auxiliar.
+- **Router netns**: el nodo se crea con un proceso `unshare -n -- sleep infinity`
+  persistente dentro del lab (muere con el supervisor vía `PR_SET_PDEATHSIG`). El
+  inspector abre un **shell interactivo** dentro de su netns
+  (`/ws/labs/{id}/routers/{name}/shell`) y un modal para fijar IPv4 por puerto,
+  forwarding (`ip_forward`), ruta por defecto y NAT opcional (`MASQUERADE` en el puerto
+  WAN con NAT activado en el modal). Los puertos sin IPv4 quedan solo L2 (p. ej. trunk).
+- **Vista Bajo el capó**: muestra y edita las primitivas reales del netns (bridges, taps,
+  veth, VLAN, VMs e interfaces). Se pueden crear/quitar bridges, veth y VLAN, y cambiar
+  el **Master L2** de una interfaz (`POST /api/labs/{id}/interfaces/{iface}/master`):
+  esclavizar un tap o ambos extremos de un veth a bridges de usuario actualiza los
+  cables lógicos equivalentes; liberarlo los quita. Las VLAN 802.1Q se gestionan por
+  ahora solo en esta vista.
+- La misma topología lógica se expone en `GET /api/labs/{id}/state` (`logical`),
+  se guarda en `lab.json`, se exporta/importa y se incluye en las instantáneas de
+  topología.
 
 La interfaz es adaptable: en pantallas estrechas el menú lateral se convierte en un
 cajón deslizable (botón ☰) y las tarjetas, tablas y modales se apilan. Los modales
@@ -136,9 +180,18 @@ explícitamente un uplink:
    laboratorio (línea de comandos y propietario), el id y el nombre de interfaz.
 3. Crea un veth entre el host y el netns del laboratorio, con subred
    `10.213.<hash>.0/30` y ruta por defecto dentro del lab. Opcionalmente activa NAT
-   (iptables masquerade + forward) hacia la interfaz de salida del host.
+   (iptables masquerade + forward) hacia la interfaz de salida del host. La UI pide el
+   modo **L2** (`l2: true` en el cuerpo): el helper no asigna IP ni ruta dentro del
+   lab y deja el extremo `nluplink-l` para que el supervisor lo coloque según el cable
+   del nodo **Internet** en la vista Lógica (a un router netns le asigna IP
+   `10.213.x.2/30` y ruta por defecto vía `10.213.x.1`; a un switch o VM lo conecta como
+   extremo L2). Sin `l2` se conserva el flujo L3 histórico (IP y ruta en el lab).
 4. El estado root se guarda en `/run/netlab-uplink/<lab>.json` y se limpia al borrar
    el laboratorio o al desinstalar.
+
+Al autorizar el uplink, conecta el nodo **Internet** en la vista Lógica a un router o
+switch (el nodo avisa si aún no hay cable); el extremo se reubica al reconectar el
+cable (desconectando antes el existente).
 
 Sin la regla sudoers el endpoint devuelve un error claro y no toca el host.
 
@@ -307,8 +360,11 @@ Configuración típica en un cliente MCP (Claude Desktop, OpenCode, etc.):
 Herramientas disponibles (prefijo `netlab_`): preflight; listar, consultar,
 crear, borrar, exportar e importar laboratorios; bridges, veth y VLAN;
 alta/baja/arranque/parada de VMs, attach de NICs, ISO y consola serial;
-instantáneas de VM y de topología; uplink autorizado; plugins y sus
-ejecuciones; y ajustes/ISOs.
+nodos lógicos (crear, borrar, añadir/quitar puertos), cables (conectar,
+desconectar), disposición de nodos (`netlab_set_nodes_layout`), configuración
+de routers netns (`netlab_configure_router`) y master L2 de interfaces
+(`netlab_set_interface_master`); instantáneas de VM y de topología; uplink
+autorizado (con `l2`); plugins y sus ejecuciones; y ajustes/ISOs.
 
 Seguridad: el MCP hereda todas las validaciones y la auditoría de la API. Las
 acciones destructivas o privilegiadas (`netlab_delete_lab`, `netlab_delete_vm`,
@@ -427,13 +483,22 @@ Axum backend (usuario netlab, sin privilegios de red en el host)
 | `POST` | `/api/labs/import` | importar topología como lab nuevo |
 | `GET/POST` | `/api/labs/{id}/topology-snapshots` | listar / guardar instantánea de topología |
 | `POST` | `/api/labs/{id}/topology-snapshots/{name}/restore` | restaurar en lab nuevo |
-| `POST` | `/api/labs/{id}/uplink` | veth + ruta (+ NAT opcional) autorizado |
-| `POST` | `/api/labs/{id}/bridges` | crear bridge |
+| `POST` | `/api/labs/{id}/uplink` | veth + ruta L3 o modo L2 (`l2: true`) (+ NAT opcional) autorizado |
+| `POST` | `/api/labs/{id}/nodes` | crear nodo lógico (equipo/router/switch/internet) y su primitiva |
+| `DELETE` | `/api/labs/{id}/nodes/{node}` | borrar nodo lógico, sus cables y su primitiva |
+| `POST` | `/api/labs/{id}/nodes/{node}/ports` | añadir puerto/NIC lógica |
+| `DELETE` | `/api/labs/{id}/nodes/{node}/ports/{port}` | quitar puerto libre (sin cables) |
+| `POST` | `/api/labs/{id}/nodes/{node}/config` | configurar router netns (IPv4 por puerto, forwarding, gateway, NAT) |
+| `POST` | `/api/labs/{id}/cables` | conectar dos puertos lógicos (`{a:{node,port},b:{node,port}}`) |
+| `DELETE` | `/api/labs/{id}/cables/{cable}` | desconectar cable y limpiar sus primitivas |
+| `POST` | `/api/labs/{id}/layout` | guardar posiciones de nodos (`view`: `logical` o `hood`) |
+| `POST` | `/api/labs/{id}/interfaces/{iface}/master` | esclavizar interfaz a bridge o liberarla (`master: null`) |
+| `POST` | `/api/labs/{id}/bridges` | crear bridge (y nodo switch lógico) |
 | `DELETE` | `/api/labs/{id}/bridges/{name}` | borrar bridge sin puertos |
 | `POST` | `/api/labs/{id}/links` | crear veth (`{name, peer}`) |
 | `DELETE` | `/api/labs/{id}/links/{name}` | borrar veth |
 | `POST` | `/api/labs/{id}/vlans` | crear VLAN 802.1Q |
-| `POST` | `/api/labs/{id}/vms` | crear VM (`nics`, `mac`, `iso`, `cloud_init`) |
+| `POST` | `/api/labs/{id}/vms` | crear VM (`nics`, `mac`, `iso`, `cloud_init`, `role`, `subtype`) |
 | `DELETE` | `/api/labs/{id}/vms/{name}` | borrar VM y su disco |
 | `POST` | `/api/labs/{id}/vms/{name}/start\|stop\|attach\|iso` | arrancar, parar, mover NIC, fijar ISO |
 | `GET` | `/api/labs/{id}/vms/{name}/serial` | log serial |
@@ -442,6 +507,7 @@ Axum backend (usuario netlab, sin privilegios de red en el host)
 | `POST` | `/api/labs/{id}/vms/{name}/snapshots/{snap}/restore` | restaurar instantánea |
 | `DELETE` | `/api/labs/{id}/vms/{name}/snapshots/{snap}` | borrar instantánea |
 | `WS` | `/ws/labs/{id}/shell` | shell PTY en el netns del lab |
+| `WS` | `/ws/labs/{id}/routers/{name}/shell` | shell PTY dentro del netns de un router ligero |
 | `WS` | `/ws/labs/{id}/vms/{name}/serial` | consola serial interactiva |
 | `WS` | `/ws/labs/{id}/vms/{name}/vnc` | proxy VNC (noVNC) |
 | `WS` | `/ws/host/shell?confirm=host` | shell del host (con confirmación) |
@@ -465,7 +531,10 @@ bash -n install.sh plugins/wireshark/run  # sintaxis de los scripts de shell
   `NETLAB_HOME` temporal y un puerto libre, hablan HTTP crudo y crean **laboratorios
   descartables**: autenticación, CSRF, cabeceras, ciclo de vida de topología (bridges,
   veth, VLAN, multi-NIC, cloud-init, export/import, instantáneas de topología),
-  autoguardado en `lab.json` y restauración tras reiniciar el backend, VM real
+  autoguardado en `lab.json` (versión 2 con `logical`) y restauración tras reiniciar el
+  backend con sus nodos lógicos, cables, routers netns y posiciones (equipo VM,
+  router netns, switches bridge, veth, configuración de router con IPv4 por puerto,
+  esclavizado L2 desde «Bajo el capó»), VM real
   (arranque, serial, snapshots en caliente y en frío, backup/restauración de disco),
   fallo limpio del uplink sin autorización y **plugins**: descubrimiento, manifiestos
   inválidos, plugin no disponible, cancelación y timeout, y el plugin Wireshark
@@ -494,8 +563,19 @@ bash -n install.sh plugins/wireshark/run  # sintaxis de los scripts de shell
 
 - Al reiniciar el backend los laboratorios se restauran con la topología y sus VMs
   **detenidas**: las que estaban arrancadas no se encienden solas (pulsa *Arrancar*) y
-  el uplink autorizado no se conserva. Los laboratorios creados con versiones anteriores
-  (sin `lab.json`) no se pueden restaurar; sus discos siguen en `<home>/labs/<id>/vms`.
+  el uplink autorizado no se conserva (debe reautorizarse; su nodo Internet y su cable
+  sí se restauran, y el extremo se recoloca al autorizar). Los laboratorios creados con
+  versiones anteriores (sin `lab.json`) no se pueden restaurar; sus discos siguen en
+  `<home>/labs/<id>/vms`. Los `lab.json` versión 1 (sin `logical`) se migran al
+  sintetizar nodos y cables a partir de las NICs conectadas.
+- Las VLAN 802.1Q se editan solo en la vista «Bajo el capó»; el cableado access/trunk
+  lógico sobre VLAN queda para una fase posterior.
+- Un router netns no tiene sistema operativo propio: ofrece shell dentro de su netns y
+  configuración IPv4/forwarding/gateway/NAT; para enrutado avanzado usa un router VM con
+  ISO propia. Los cables lógicos no admiten bucles ni más de un cable por puerto.
+- Un nodo Internet solo admite un cable; para reconectarlo hay que desconectar el cable
+  anterior. El uplink en modo L2 no asigna IP ni ruta en el laboratorio hasta que el
+  extremo se conecta a un router netns (a un switch/VM queda como extremo L2).
 - `lab.json` incluye la configuración de cloud-init (incluida la contraseña, si la hay):
   vive con permisos 0600 dentro del estado local y no se exporta fuera de él.
 - **Contenedores rootless (Podman) dentro del netns**: no incluidos. Estaban planteados
@@ -504,8 +584,9 @@ bash -n install.sh plugins/wireshark/run  # sintaxis de los scripts de shell
 - El instalador (`install.sh`) está validado en sintaxis pero no se ha probado en una
   instalación real como root en esta máquina; el uplink requiere esa regla sudoers.
 - ISO sin soporte de consola serial → usar la pantalla VNC.
-- Las posiciones personalizadas de los nodos y la disposición de los paneles viven en
-  el `localStorage` del navegador: no se exportan ni se restauran con la topología.
+- Las posiciones personalizadas de los nodos (view lógica y bajo el capó) se guardan en
+  el servidor, viajan en `lab.json`/export/import y se restauran con la topología; la
+  disposición de los paneles flotantes sigue viviendo en el `localStorage` del navegador.
 - Las ejecuciones de plugins viven en memoria del backend y su salida se trunca a 64 KiB
   por flujo; no se persisten entre reinicios ni se pueden descargar aparte (la captura de
   prueba queda como `.pcap` en el directorio del laboratorio).
@@ -567,6 +648,7 @@ assets/
   core.js        # estado, API con token, modales, ISOs
   panels.js      # gestor de paneles flotantes (arrastre, resize, z-order, cierre)
   topology.js    # SVG de topología, posiciones libres por lab e inspector
+  logical.js     # vista lógica, nodos/puertos/cables, router netns y modales
   views.js       # máquinas, red, terminal, auditoría, ajustes, modales
   plugins.js     # vista de plugins de integración y ejecuciones
   terminals.js   # paneles xterm.js (lab/host/serial) y noVNC
