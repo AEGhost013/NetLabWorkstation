@@ -1,12 +1,24 @@
 #!/usr/bin/env bash
-# Instalador de NetLab Workstation (una sola ejecución como root).
+# Instalador interactivo de NetLab Workstation (una sola ejecución como root).
 #
 #   cargo build --release
 #   sudo ./install.sh
 #
-# Crea el usuario de sistema `netlab`, su home de estado, el servicio systemd
-# y precarga los módulos de red necesarios. La aplicación se ejecuta después
-# sin privilegios y solo administra sus propios network namespaces.
+# Pregunta qué instalar:
+#   1. Solo el binario: copia el ejecutable, los plugins y un lanzador en el
+#      menú que ejecuta la aplicación en la sesión del usuario (sin servicio).
+#   2. Servicio del sistema: crea el usuario `netlab`, su home de estado, el
+#      servicio systemd, el helper de uplink por sudoers y precarga los módulos
+#      de red. Además pregunta si el servicio debe arrancar con el sistema o
+#      solo al hacer clic en la aplicación del menú.
+#
+# En entornos no interactivos (sin TTY) o con variables de entorno se puede
+# fijar la elección:
+#   INSTALL_MODE=binario|servicio  SERVICE_START=arranque|menu
+# Por defecto sin TTY: INSTALL_MODE=servicio y SERVICE_START=arranque.
+#
+# La aplicación se ejecuta sin privilegios y solo administra sus propios
+# network namespaces.
 set -euo pipefail
 
 SERVICE=netlab-workstation
@@ -15,10 +27,14 @@ HOME_DIR=/home/netlab
 STATE_DIR="$HOME_DIR/.netlab-workstation"
 BIN_SRC="${BIN_SRC:-$(cd "$(dirname "$0")" && pwd)/target/release/netlab-workstation}"
 BIN_DST=/usr/local/bin/netlab-workstation
+LAUNCHER_DST=/usr/local/bin/netlab-workstation-launch
+PLUGINS_SYSTEM_DIR=/usr/local/share/netlab-workstation/plugins
 PORT="${PORT:-8787}"
 DESKTOP_FILE=/usr/share/applications/netlab-workstation.desktop
 ICON_DST=/usr/share/icons/hicolor/scalable/apps/netlab-workstation.svg
 ICON_SRC="$(cd "$(dirname "$0")" && pwd)/assets/netlab-workstation.svg"
+POLKIT_RULE=/etc/polkit-1/rules.d/50-netlab-workstation.rules
+SUDOERS_FILE=/etc/sudoers.d/$SERVICE
 
 if ! [[ "$PORT" =~ ^[0-9]+$ ]] || ((PORT < 1 || PORT > 65535)); then
   echo "PORT inválido: $PORT" >&2
@@ -30,13 +46,18 @@ if [[ ${EUID} -ne 0 ]]; then
   exit 1
 fi
 
+# Desinstalación: elimina todos los artefactos de ambos modos y conserva los
+# datos de los laboratorios.
 if [[ "${1:-}" == "--uninstall" ]]; then
   systemctl disable --now "$SERVICE.service" 2>/dev/null || true
   rm -f "/etc/systemd/system/$SERVICE.service"
   rm -f "/etc/modules-load.d/$SERVICE.conf"
-  rm -f "/etc/sudoers.d/$SERVICE"
+  rm -f "$SUDOERS_FILE"
+  rm -f "$POLKIT_RULE"
+  rm -f "$LAUNCHER_DST"
   rm -f "$DESKTOP_FILE"
   rm -f "$ICON_DST"
+  rm -rf /usr/local/share/netlab-workstation
   if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database -q /usr/share/applications || true
   fi
@@ -61,10 +82,83 @@ if [[ ! -x "$BIN_SRC" ]]; then
   exit 1
 fi
 
-if ! id "$USER_NAME" >/dev/null 2>&1; then
-  useradd --system --create-home --home-dir "$HOME_DIR" --shell /usr/sbin/nologin "$USER_NAME"
-  echo "Usuario de sistema $USER_NAME creado."
+# --- Elección del modo de instalación --------------------------------------
+
+INSTALL_MODE="${INSTALL_MODE:-}"
+SERVICE_START="${SERVICE_START:-}"
+
+choose_install_mode() {
+  local opt
+  while true; do
+    echo
+    echo "¿Qué quieres instalar?"
+    echo "  1) Solo el binario (sin servicio; se ejecuta al abrir el acceso del menú)"
+    echo "  2) Servicio del sistema (recomendado; usuario netlab + systemd + uplink)"
+    read -r -p "Opción [2]: " opt
+    opt="${opt:-2}"
+    case "$opt" in
+      1|binario|binary) INSTALL_MODE=binario; return 0 ;;
+      2|servicio|service) INSTALL_MODE=servicio; return 0 ;;
+      *) echo "Opción no válida: $opt" >&2 ;;
+    esac
+  done
+}
+
+choose_service_start() {
+  local opt
+  while true; do
+    echo
+    echo "¿Cuándo debe iniciarse el servicio?"
+    echo "  1) Al arrancar el sistema (se habilita systemd)"
+    echo "  2) Al hacer clic en la aplicación del menú (sin habilitar al arranque)"
+    read -r -p "Opción [1]: " opt
+    opt="${opt:-1}"
+    case "$opt" in
+      1|arranque|boot) SERVICE_START=arranque; return 0 ;;
+      2|menu|click) SERVICE_START=menu; return 0 ;;
+      *) echo "Opción no válida: $opt" >&2 ;;
+    esac
+  done
+}
+
+case "$INSTALL_MODE" in
+  ""|binario|binary|servicio|service) ;;
+  *) echo "INSTALL_MODE inválido: $INSTALL_MODE (usa binario o servicio)" >&2; exit 1 ;;
+esac
+case "$SERVICE_START" in
+  ""|arranque|boot|menu|click) ;;
+  *) echo "SERVICE_START inválido: $SERVICE_START (usa arranque o menu)" >&2; exit 1 ;;
+esac
+[[ "$INSTALL_MODE" == binary ]] && INSTALL_MODE=binario
+[[ "$INSTALL_MODE" == service ]] && INSTALL_MODE=servicio
+[[ "$SERVICE_START" == boot ]] && SERVICE_START=arranque
+[[ "$SERVICE_START" == click ]] && SERVICE_START=menu
+
+if [[ -t 0 ]]; then
+  [[ -n "$INSTALL_MODE" ]] || choose_install_mode
+  if [[ "$INSTALL_MODE" == servicio && -z "$SERVICE_START" ]]; then
+    choose_service_start
+  fi
+else
+  if [[ -z "$INSTALL_MODE" ]]; then
+    INSTALL_MODE=servicio
+    echo "Sin terminal interactiva: se instala el servicio del sistema."
+  fi
+  if [[ "$INSTALL_MODE" == servicio && -z "$SERVICE_START" ]]; then
+    SERVICE_START=arranque
+  fi
 fi
+if [[ "$INSTALL_MODE" == binario && -z "$SERVICE_START" ]]; then
+  SERVICE_START=arranque
+fi
+
+echo
+echo "Modo de instalación: $INSTALL_MODE"
+if [[ "$INSTALL_MODE" == servicio ]]; then
+  echo "Inicio del servicio: $SERVICE_START"
+fi
+
+# --- Utilidades ------------------------------------------------------------
 
 # Permisos de dumpcap: en paquetes Linux suele ser root:wireshark 0754 y
 # Wireshark lo necesita incluso para leer una captura por stdin. Si existe el
@@ -80,48 +174,137 @@ add_dumpcap_group() {
     echo "Usuario $acct añadido al grupo wireshark (permisos de dumpcap)."
   fi
 }
-add_dumpcap_group "$USER_NAME"
-add_dumpcap_group "${SUDO_USER:-}"
-
-install -Dm755 "$BIN_SRC" "$BIN_DST"
-install -d -o "$USER_NAME" -g "$USER_NAME" -m 0750 "$STATE_DIR"
-install -d -o "$USER_NAME" -g "$USER_NAME" -m 0750 "$STATE_DIR/labs"
-
-# Plugins de integración incluidos en el repositorio (p. ej. Wireshark):
-# se copian a <estado>/plugins para que el servicio los descubra sin depender
-# del directorio de trabajo. Solo root instala plugins; el binario no los
-# descarga de la red.
-PLUGIN_SRC="$(cd "$(dirname "$0")" && pwd)/plugins"
-if [[ -d "$PLUGIN_SRC" ]]; then
-  install -d -o "$USER_NAME" -g "$USER_NAME" -m 0755 "$STATE_DIR/plugins"
-  for pdir in "$PLUGIN_SRC"/*/; do
-    [[ -f "$pdir/plugin.json" ]] || continue
-    pname="$(basename "$pdir")"
-    rm -rf "$STATE_DIR/plugins/$pname"
-    cp -R "$pdir" "$STATE_DIR/plugins/$pname"
-    chown -R "$USER_NAME:$USER_NAME" "$STATE_DIR/plugins/$pname"
-    chmod 0755 "$STATE_DIR/plugins/$pname"
-    [[ -f "$STATE_DIR/plugins/$pname/plugin.json" ]] && chmod 0644 "$STATE_DIR/plugins/$pname/plugin.json"
-    [[ -f "$STATE_DIR/plugins/$pname/run" ]] && chmod 0755 "$STATE_DIR/plugins/$pname/run"
-  done
-fi
 
 # Módulos necesarios para L2 dentro de namespaces sin privilegios.
-cat >"/etc/modules-load.d/$SERVICE.conf" <<'EOF'
+install_network_modules() {
+  cat >"/etc/modules-load.d/$SERVICE.conf" <<'EOF'
 bridge
 tun
 veth
 8021q
 EOF
-for mod in bridge tun veth 8021q; do
-  modprobe "$mod" 2>/dev/null || true
-done
+  for mod in bridge tun veth 8021q; do
+    modprobe "$mod" 2>/dev/null || true
+  done
+}
+
+# Plugins de integración incluidos en el repositorio (p. ej. Wireshark):
+# se copian para que la aplicación los descubra sin depender del directorio de
+# trabajo. Solo root instala plugins; el binario no los descarga de la red.
+# Uso: copy_plugins <dir_destino> <owner>
+copy_plugins() {
+  local dest="$1" owner="$2" pdir pname
+  local src="$(cd "$(dirname "$0")" && pwd)/plugins"
+  [[ -d "$src" ]] || return 0
+  install -d -o "$owner" -g "$owner" -m 0755 "$dest"
+  for pdir in "$src"/*/; do
+    [[ -f "$pdir/plugin.json" ]] || continue
+    pname="$(basename "$pdir")"
+    rm -rf "${dest:?}/$pname"
+    cp -R "$pdir" "$dest/$pname"
+    chown -R "$owner:$owner" "$dest/$pname"
+    chmod 0755 "$dest/$pname"
+    [[ -f "$dest/$pname/plugin.json" ]] && chmod 0644 "$dest/$pname/plugin.json"
+    [[ -f "$dest/$pname/run" ]] && chmod 0755 "$dest/$pname/run"
+  done
+}
+
+install_icon_and_menu() {
+  if [[ -f "$ICON_SRC" ]]; then
+    install -Dm644 "$ICON_SRC" "$ICON_DST"
+  else
+    echo "Aviso: no encuentro el icono $ICON_SRC; el acceso directo usará el icono genérico." >&2
+  fi
+  install -d -m 0755 /usr/share/applications
+  cat >"$DESKTOP_FILE" <<EOF
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=NetLab Workstation
+Comment=Laboratorios de red aislados con VMs y topología en vivo
+Comment[es]=Laboratorios de red aislados con VMs y topología en vivo
+Exec=$1
+Icon=netlab-workstation
+Terminal=false
+Categories=Development;Network;
+Keywords=netlab;network;lab;qemu;kvm;virtualization;red;laboratorio;
+StartupNotify=true
+EOF
+  chmod 0644 "$DESKTOP_FILE"
+  if command -v desktop-file-validate >/dev/null 2>&1; then
+    desktop-file-validate "$DESKTOP_FILE" >/dev/null || echo "Aviso: desktop-file-validate reportó avisos en $DESKTOP_FILE" >&2
+  fi
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || true
+  fi
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+  fi
+}
+
+# --- Instalación común -----------------------------------------------------
+
+install -Dm755 "$BIN_SRC" "$BIN_DST"
+install_network_modules
+add_dumpcap_group "${SUDO_USER:-}"
+
+# --- Modo 1: solo binario --------------------------------------------------
+
+if [[ "$INSTALL_MODE" == binario ]]; then
+  # Si había un servicio instalado de antes, lo retiramos para no dejar dos
+  # servidores compitiendo por el puerto.
+  if [[ -f "/etc/systemd/system/$SERVICE.service" ]]; then
+    systemctl disable --now "$SERVICE.service" 2>/dev/null || true
+    rm -f "/etc/systemd/system/$SERVICE.service" "$SUDOERS_FILE" "$POLKIT_RULE"
+    systemctl daemon-reload
+    echo "Servicio previo retirado; ahora se instala solo el binario."
+  fi
+  copy_plugins "$PLUGINS_SYSTEM_DIR" root
+
+  # Lanzador de sesión: si ya hay algo en el puerto abre el navegador; si no,
+  # arranca la app en primer plano con los plugins del sistema y del usuario.
+  cat >"$LAUNCHER_DST" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+PORT=$PORT
+if (exec 3<>/dev/tcp/127.0.0.1/\$PORT) 2>/dev/null; then
+  exec xdg-open "http://127.0.0.1:\$PORT/"
+fi
+export NETLAB_PLUGINS_DIR="$PLUGINS_SYSTEM_DIR:\${HOME}/.netlab-workstation/plugins"
+exec "$BIN_DST" serve --port "\$PORT"
+EOF
+  chmod 0755 "$LAUNCHER_DST"
+  install_icon_and_menu "$LAUNCHER_DST"
+
+  echo
+  echo "NetLab Workstation instalado (solo binario)."
+  echo "  Binario:  $BIN_DST"
+  echo "  Menú:     NetLab Workstation (Desarrollo e Internet)"
+  echo "  Estado:   ~/.netlab-workstation"
+  echo "  Plugins:  $PLUGINS_SYSTEM_DIR"
+  echo "  Nota:     sin servicio del sistema ni helper de uplink autorizado;"
+  echo "            el uplink L2/L3 requiere instalar en modo servicio."
+  echo
+  echo "Desinstalar: sudo ./install.sh --uninstall"
+  exit 0
+fi
+
+# --- Modo 2: servicio del sistema ------------------------------------------
+
+if ! id "$USER_NAME" >/dev/null 2>&1; then
+  useradd --system --create-home --home-dir "$HOME_DIR" --shell /usr/sbin/nologin "$USER_NAME"
+  echo "Usuario de sistema $USER_NAME creado."
+fi
+add_dumpcap_group "$USER_NAME"
+
+install -d -o "$USER_NAME" -g "$USER_NAME" -m 0750 "$STATE_DIR"
+install -d -o "$USER_NAME" -g "$USER_NAME" -m 0750 "$STATE_DIR/labs"
+copy_plugins "$STATE_DIR/plugins" "$USER_NAME"
 
 # Uplink autorizado: el usuario netlab solo puede ejecutar el subcomando oculto
 # `uplink-helper` como root y sin contraseña. El helper valida el PID (debe ser
 # el supervisor de ese laboratorio), el id del lab y el nombre de la interfaz,
 # y se niega a ejecutarse sin root.
-SUDOERS_FILE="/etc/sudoers.d/$SERVICE"
 cat >"$SUDOERS_FILE" <<EOF
 # NetLab Workstation: helper de uplink (veth host<->lab y NAT opcional).
 netlab ALL=(root) NOPASSWD: $BIN_DST uplink-helper *
@@ -172,44 +355,62 @@ UMask=0077
 WantedBy=multi-user.target
 EOF
 
-if [[ -f "$ICON_SRC" ]]; then
-  install -Dm644 "$ICON_SRC" "$ICON_DST"
-else
-  echo "Aviso: no encuentro el icono $ICON_SRC; el acceso directo usará el icono genérico." >&2
-fi
-
-# Acceso directo en el menú de aplicaciones (categorías Desarrollo e Internet/Red).
-install -d -m 0755 /usr/share/applications
-cat >"$DESKTOP_FILE" <<EOF
-[Desktop Entry]
-Type=Application
-Version=1.0
-Name=NetLab Workstation
-Comment=Laboratorios de red aislados con VMs y topología en vivo
-Comment[es]=Laboratorios de red aislados con VMs y topología en vivo
-Exec=xdg-open http://127.0.0.1:$PORT/
-Icon=netlab-workstation
-Terminal=false
-Categories=Development;Network;
-Keywords=netlab;network;lab;qemu;kvm;virtualization;red;laboratorio;
-StartupNotify=true
+if [[ "$SERVICE_START" == menu ]]; then
+  # Sin habilitar al arranque: el lanzador del menú arranca el servicio a
+  # petición. La regla polkit permite a sesiones locales activas iniciarlo y
+  # detenerlo sin contraseña (solo para esta unidad).
+  install -d -m 0755 /etc/polkit-1/rules.d
+  cat >"$POLKIT_RULE" <<EOF
+// NetLab Workstation: permite a usuarios locales activos gestionar solo
+// $SERVICE.service desde el lanzador del menú.
+polkit.addRule(function(action, subject) {
+  if (action.id == "org.freedesktop.systemd1.manage-units" &&
+      action.lookup("unit") == "$SERVICE.service" &&
+      subject.local && subject.active &&
+      (action.lookup("verb") == "start" || action.lookup("verb") == "stop")) {
+    return polkit.Result.YES;
+  }
+});
 EOF
-chmod 0644 "$DESKTOP_FILE"
-if command -v desktop-file-validate >/dev/null 2>&1; then
-  desktop-file-validate "$DESKTOP_FILE" >/dev/null || echo "Aviso: desktop-file-validate reportó avisos en $DESKTOP_FILE" >&2
+  chmod 0644 "$POLKIT_RULE"
+
+  cat >"$LAUNCHER_DST" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+PORT=$PORT
+SERVICE=$SERVICE
+if command -v systemctl >/dev/null 2>&1 && ! systemctl is-active --quiet "\$SERVICE.service"; then
+  systemctl start "\$SERVICE.service" || true
 fi
-if command -v update-desktop-database >/dev/null 2>&1; then
-  update-desktop-database -q /usr/share/applications || true
-fi
-if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-  gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+for _ in \$(seq 1 50); do
+  if (exec 3<>/dev/tcp/127.0.0.1/\$PORT) 2>/dev/null; then
+    break
+  fi
+  sleep 0.2
+done
+exec xdg-open "http://127.0.0.1:\$PORT/"
+EOF
+  chmod 0755 "$LAUNCHER_DST"
+  install_icon_and_menu "$LAUNCHER_DST"
+else
+  rm -f "$POLKIT_RULE"
+  install_icon_and_menu "xdg-open http://127.0.0.1:$PORT/"
 fi
 
 systemctl daemon-reload
-systemctl enable --now "$SERVICE.service"
+if [[ "$SERVICE_START" == menu ]]; then
+  systemctl disable "$SERVICE.service" 2>/dev/null || true
+  systemctl start "$SERVICE.service"
+else
+  systemctl enable --now "$SERVICE.service"
+fi
 
 echo
-echo "NetLab Workstation instalado y arrancado."
+if [[ "$SERVICE_START" == menu ]]; then
+  echo "NetLab Workstation instalado (servicio, inicio al hacer clic en el menú)."
+else
+  echo "NetLab Workstation instalado y habilitado al arranque."
+fi
 echo "  UI:       http://127.0.0.1:$PORT"
 echo "  Menú:     NetLab Workstation (Desarrollo e Internet)"
 echo "  Estado:   $STATE_DIR"
