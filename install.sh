@@ -26,6 +26,7 @@ USER_NAME=netlab
 HOME_DIR=/home/netlab
 STATE_DIR="$HOME_DIR/.netlab-workstation"
 BIN_SRC="${BIN_SRC:-$(cd "$(dirname "$0")" && pwd)/target/release/netlab-workstation}"
+ISO_SRC="${ISO_SRC:-}"
 BIN_DST=/usr/local/bin/netlab-workstation
 LAUNCHER_DST=/usr/local/bin/netlab-workstation-launch
 PLUGINS_SYSTEM_DIR=/usr/local/share/netlab-workstation/plugins
@@ -340,6 +341,25 @@ install -d -o "$USER_NAME" -g "$USER_NAME" -m 0750 "$STATE_DIR/labs"
 # Directorio por defecto para ISOs del laboratorio. La app lo usa
 # automáticamente si no hay settings.json (ver src/settings.rs).
 install -d -o "$USER_NAME" -g "$USER_NAME" -m 0750 "$STATE_DIR/isos"
+if [[ -n "$ISO_SRC" ]]; then
+  if [[ -d "$ISO_SRC" ]]; then
+    iso_files=()
+    for f in "$ISO_SRC"/*; do
+      [[ -f "$f" && "${f,,}" == *.iso ]] && iso_files+=("$f")
+    done
+  elif [[ -f "$ISO_SRC" ]]; then
+    iso_files=("$ISO_SRC")
+  else
+    echo "ISO_SRC no existe: $ISO_SRC" >&2
+    exit 1
+  fi
+  if (( ${#iso_files[@]} == 0 )); then
+    echo "Aviso: no se encontraron archivos *.iso en $ISO_SRC" >&2
+  fi
+  for f in "${iso_files[@]}"; do
+    install -o "$USER_NAME" -g "$USER_NAME" -m 0644 "$f" "$STATE_DIR/isos/"
+  done
+fi
 copy_plugins "$STATE_DIR/plugins" "$USER_NAME"
 
 # Uplink autorizado: el usuario netlab solo puede ejecutar el subcomando oculto

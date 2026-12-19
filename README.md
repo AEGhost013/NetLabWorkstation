@@ -419,6 +419,9 @@ escritorios suelen mostrar como **Desarrollo** e **Internet**).
   (por defecto sin TTY: servicio con arranque al inicio).
 - `PORT` y `BIN_SRC` se pueden sobrescribir al instalar:
   `sudo PORT=8790 BIN_SRC=./netlab-workstation ./install.sh`.
+- En modo servicio, `ISO_SRC=/ruta/iso-o-carpeta` copia las `*.iso` indicadas a
+  `<estado>/isos` (la carpeta por defecto de la UI):
+  `sudo ISO_SRC=/home/aeghost/lab_redes/iso ./install.sh`.
 - La UI queda en `http://127.0.0.1:$PORT`.
 - Si existe el grupo del sistema `wireshark`, el instalador añade a él los usuarios
   `netlab` (en modo servicio) y `SUDO_USER` para que `dumpcap` sea ejecutable; el plugin
