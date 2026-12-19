@@ -155,14 +155,17 @@ Notas:
 
 ## Git y estilo
 
-- Rama `main`; no hay remoto configurado, **no añadas uno** sin que el usuario
-  dé la URL.
+- Trabaja siempre en una rama separada de `main` (`feat/...` o `fix/...`); no
+  commitees directamente en `main`.
+- Al terminar, sube la rama a `origin` (`git push -u origin <rama>`) y abre un
+  pull request hacia `main`; si `gh` no está disponible, deja la URL de
+  comparación en la respuesta. No hagas push directo a `main`.
 - Commits atómicos y en español, con cuerpo si el cambio no es trivial.
 - Finales de línea LF (`.gitattributes` + `core.autocrlf=false`); respeta
   `.editorconfig` (4 espacios en Rust, 2 en JS/HTML/CSS/JSON/shell).
 - No commitear `target/`, `.netlab-workstation/`, `*.pcap`, `plugin-output/`,
   logs ni temporales. Comprueba `git status --porcelain` antes de commitear.
-- No reescribas historia ni hagas `git push` salvo petición explícita.
+- No reescribas historia ni hagas `git push --force` salvo petición explícita.
 
 ## Definición de «terminado»
 
@@ -172,5 +175,7 @@ Notas:
    comentarios `//!`/`///`/JSDoc) está actualizada.
 4. `git status --porcelain` queda limpio tras el commit y no se ha incluido
    ningún artefacto generado.
-5. Si el cambio afecta al backend en ejecución, avisa de que hay que reiniciarlo
+5. La rama de trabajo está subida a `origin` y se ha abierto el pull request
+   (o se ha dejado su URL si `gh` no está disponible).
+6. Si el cambio afecta al backend en ejecución, avisa de que hay que reiniciarlo
    para que la UI sirva los assets nuevos.
