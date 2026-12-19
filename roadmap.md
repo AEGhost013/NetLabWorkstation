@@ -239,6 +239,9 @@ Criterios de aceptación del MVP:
       instantáneas de topología y síntesis compatible de lab.json v1.
 - [x] API REST/WS, herramientas MCP, modales/acciones en español, tests unitarios e
       integración E2E del ciclo completo (nodos, cables, router, layout, restauración).
+- [x] Inspector enriquecido: cambio de ISO de la VM desde la vista Lógica (además de
+      «Bajo el capó») y telemetría de red por puerto/nodo (MAC e IP observadas en el
+      netns del lab y en los routers netns; `LogicalPort.mac` y `LogicalPort.addresses`).
 
 ## No objetivos
 

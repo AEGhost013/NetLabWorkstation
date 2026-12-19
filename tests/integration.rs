@@ -880,6 +880,33 @@ fn logical_nodes_cables_router_and_layout() {
         .find(|n| n["id"] == "rt:r1")
         .expect("router lógico");
     assert_eq!(rnode["ports"][0]["ipv4"], "10.0.0.1/24");
+    assert!(
+        rnode["ports"][0]["mac"]
+            .as_str()
+            .is_some_and(|m| m.contains(':')),
+        "el puerto del router debe exponer su MAC: {}",
+        rnode["ports"]
+    );
+    assert!(
+        rnode["ports"][0]["addresses"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|x| x == "10.0.0.1/24")),
+        "el puerto del router debe exponer sus direcciones: {}",
+        rnode["ports"]
+    );
+    let pcnode = state["logical"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "vm:pc1")
+        .expect("nodo VM lógico");
+    assert!(
+        pcnode["ports"][0]["mac"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("52:54:00:")),
+        "el puerto de la VM debe exponer su MAC: {}",
+        pcnode["ports"]
+    );
     assert_eq!(
         state["vms"][0]["nics"][0]["bridge"], "sw1",
         "la NIC de la VM debe quedar asociada al switch"

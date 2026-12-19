@@ -363,18 +363,28 @@
       }
       const running = vm.state === 'running';
       const nics = (vm.nics && vm.nics.length) ? vm.nics : [{ index: 0, bridge: vm.bridge, tap: vm.tap, mac: vm.mac }];
-      const nicRows = nics.map((nic, i) => `
+      const lnode = (data.logical?.nodes || []).find((n) => n.id === `vm:${vm.name}`);
+      const nicRows = nics.map((nic, i) => {
+        const live = NL.findIface(nic.tap);
+        const lport = (lnode?.ports || []).find((p) => p.nic === (nic.index ?? i));
+        const ips = NL.displayAddresses(lport?.addresses, lport?.ipv4, live?.addresses);
+        return `
         <div class="nic-row">
           <div class="nic-head">
             <strong>NIC ${i}</strong>
             <span class="mono" title="MAC">${esc(nic.mac || '—')}</span>
             <span class="mono muted" title="tap">${esc(nic.tap || '—')}</span>
+            ${live ? `<span class="badge ${esc(live.state)}">${esc(live.state)}</span>` : ''}
+          </div>
+          <div class="nic-net">
+            <span class="port-net-label">IP</span>
+            <span class="mono" title="Direcciones observadas en el tap">${ips.length ? esc(ips.join(', ')) : '—'}</span>
           </div>
           <div class="field-row">
             <select class="nic-bridge" data-nic="${i}" aria-label="Bridge de NIC ${i}">${bridgeOptions(nic.bridge)}</select>
             <button type="button" class="btn btn-ghost btn-sm" data-action="insp-attach" data-name="${esc(vm.name)}" data-nic="${i}" ${data.bridges.length ? '' : 'disabled'}>Mover</button>
           </div>
-        </div>`).join('');
+        </div>`; }).join('');
 
       body.innerHTML = `
         <div class="insp-header">
@@ -407,7 +417,7 @@
         <div class="insp-section">
           <h5>Red · ${nics.length} NIC${nics.length === 1 ? '' : 's'}</h5>
           <div class="nic-list">${nicRows}</div>
-          <p class="form-hint">«Mover» reasigna el tap de esa NIC a otro bridge en caliente. Cada NIC conserva su MAC.</p>
+          <p class="form-hint">«Mover» reasigna el tap de esa NIC a otro bridge en caliente. Cada NIC conserva su MAC. La IP del invitado se muestra cuando el host la observa por ARP/NDP o en el tap.</p>
         </div>
         <div class="insp-section">
           <h5>ISO de arranque</h5>
@@ -437,6 +447,8 @@
         NL.renderInspector();
         return;
       }
+      const brIface = NL.findIface(br.name);
+      const brIps = NL.displayAddresses(brIface?.addresses);
       body.innerHTML = `
         <div class="insp-header">
           <div class="insp-icon">${ICONS.bridge}</div>
@@ -444,6 +456,8 @@
         </div>
         <dl class="kv">
           <dt>Estado</dt><dd><span class="badge ${esc(br.state)}">${esc(br.state)}</span></dd>
+          <dt>MAC</dt><dd>${esc(brIface?.mac || '—')}</dd>
+          <dt>Direcciones</dt><dd>${brIps.length ? esc(brIps.join(', ')) : '—'}</dd>
           <dt>Puertos</dt><dd>${br.ports.length ? esc(br.ports.join(', ')) : '—'}</dd>
         </dl>
         <div class="insp-section">

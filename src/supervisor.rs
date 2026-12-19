@@ -1165,6 +1165,7 @@ impl Sup {
                     .uplink
                     .as_ref()
                     .map(|u| format!("{}/30", u.lab_ip)),
+                ..Default::default()
             }],
             router: None,
             status: "inactive".into(),
@@ -1512,6 +1513,7 @@ impl Sup {
                             .uplink
                             .as_ref()
                             .map(|u| format!("{}/30", u.lab_ip)),
+                        ..Default::default()
                     }],
                     router: None,
                     status: "active".into(),
@@ -2520,6 +2522,7 @@ impl Sup {
                     nic: None,
                     ifname: None,
                     ipv4: None,
+                    ..Default::default()
                 });
                 return Some(id);
             }
@@ -2541,6 +2544,11 @@ impl Sup {
                     port.ipv4 = None;
                 }
             }
+            // Los campos de telemetría (MAC/IP observadas) no se persisten.
+            for port in &mut node.ports {
+                port.mac = None;
+                port.addresses.clear();
+            }
         }
         cfg.nodes.sort_by(|a, b| a.id.cmp(&b.id));
         cfg.cables.sort_by(|a, b| a.id.cmp(&b.id));
@@ -2548,9 +2556,42 @@ impl Sup {
     }
 
     /// Topología lógica con estados/errores refrescados desde los backends.
-    fn state_logical(&mut self) -> LogicalConfig {
+    /// También rellena `mac` y `addresses` de los puertos con lo observado en
+    /// el netns del lab y en el netns de cada router.
+    fn state_logical(&mut self, interfaces: &[Iface]) -> LogicalConfig {
+        let ifaces_by_name: HashMap<&str, &Iface> =
+            interfaces.iter().map(|i| (i.name.as_str(), i)).collect();
+        // Vecinos ARP/NDP del netns del lab y de cada router: permiten mostrar
+        // la IP de una VM (por su MAC) cuando ya hubo tráfico en su L2.
+        let mut neighbor_ips: HashMap<String, Vec<String>> = ip(&["-j", "neigh", "show"])
+            .ok()
+            .map(|raw| parse_neighbor_ips(&raw))
+            .unwrap_or_default();
+        let mut router_ifaces: HashMap<String, HashMap<String, Iface>> = HashMap::new();
+        for (name, rt) in &self.routers {
+            if let Ok(list) = collect_netns_ifaces(rt.pid) {
+                router_ifaces.insert(
+                    name.clone(),
+                    list.into_iter().map(|i| (i.name.clone(), i)).collect(),
+                );
+            }
+            if let Ok(raw) = nsenter_ip(rt.pid, &["-j", "neigh", "show"]) {
+                for (mac, ips) in parse_neighbor_ips(&raw) {
+                    let entry = neighbor_ips.entry(mac).or_default();
+                    for ip in ips {
+                        if !entry.contains(&ip) {
+                            entry.push(ip);
+                        }
+                    }
+                }
+            }
+        }
         let mut cfg = self.logical.clone();
         for node in &mut cfg.nodes {
+            for port in &mut node.ports {
+                port.mac = None;
+                port.addresses.clear();
+            }
             match node.backend {
                 NodeBackend::Vm => {
                     if let Some(rt) = self.vms.get_mut(&node.ref_name) {
@@ -2563,9 +2604,12 @@ impl Sup {
                             "stopped".into()
                         };
                         node.error = rt.error.clone();
-                        if let Some(port) = node.ports.iter_mut().find(|p| p.nic == Some(0)) {
-                            if let Some(tap) = rt.nics.first().map(|n| n.tap.clone()) {
-                                port.ifname = Some(tap);
+                        for port in &mut node.ports {
+                            if let Some(nic) = port.nic {
+                                if let Some(n) = rt.nics.get(nic) {
+                                    port.ifname = Some(n.tap.clone());
+                                    port.mac = Some(n.mac.clone());
+                                }
                             }
                         }
                     } else {
@@ -2606,6 +2650,37 @@ impl Sup {
                     } else {
                         "inactive".into()
                     };
+                }
+            }
+            // Telemetría de interfaces del netns del laboratorio (bridges,
+            // taps, veth del switch y extremo del uplink).
+            let netns = (node.backend == NodeBackend::Netns)
+                .then(|| router_ifaces.get(&node.ref_name))
+                .flatten();
+            for port in &mut node.ports {
+                if let Some(ifname) = port.ifname.as_deref() {
+                    let live = netns
+                        .and_then(|map| map.get(ifname))
+                        .or_else(|| ifaces_by_name.get(ifname).copied());
+                    if let Some(iface) = live {
+                        if port.mac.is_none() && !iface.mac.is_empty() {
+                            port.mac = Some(iface.mac.clone());
+                        }
+                        if port.addresses.is_empty() {
+                            port.addresses = iface.addresses.clone();
+                        }
+                    }
+                }
+                if node.backend == NodeBackend::Vm {
+                    if let Some(mac) = port.mac.as_deref() {
+                        if let Some(ips) = neighbor_ips.get(&mac.to_ascii_lowercase()) {
+                            for ip in ips {
+                                if !port.addresses.contains(ip) {
+                                    port.addresses.push(ip.clone());
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2831,6 +2906,7 @@ impl Sup {
                     nic: None,
                     ifname: None,
                     ipv4: None,
+                    ..Default::default()
                 });
                 Ok(json!({ "node": node_id, "port": port_id }))
             }
@@ -2886,6 +2962,7 @@ impl Sup {
                     nic: Some(idx_nic_index(&port_id).unwrap_or(0)),
                     ifname: Some(tap),
                     ipv4: None,
+                    ..Default::default()
                 });
                 Ok(json!({ "node": node_id, "port": port_id, "vm": export }))
             }
@@ -3033,7 +3110,7 @@ impl Sup {
 
         let mut interfaces = interfaces;
         let mut bridges = bridges;
-        let logical = self.state_logical();
+        let logical = self.state_logical(&interfaces);
         let aux: HashSet<String> = logical
             .cables
             .iter()
@@ -3295,6 +3372,7 @@ fn logical_ports(count: u32, nic_based: bool) -> Vec<LogicalPort> {
                 nic,
                 ifname: None,
                 ipv4: None,
+                ..Default::default()
             }
         })
         .collect()
@@ -3354,18 +3432,63 @@ fn nsenter_sh(pid: u32, script: &str) -> Result<()> {
     nsenter_run(pid, &["sh", "-c", script])
 }
 
-/// Construye la lista de interfaces del netns (con direcciones, estado, MAC,
-/// master y contadores) marcando los taps como `kind = "tap"`.
+/// Lista las interfaces del netns actual marcando los taps conocidos.
 fn collect_ifaces(vms: &HashMap<String, VmRuntime>) -> Result<Vec<Iface>> {
     let addr_raw = ip(&["-j", "addr", "show"])?;
     let link_raw = ip(&["-j", "-s", "-d", "link", "show"])?;
-    let addrs: Value = serde_json::from_str(&addr_raw).context("JSON de ip addr")?;
-    let links: Value = serde_json::from_str(&link_raw).context("JSON de ip link")?;
-
     let tap_names: Vec<&str> = vms
         .values()
         .flat_map(|v| v.nics.iter().map(|n| n.tap.as_str()))
         .collect();
+    parse_ifaces(&addr_raw, &link_raw, &tap_names)
+}
+
+/// Parsea la salida de `ip -j neigh show` y devuelve un mapa
+/// MAC (minúsculas) → IPs vecinas observadas, omitiendo link-local y
+/// entradas fallidas o incompletas.
+fn parse_neighbor_ips(raw: &str) -> HashMap<String, Vec<String>> {
+    let Ok(arr) = serde_json::from_str::<Value>(raw) else {
+        return HashMap::new();
+    };
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    let Some(items) = arr.as_array() else {
+        return map;
+    };
+    for item in items {
+        let state = item["state"].as_str().unwrap_or("");
+        if matches!(state, "FAILED" | "INCOMPLETE") {
+            continue;
+        }
+        let mac = item["lladdr"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        let dst = item["dst"].as_str().unwrap_or_default().trim();
+        if mac.is_empty() || dst.is_empty() || dst.to_ascii_lowercase().starts_with("fe80:") {
+            continue;
+        }
+        let list = map.entry(mac).or_default();
+        if !list.iter().any(|x| x == dst) {
+            list.push(dst.to_string());
+        }
+    }
+    map
+}
+
+/// Lee las interfaces del netns de un router (`pid`) para exponer sus MAC y
+/// direcciones en el estado lógico sin entrar al netns desde la UI.
+fn collect_netns_ifaces(pid: u32) -> Result<Vec<Iface>> {
+    let addr_raw = nsenter_ip(pid, &["-j", "addr", "show"])?;
+    let link_raw = nsenter_ip(pid, &["-j", "-s", "-d", "link", "show"])?;
+    parse_ifaces(&addr_raw, &link_raw, &[])
+}
+
+/// Construye la lista de interfaces (con direcciones, estado, MAC, master y
+/// contadores) a partir del JSON de `ip -j addr` e `ip -j -s -d link`.
+fn parse_ifaces(addr_raw: &str, link_raw: &str, tap_names: &[&str]) -> Result<Vec<Iface>> {
+    let addrs: Value = serde_json::from_str(addr_raw).context("JSON de ip addr")?;
+    let links: Value = serde_json::from_str(link_raw).context("JSON de ip link")?;
     let mut by_name: HashMap<String, Iface> = HashMap::new();
 
     if let Some(arr) = links.as_array() {
@@ -4263,5 +4386,28 @@ fn serial_term_accept(listener: UnixListener, inner: Arc<Mutex<HubInner>>) {
             let mut g = lock_hub(&inner_r);
             g.clients.retain(|(cid, _)| *cid != id);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parsea_vecinos_arp_sin_duplicados_ni_fallidos() {
+        let raw = r#"[
+            {"dst":"192.168.50.10","dev":"p1","lladdr":"52:54:00:AA:BB:01","state":"STALE"},
+            {"dst":"192.168.50.10","dev":"p1","lladdr":"52:54:00:aa:bb:01","state":"REACHABLE"},
+            {"dst":"fe80::1","dev":"p1","lladdr":"52:54:00:aa:bb:02","state":"REACHABLE"},
+            {"dst":"192.168.50.20","dev":"p1","lladdr":"52:54:00:aa:bb:03","state":"FAILED"},
+            {"dst":"192.168.50.30","dev":"p1","state":"STALE"}
+        ]"#;
+        let map = parse_neighbor_ips(raw);
+        assert_eq!(map.len(), 1);
+        assert_eq!(
+            map.get("52:54:00:aa:bb:01").map(Vec::as_slice),
+            Some(&["192.168.50.10".to_string()][..])
+        );
+        assert!(parse_neighbor_ips("no-json").is_empty());
     }
 }

@@ -348,10 +348,25 @@
         const op = findPort(on, oep.port);
         other = `${on?.name || oep.node}:${op?.name || oep.port}`;
       }
-      const meta = [p.ifname, p.ipv4].filter(Boolean).join(' · ') || 'sin interfaz asignada';
+      const live = NL.findIface(p.ifname);
+      const ips = NL.displayAddresses(p.ipv4, p.addresses, live?.addresses);
+      const vmMac = node.backend === 'vm' && vm && p.nic != null
+        ? (vm.nics || []).find((n) => n.index === p.nic)?.mac
+        : '';
+      const mac = p.mac || vmMac || live?.mac || '';
+      const ifaceHtml = p.ifname
+        ? `<span class="mono port-if" title="Interfaz">${esc(p.ifname)}</span>${live ? ` <span class="port-link ${esc(live.state)}">${esc(live.state)}</span>` : ''}`
+        : '<span class="muted">sin interfaz asignada</span>';
       return `<div class="port-row">
         <span class="port-id">${esc(p.id)}</span>
-        <span class="port-meta">${esc(truncate(p.name || p.id, 26))}<br>${esc(meta)}<br><span class="port-state ${cable ? '' : 'free'}">${cable ? `→ ${esc(truncate(other, 28))}` : 'libre'}</span></span>
+        <div class="port-meta">
+          <div class="port-name"><strong>${esc(truncate(p.name || p.id, 26))}</strong> ${ifaceHtml}</div>
+          <div class="port-net">
+            <span><span class="port-net-label">IP</span> <span class="mono">${ips.length ? esc(ips.join(', ')) : '—'}</span></span>
+            <span><span class="port-net-label">MAC</span> <span class="mono">${mac ? esc(mac) : '—'}</span></span>
+          </div>
+          <span class="port-state ${cable ? '' : 'free'}">${cable ? `→ ${esc(truncate(other, 28))}` : 'libre'}</span>
+        </div>
         ${!cable && node.backend !== 'uplink' ? `<button class="icon-btn" type="button" title="Quitar puerto ${esc(p.id)}" aria-label="Quitar puerto ${esc(p.id)}" data-action="node-port-del" data-node="${esc(node.id)}" data-port="${esc(p.id)}">×</button>` : ''}
       </div>`;
     }).join('') : '<p class="form-hint">Sin puertos.</p>';
@@ -359,6 +374,10 @@
     const isRouterNetns = node.backend === 'netns';
     const rr = node.router;
     const uplink = node.backend === 'uplink' ? cfg.uplink : null;
+    const nodeIface = node.backend === 'bridge' || node.backend === 'uplink'
+      ? NL.findIface(node.backend === 'uplink' ? 'nluplink-l' : node.ref_name)
+      : null;
+    const nodeIps = NL.displayAddresses(nodeIface?.addresses);
     body.innerHTML = `
       <div class="insp-header">
         <div class="insp-icon">${NL.ICONS.vm}</div>
@@ -382,6 +401,8 @@
              <dt>Extremo del lab</dt><dd class="mono">${esc(uplink.lab_ip)} · ${esc(uplink.subnet)}</dd>
              <dt>NAT</dt><dd>${uplink.nat ? 'activado (host)' : 'desactivado'}</dd>`
           : '<dt>Uplink</dt><dd>Sin autorizar · configúralo en <strong>Red</strong></dd>') : ''}
+        ${nodeIface ? `<dt>MAC</dt><dd>${esc(nodeIface.mac || '—')}</dd>
+        <dt>Direcciones</dt><dd>${nodeIps.length ? esc(nodeIps.join(', ')) : '—'}</dd>` : ''}
       </dl>
       <div class="insp-section">
         <h5>Acciones</h5>
@@ -399,10 +420,18 @@
         ${isRouterNetns ? '<p class="form-hint">El shell abre una terminal interactiva dentro del netns del router. La configuración fija IPs por puerto, forwarding, ruta por defecto y NAT opcional.</p>' : ''}
         ${node.backend === 'uplink' ? '<p class="form-hint">Autoriza el uplink en <strong>Red</strong> (modo L2) y cablea este nodo a un router o switch. El extremo nluplink-l se coloca según ese cable.</p>' : ''}
       </div>
+      ${vm ? `<div class="insp-section">
+        <h5>ISO de arranque</h5>
+        <div class="field-row">
+          <select id="inspIsoSelect" aria-label="ISO de arranque de ${esc(vm.name)}" ${running ? 'disabled' : ''}>${NL.isoOptions(vm.iso)}</select>
+          <button class="btn btn-ghost btn-sm" data-action="insp-iso" data-name="${esc(vm.name)}" ${running ? 'disabled' : ''}>Aplicar</button>
+        </div>
+        <p class="form-hint">${running ? 'Detén la VM para cambiar la ISO.' : 'Elige una ISO reciente o del directorio configurado en Ajustes.'}</p>
+      </div>` : ''}
       <div class="insp-section">
         <h5>Puertos · ${ports.length}</h5>
         <div class="port-list">${portsHtml}</div>
-        <p class="form-hint">Conecta arrastrando de un puerto a otro nodo o a un puerto libre.</p>
+        <p class="form-hint">IP/MAC se actualizan con el sondeo del laboratorio. En VMs la IP del invitado aparece cuando se observa por ARP/NDP o en el tap; también se muestra su MAC. Conecta arrastrando de un puerto a otro nodo o a un puerto libre.</p>
       </div>`;
   }
 

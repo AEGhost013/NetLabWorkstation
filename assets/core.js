@@ -339,4 +339,29 @@
     const dl = $('#isoDatalist');
     if (dl) dl.innerHTML = NL.isoDatalistHtml();
   };
+
+  /* ---------------- Red: telemetría de interfaces ---------------- */
+
+  /** Interfaz del netns del laboratorio por nombre (o `null`). */
+  NL.findIface = (name) =>
+    (state.data?.interfaces || []).find((i) => i.name === name) || null;
+
+  /**
+   * Junta direcciones IP de puertos/interfaces sin duplicados y omitiendo
+   * IPv6 link-local (`fe80::`) para que no tapen las IPv4.
+   */
+  NL.displayAddresses = (...lists) => {
+    const out = [];
+    const add = (value) => {
+      const s = String(value || '').trim();
+      if (!s || /^fe80:/i.test(s) || out.includes(s)) return;
+      out.push(s);
+    };
+    for (const list of lists) {
+      if (!list) continue;
+      if (Array.isArray(list)) list.forEach(add);
+      else add(list);
+    }
+    return out;
+  };
 })();
