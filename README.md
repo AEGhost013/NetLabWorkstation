@@ -102,8 +102,13 @@ restablece la disposición guardada de la vista activa.
 - **Vista Lógica**: muestra nodos de tipo **Equipo** (VM con subtipo PC Linux,
   servidor o cloud-init), **Router** (VM con ISO propia o router ligero en un netns
   Linux dentro del lab, sin VM), **Switch** (bridge Linux o VM switch) e **Internet**
-  (siempre presente; representa el uplink autorizado). Cada nodo expone sus puertos
-  lógicos con su interfaz real (tap/veth/interfaz de netns) e IPv4 si aplica.
+  (siempre presente; representa el uplink autorizado). El inspector de cada nodo
+  muestra **MAC e IP** por puerto (observadas en el netns del lab y en el de cada
+  router: `mac` y `addresses` en `logical.nodes[].ports[]`) y, si el nodo es una VM,
+  permite cambiar su **ISO de arranque** con el mismo desplegable de recientes y
+  directorio configurado. En las VMs se muestran su MAC, tap y las IP observadas por
+  ARP/NDP en el netns del lab o de los routers (así como las direcciones configuradas
+  en bridges, routers y uplink).
 - **Cableado**: arrastra de un puerto a otro puerto (o a un nodo switch/router para
   usar su primer puerto libre), o toca el puerto origen y luego el destino para
   dispositivos táctiles o teclado. Cada cable se materializa con primitivas reales:

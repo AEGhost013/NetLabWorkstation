@@ -280,6 +280,12 @@ pub struct LogicalPort {
     /// Dirección IPv4 en notación CIDR (routers netns).
     #[serde(default)]
     pub ipv4: Option<String>,
+    /// MAC de la interfaz del puerto tal como la ve el host o el netns.
+    #[serde(default)]
+    pub mac: Option<String>,
+    /// Direcciones IP observadas en la interfaz (CIDR, IPv4/IPv6).
+    #[serde(default)]
+    pub addresses: Vec<String>,
 }
 
 /// Configuración básica de un router netns.
