@@ -416,8 +416,9 @@ ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-# Los tipos de namespace son los de systemd.exec(5): mnt, no mount.
-RestrictNamespaces=~user net mnt
+# Sin tilde: es una lista de permitidos (con ~ sería de denegados). Los
+# laboratorios solo necesitan crear namespaces user, net y mnt.
+RestrictNamespaces=user net mnt
 SystemCallArchitectures=native
 UMask=0077
 

@@ -92,7 +92,8 @@ Criterios de aceptación del MVP:
       `X-Frame-Options`, `nosniff`, `no-store`; caducidad por inactividad con rotación de token.
 - [x] Hardening systemd (`ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp`,
       `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`,
-      `RestrictNamespaces=~user net mnt`, `ProtectKernelTunables=no` para el
+      `RestrictNamespaces=user net mnt` (allow-list: los labs necesitan user/net/mnt;
+      `~` sería deny-list), `ProtectKernelTunables=no` para el
       `ip_forward` del uplink y los routers netns, `ProtectKernelModules/Logs`,
       `ProtectControlGroups`, `ProtectClock`, `UMask=0077`; `NoNewPrivileges=no` solo
       por el `sudo -n` del helper). El instalador crea `<estado>/isos`, valida la unidad
@@ -256,6 +257,6 @@ Criterios de aceptación del MVP:
   servicio lo deja en `no` y compensa con usuario sin privilegios, `ProtectSystem=strict`
   y una regla sudoers limitada al subcomando `uplink-helper`.
 - El hardening del servicio no debe bloquear `/proc/sys` (`ProtectKernelTunables=no`)
-  ni volver a usar `mount` en `RestrictNamespaces` (el tipo de systemd es `mnt`), o el
-  helper de uplink y los routers netns no podrán activar `ip_forward`.
+  ni usar el prefijo `~` en `RestrictNamespaces` (es una deny-list y bloquearía
+  `unshare -Urnm`); debe ser `RestrictNamespaces=user net mnt`.
 - Kernel actualizado sin reiniciar → módulos no coinciden (el preflight avisa).

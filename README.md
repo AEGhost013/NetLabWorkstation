@@ -441,7 +441,7 @@ Hardening systemd: `ProtectSystem=strict`, `ProtectHome=read-only`,
 routers netns activen `ip_forward`), `ProtectKernelModules/Logs`,
 `ProtectControlGroups`, `ProtectClock`, `ProtectHostname`,
 `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`,
-`RestrictNamespaces=~user net mnt`, `RestrictSUIDSGID`, `RestrictRealtime`,
+`RestrictNamespaces=user net mnt`, `RestrictSUIDSGID`, `RestrictRealtime`,
 `LockPersonality`, `UMask=0077`, `NoNewPrivileges=no` (necesario para que `sudo -n`
 pueda ejecutar el helper de uplink; el resto de la operación corre sin privilegios).
 
