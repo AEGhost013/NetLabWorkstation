@@ -142,6 +142,8 @@ pide reducir movimiento (`prefers-reduced-motion`), se desactivan las animacione
   `~/.netlab-workstation/settings.json` (`recent_isos`) y aparece en el desplegable.
 - En *Ajustes → Directorio de ISOs* puedes indicar una carpeta: se listan sus `*.iso`
   ordenadas por fecha y alimentan el mismo desplegable (`GET /api/isos`).
+- Si no existe `settings.json`, se usa por defecto `<estado>/isos` si la carpeta
+  existe (el instalador la crea al instalar el servicio).
 - El desplegable del modal de VM es un `<datalist>`: puedes elegir una entrada o escribir
   una ruta absoluta.
 
@@ -391,14 +393,20 @@ El instalador es interactivo y pregunta:
    - **Servicio del sistema**: crea el usuario `netlab`, su home
      `/home/netlab/.netlab-workstation`, el servicio `netlab-workstation.service`, la
      regla `/etc/sudoers.d/netlab-workstation` (solo para `uplink-helper`), copia los
-     plugins en `<estado>/plugins` y precarga los módulos de red.
+     plugins en `<estado>/plugins`, crea `<estado>/isos` para tus ISOs y precarga los
+     módulos de red (incluidos los de NAT).
 2. **Cuándo iniciar el servicio** (solo en modo servicio):
-   - **Al arrancar el sistema** (opción por defecto): `systemctl enable --now`.
+   - **Al arrancar el sistema** (opción por defecto): `systemctl enable` + `restart`.
    - **Al hacer clic en la aplicación del menú**: el servicio no se habilita al arranque;
      el lanzador del menú lo inicia (`systemctl start`) y después abre el navegador.
      Para ello se instala la regla polkit
      `/etc/polkit-1/rules.d/50-netlab-workstation.rules`, que permite a usuarios locales
      activos iniciar/detener únicamente `netlab-workstation.service` sin contraseña.
+
+El instalador comprueba antes las dependencias obligatorias (`ip`, `unshare`,
+`nsenter`, `qemu-system-x86_64`, `qemu-img`) y avisa si falta `iptables` (necesario para
+el NAT del uplink y de los routers netns). Si el puerto del servicio ya está ocupado por
+otro proceso, aborta con un mensaje claro en lugar de entrar en un bucle de reinicios.
 
 En ambos modos se añade el acceso directo
 `/usr/share/applications/netlab-workstation.desktop` con icono en
@@ -425,12 +433,12 @@ regla sudoers, regla polkit, plugins del sistema, lanzador del menú e icono) y 
 los datos de los laboratorios.
 
 Hardening systemd: `ProtectSystem=strict`, `ProtectHome=read-only`,
-`ReadWritePaths` limitado al estado, `PrivateTmp`, `ProtectKernelTunables=no`
-(necesario para que el helper y los routers netns activen `ip_forward`),
-`ProtectKernelModules/Logs`,
+`ReadWritePaths` limitado al estado, `RuntimeDirectory=netlab-uplink`,
+`PrivateTmp`, `ProtectKernelTunables=no` (necesario para que el helper y los
+routers netns activen `ip_forward`), `ProtectKernelModules/Logs`,
 `ProtectControlGroups`, `ProtectClock`, `ProtectHostname`,
 `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`,
-`RestrictNamespaces=~user net mount`, `RestrictSUIDSGID`, `RestrictRealtime`,
+`RestrictNamespaces=~user net mnt`, `RestrictSUIDSGID`, `RestrictRealtime`,
 `LockPersonality`, `UMask=0077`, `NoNewPrivileges=no` (necesario para que `sudo -n`
 pueda ejecutar el helper de uplink; el resto de la operación corre sin privilegios).
 
