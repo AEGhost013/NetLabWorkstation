@@ -378,7 +378,10 @@ fi
 # Nota: NoNewPrivileges se deja desactivado a propósito porque el helper de
 # uplink se invoca con `sudo -n` (setuid root); el resto de la operación sigue
 # sin privilegios. ProtectSystem=strict y el usuario netlab limitan el daño.
-cat >"/etc/systemd/system/$SERVICE.service" <<EOF
+# Escribimos la unidad en un temporal y la instalamos solo si el heredoc se
+# expande sin errores: si algo falla nunca se trunca la unidad existente.
+UNIT_TMP="$(mktemp)"
+cat >"$UNIT_TMP" <<EOF
 [Unit]
 Description=NetLab Workstation (laboratorios de red aislados)
 After=network.target
@@ -403,9 +406,9 @@ PrivateDevices=no
 RestrictSUIDSGID=yes
 LockPersonality=yes
 RestrictRealtime=yes
-# ProtectKernelTunables debe quedar en `no`: el helper de uplink (y el router
-# netns del laboratorio) escriben `net.ipv4.ip_forward` en /proc/sys; con
-# `yes` esa escritura falla con «Read-only file system» incluso como root.
+# ProtectKernelTunables debe quedar en no: el helper de uplink (y el router
+# netns del laboratorio) escriben net.ipv4.ip_forward en /proc/sys; con yes
+# esa escritura falla con Read-only file system incluso como root.
 ProtectKernelTunables=no
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
@@ -413,7 +416,7 @@ ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-# Los tipos de namespace son los de systemd.exec(5): `mnt`, no `mount`.
+# Los tipos de namespace son los de systemd.exec(5): mnt, no mount.
 RestrictNamespaces=~user net mnt
 SystemCallArchitectures=native
 UMask=0077
@@ -421,6 +424,8 @@ UMask=0077
 [Install]
 WantedBy=multi-user.target
 EOF
+install -m 0644 "$UNIT_TMP" "/etc/systemd/system/$SERVICE.service"
+rm -f "$UNIT_TMP"
 
 if [[ "$SERVICE_START" == menu ]]; then
   # Sin habilitar al arranque: el lanzador del menú arranca el servicio a
