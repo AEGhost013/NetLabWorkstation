@@ -155,6 +155,12 @@ impl NativeApp {
             },
             Msg::Settings(Ok(s)) => {
                 self.iso_dir_edit = s.iso_dir.clone().unwrap_or_default();
+                // El backend es la fuente de verdad del acento persistido.
+                let accent = Accent::from_id(s.ui_accent.as_deref().unwrap_or("neutral"));
+                if accent != self.accent {
+                    self.accent = accent;
+                    self.accent_dirty = true;
+                }
                 self.settings = Some(s);
             }
             Msg::Settings(Err(err)) => self.toast(format!("Ajustes: {err}"), true),

@@ -38,10 +38,10 @@ const HALF_H: f32 = NODE_H / 2.0;
 /// Color de acento según el tipo de nodo lógico (equipo, router, switch o Internet).
 fn node_color(kind: NodeKind) -> Color32 {
     match kind {
-        NodeKind::Equipment => Color32::from_rgb(52, 211, 153),
-        NodeKind::Router => Color32::from_rgb(129, 140, 248),
-        NodeKind::Switch => Color32::from_rgb(56, 189, 248),
-        NodeKind::Internet => Color32::from_rgb(251, 191, 36),
+        NodeKind::Equipment => theme::NODE_EQUIPMENT,
+        NodeKind::Router => theme::NODE_ROUTER,
+        NodeKind::Switch => theme::NODE_SWITCH,
+        NodeKind::Internet => theme::NODE_INTERNET,
     }
 }
 
@@ -210,31 +210,53 @@ impl NativeApp {
         egui::Panel::right("topology-inspector")
             .resizable(true)
             .default_size(330.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::PANEL)
+                    .stroke(egui::Stroke::new(1.0, theme::BORDER_SOFT))
+                    .inner_margin(egui::Margin::symmetric(12, 10)),
+            )
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.topology_inspector(ui, &lab);
-                });
+                egui::ScrollArea::vertical()
+                    .id_salt("topology-inspector-scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        self.topology_inspector(ui, &lab);
+                    });
             });
 
         ui.horizontal(|ui| {
-            ui.heading("Topología lógica");
+            ui.label(
+                egui::RichText::new("Topología lógica")
+                    .size(20.0)
+                    .strong()
+                    .color(theme::TEXT),
+            );
             ui.separator();
-            if ui.button("+ Nuevo nodo").clicked() {
+            if theme::primary_button(ui, "+ Nuevo nodo", true).clicked() {
                 self.open_node_form();
             }
-            if ui.button("−").on_hover_text("Alejar").clicked() {
+            if theme::secondary_button(ui, "−", true)
+                .on_hover_text("Alejar")
+                .clicked()
+            {
                 self.topo_zoom = (self.topo_zoom * 0.85).max(0.4);
             }
-            if ui.button("+").on_hover_text("Acercar").clicked() {
+            if theme::secondary_button(ui, "+", true)
+                .on_hover_text("Acercar")
+                .clicked()
+            {
                 self.topo_zoom = (self.topo_zoom * 1.15).min(2.4);
             }
-            if ui.button("⌖").on_hover_text("Centrar").clicked() {
+            if theme::secondary_button(ui, "⌖", true)
+                .on_hover_text("Centrar (zoom 100 %)")
+                .clicked()
+            {
                 self.topo_zoom = 1.0;
                 self.topo_pan = Vec2::ZERO;
             }
-            if ui
-                .button("⟲")
-                .on_hover_text("Restablecer disposición")
+            if theme::secondary_button(ui, "⟲", true)
+                .on_hover_text("Restablecer disposición en rejilla")
                 .clicked()
             {
                 let mut positions: HashMap<String, Position> = HashMap::new();
@@ -265,7 +287,7 @@ impl NativeApp {
                 egui::RichText::new(
                     "Arrastra nodos · clic en dos puertos para cablear · rueda para zoom",
                 )
-                .color(MUTED)
+                .color(theme::FAINT)
                 .small(),
             );
         });
@@ -283,7 +305,8 @@ impl NativeApp {
                         "Cableando desde {node_name}:{} — elige un puerto destino",
                         pick.port
                     ))
-                    .color(WARN_COLOR),
+                    .strong()
+                    .color(theme::WARN_COLOR),
                 );
                 if ui.small_button("Cancelar").clicked() {
                     self.port_pick = None;
@@ -510,13 +533,13 @@ impl NativeApp {
         // `painter_at` limita el dibujo al rectángulo del lienzo para que nada
         // se salga por encima de los paneles vecinos.
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, Color32::from_rgb(5, 9, 18));
+        painter.rect_filled(rect, 0.0, theme::CANVAS_BG);
         // Cuadrícula.
         // `rem_euclid` hace que las líneas se desplacen con el pan y se repitan
         // cada `step` píxeles; si el zoom es muy pequeño se omite por densidad.
         let step = 40.0 * zoom;
         if step > 8.0 {
-            let grid_color = Color32::from_rgba_unmultiplied(148, 163, 184, 22);
+            let grid_color = Color32::from_rgba_unmultiplied(148, 163, 184, 28);
             let mut x = rect.min.x + pan.x.rem_euclid(step);
             while x < rect.max.x {
                 painter.line_segment(
@@ -542,9 +565,9 @@ impl NativeApp {
             if let (Some(a), Some(b)) = (pa, pb) {
                 let selected = self.selected_cable.as_deref() == Some(cable.id.as_str());
                 let color = if selected {
-                    WARN_COLOR
+                    theme::WARN_COLOR
                 } else {
-                    Color32::from_rgb(56, 189, 248)
+                    theme::accent_color()
                 };
                 painter.line_segment([a, b], Stroke::new(if selected { 3.0 } else { 2.0 }, color));
                 let mid = Pos2::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
@@ -560,13 +583,13 @@ impl NativeApp {
             let selected = self.selected_node.as_deref() == Some(node.id.as_str());
             let accent = node_color(node.kind);
             let corner = egui::CornerRadius::same((10.0 * zoom).clamp(4.0, 14.0) as u8);
-            painter.rect_filled(g.rect, corner, Color32::from_rgb(15, 28, 48));
+            painter.rect_filled(g.rect, corner, theme::SURFACE);
             painter.rect_stroke(
                 g.rect,
                 corner,
                 Stroke::new(
                     if selected { 2.5 } else { 1.2 },
-                    if selected { WARN_COLOR } else { accent },
+                    if selected { theme::WARN_COLOR } else { accent },
                 ),
                 egui::StrokeKind::Inside,
             );
@@ -582,7 +605,7 @@ impl NativeApp {
                 egui::Align2::CENTER_CENTER,
                 &node.name,
                 FontId::proportional(text_size),
-                Color32::WHITE,
+                theme::TEXT,
             );
             painter.text(
                 Pos2::new(g.rect.center().x, g.rect.min.y + 43.0 * zoom),
@@ -593,7 +616,7 @@ impl NativeApp {
                     backend_label(node.backend)
                 ),
                 FontId::proportional((10.5 * zoom).clamp(8.0, 14.0)),
-                MUTED,
+                theme::MUTED,
             );
             // Punto rojo en la esquina si el nodo está en error.
             if node.status == "error" || node.error.is_some() {
@@ -616,17 +639,17 @@ impl NativeApp {
                     .map(|p| p.node == node.id && p.port == *port_id)
                     .unwrap_or(false);
                 let color = if picking {
-                    WARN_COLOR
+                    theme::WARN_COLOR
                 } else if cable.is_some() {
-                    OK_COLOR
+                    theme::OK_COLOR
                 } else {
-                    Color32::from_rgb(100, 116, 139)
+                    theme::FAINT
                 };
-                painter.circle_filled(*pos, 6.0 * zoom.max(0.7), Color32::from_rgb(8, 13, 24));
+                painter.circle_filled(*pos, 6.0 * zoom.max(0.7), theme::PANEL);
                 painter.circle_stroke(*pos, 6.0 * zoom.max(0.7), Stroke::new(2.0, color));
                 if picking {
                     // Aro extra para destacar el puerto de origen del cableado.
-                    painter.circle_stroke(*pos, 10.0, Stroke::new(2.0, WARN_COLOR));
+                    painter.circle_stroke(*pos, 10.0, Stroke::new(2.0, theme::WARN_COLOR));
                 }
                 // Las etiquetas de puerto solo se muestran con zoom suficiente
                 // para no saturar el lienzo.
@@ -641,7 +664,7 @@ impl NativeApp {
                         egui::Align2::CENTER_TOP,
                         label,
                         FontId::proportional(9.0),
-                        MUTED,
+                        theme::MUTED,
                     );
                 }
             }
@@ -653,14 +676,14 @@ impl NativeApp {
                 egui::Align2::CENTER_CENTER,
                 "Sin nodos lógicos",
                 FontId::proportional(20.0),
-                Color32::from_rgb(203, 213, 225),
+                theme::TEXT,
             );
             painter.text(
                 rect.center() + Vec2::new(0.0, 16.0),
                 egui::Align2::CENTER_CENTER,
                 "Crea un nodo para empezar a cablear.",
                 FontId::proportional(13.0),
-                MUTED,
+                theme::MUTED,
             );
         }
 
@@ -696,7 +719,13 @@ impl NativeApp {
     /// hay), luego el nodo seleccionado (puertos y acciones según su backend)
     /// y, si no hay selección, las listas de nodos y cables del laboratorio.
     fn topology_inspector(&mut self, ui: &mut egui::Ui, lab: &LabState) {
-        ui.heading("Inspector");
+        ui.label(
+            egui::RichText::new("Inspector")
+                .size(15.0)
+                .strong()
+                .color(theme::TEXT),
+        );
+        ui.add_space(2.0);
         ui.separator();
         if let Some(cable_id) = self.selected_cable.clone() {
             if let Some(cable) = lab.logical.cables.iter().find(|c| c.id == cable_id) {
@@ -710,25 +739,36 @@ impl NativeApp {
                         .map(|n| n.name.clone())
                         .unwrap_or_else(|| id.to_string())
                 };
-                ui.strong("Cable lógico");
-                ui.label(format!(
-                    "{} ↔ {}",
-                    name_of(&cable.a.node),
-                    name_of(&cable.b.node)
-                ));
-                ui.label(format!("Puertos: {} ↔ {}", cable.a.port, cable.b.port));
-                ui.label(format!("Tipo: {}", cable.kind));
-                if let Some(aux) = &cable.aux_bridge {
-                    ui.label(format!("Bridge auxiliar: {aux}"));
-                }
-                if let Some(iface) = &cable.if_a {
-                    ui.label(format!("Interfaz A: {iface}"));
-                }
-                if let Some(iface) = &cable.if_b {
-                    ui.label(format!("Interfaz B: {iface}"));
-                }
+                theme::badge(ui, "Cable lógico", theme::INFO_COLOR);
+                ui.add_space(4.0);
+                theme::card(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} ↔ {}",
+                            name_of(&cable.a.node),
+                            name_of(&cable.b.node)
+                        ))
+                        .strong()
+                        .color(theme::TEXT),
+                    );
+                    theme::kv_row(
+                        ui,
+                        "Puertos",
+                        &format!("{} ↔ {}", cable.a.port, cable.b.port),
+                    );
+                    theme::kv_row(ui, "Tipo", &cable.kind);
+                    if let Some(aux) = &cable.aux_bridge {
+                        theme::kv_row(ui, "Bridge auxiliar", aux);
+                    }
+                    if let Some(iface) = &cable.if_a {
+                        theme::kv_row(ui, "Interfaz A", iface);
+                    }
+                    if let Some(iface) = &cable.if_b {
+                        theme::kv_row(ui, "Interfaz B", iface);
+                    }
+                });
                 ui.add_space(6.0);
-                if ui.button("Desconectar cable").clicked() {
+                if theme::danger_button(ui, "Desconectar cable", true).clicked() {
                     if let Some(lab_id) = self.current_lab.clone() {
                         self.confirm_action(ConfirmAction::DisconnectCable {
                             lab: lab_id,
@@ -741,22 +781,31 @@ impl NativeApp {
         }
         if let Some(node_id) = self.selected_node.clone() {
             if let Some(node) = lab.logical.nodes.iter().find(|n| n.id == node_id) {
-                ui.heading(&node.name);
-                ui.label(format!(
-                    "{} · {}",
-                    kind_label(node.kind),
-                    backend_label(node.backend)
-                ));
-                if !node.subtype.is_empty() {
-                    ui.label(format!("Subtipo: {}", node.subtype));
-                }
-                ui.label(format!("Referencia: {}", node.ref_name));
-                ui.label(format!("Estado: {}", state_label(&node.status)));
+                ui.label(
+                    egui::RichText::new(&node.name)
+                        .size(17.0)
+                        .strong()
+                        .color(theme::TEXT),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    theme::badge(ui, kind_label(node.kind), node_color(node.kind));
+                    theme::badge(ui, backend_label(node.backend), theme::MUTED);
+                    theme::state_badge(ui, &node.status);
+                });
+                ui.add_space(4.0);
+                theme::card(ui, |ui| {
+                    if !node.subtype.is_empty() {
+                        theme::kv_row(ui, "Subtipo", &node.subtype);
+                    }
+                    theme::kv_row(ui, "Referencia", &node.ref_name);
+                });
                 if let Some(err) = &node.error {
-                    ui.label(egui::RichText::new(err).color(ERR_COLOR));
+                    ui.add_space(4.0);
+                    theme::error_banner(ui, err);
                 }
-                ui.separator();
-                ui.strong(format!("Puertos ({})", node.ports.len()));
+                ui.add_space(6.0);
+                theme::section_title(ui, &format!("Puertos ({})", node.ports.len()));
+                ui.add_space(2.0);
                 // Clonar la lista de cables permite consultarla dentro de los
                 // cierres de egui sin conflictos de préstamo con `self`.
                 let cables = lab.logical.cables.clone();
@@ -765,17 +814,22 @@ impl NativeApp {
                         (c.a.node == node.id && c.a.port == port.id)
                             || (c.b.node == node.id && c.b.port == port.id)
                     });
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.strong(&port.name);
-                            if ui.small_button("Cablear").clicked() {
+                    theme::card(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new(&port.name).strong().color(theme::TEXT));
+                            if connected.is_some() {
+                                theme::badge(ui, "conectado", theme::OK_COLOR);
+                            } else {
+                                theme::badge(ui, "libre", theme::MUTED);
+                            }
+                            if theme::secondary_button(ui, "Cablear", true).clicked() {
                                 self.port_pick = Some(CableEndpoint {
                                     node: node.id.clone(),
                                     port: port.id.clone(),
                                 });
                             }
                             if let Some(cable) = connected {
-                                if ui.small_button("Quitar cable").clicked() {
+                                if theme::secondary_button(ui, "Quitar cable", true).clicked() {
                                     if let Some(lab_id) = self.current_lab.clone() {
                                         self.confirm_action(ConfirmAction::DisconnectCable {
                                             lab: lab_id,
@@ -784,7 +838,9 @@ impl NativeApp {
                                     }
                                 }
                             }
-                            if connected.is_none() && ui.small_button("Quitar puerto").clicked() {
+                            if connected.is_none()
+                                && theme::secondary_button(ui, "Quitar puerto", true).clicked()
+                            {
                                 if let Some(lab_id) = self.current_lab.clone() {
                                     let node_id = node.id.clone();
                                     let pid = port.id.clone();
@@ -799,17 +855,17 @@ impl NativeApp {
                             ui.label(
                                 egui::RichText::new(format!("Interfaz: {ifname}"))
                                     .small()
-                                    .color(MUTED),
+                                    .color(theme::MUTED),
                             );
                         }
                         if let Some(ip) = &port.ipv4 {
-                            ui.label(format!("IPv4: {ip}"));
+                            ui.label(egui::RichText::new(format!("IPv4: {ip}")).color(theme::TEXT));
                         }
                         if let Some(mac) = &port.mac {
                             ui.label(
                                 egui::RichText::new(format!("MAC: {mac}"))
                                     .small()
-                                    .color(MUTED),
+                                    .color(theme::MUTED),
                             );
                         }
                         if !port.addresses.is_empty() {
@@ -818,12 +874,14 @@ impl NativeApp {
                                     "Direcciones: {}",
                                     port.addresses.join(", ")
                                 ))
-                                .small(),
+                                .small()
+                                .color(theme::MUTED),
                             );
                         }
                     });
                 }
-                if ui.button("+ Añadir puerto").clicked() {
+                ui.add_space(4.0);
+                if theme::secondary_button(ui, "+ Añadir puerto", true).clicked() {
                     if let Some(lab_id) = self.current_lab.clone() {
                         let node_id = node.id.clone();
                         self.spawn_action("Añadir puerto", move |c| {
@@ -832,15 +890,20 @@ impl NativeApp {
                         });
                     }
                 }
+                ui.add_space(6.0);
                 ui.separator();
                 // Acciones disponibles según el tipo de backend del nodo.
                 match node.backend {
                     NodeBackend::Vm => {
                         if let Some(vm) = lab.vms.iter().find(|v| v.name == node.ref_name) {
-                            ui.strong(format!("VM · {}", state_label(&vm.state)));
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                theme::section_title(ui, "VM");
+                                theme::state_badge(ui, &vm.state);
+                            });
+                            ui.add_space(2.0);
+                            ui.horizontal_wrapped(|ui| {
                                 if vm.state == "running" {
-                                    if ui.button("Detener").clicked() {
+                                    if theme::primary_button(ui, "■ Detener", true).clicked() {
                                         if let Some(lab_id) = self.current_lab.clone() {
                                             let name = vm.name.clone();
                                             self.spawn_action("Detener VM", move |c| {
@@ -849,7 +912,7 @@ impl NativeApp {
                                             });
                                         }
                                     }
-                                } else if ui.button("Iniciar").clicked() {
+                                } else if theme::primary_button(ui, "▶ Iniciar", true).clicked() {
                                     if let Some(lab_id) = self.current_lab.clone() {
                                         let name = vm.name.clone();
                                         self.spawn_action("Iniciar VM", move |c| {
@@ -858,52 +921,62 @@ impl NativeApp {
                                         });
                                     }
                                 }
-                                if ui.button("Consola serial").clicked() {
+                                if theme::secondary_button(ui, "Consola serial", true).clicked() {
                                     let ctx = ui.ctx().clone();
                                     self.open_vm_serial_ws(&ctx, &vm.name);
                                 }
                                 if vm.state == "running"
                                     && vm.vnc
-                                    && ui.button("Pantalla VNC").clicked()
+                                    && theme::secondary_button(ui, "Pantalla VNC", true).clicked()
                                 {
                                     let ctx = ui.ctx().clone();
                                     self.open_vnc(&ctx, &vm.name);
                                 }
-                                if ui.button("Instantáneas").clicked() {
+                                if theme::secondary_button(ui, "Instantáneas", true).clicked() {
                                     self.open_snapshots(&vm.name);
                                 }
-                                if ui.button("Cambiar ISO").clicked() {
+                                if theme::secondary_button(ui, "Cambiar ISO", true).clicked() {
                                     self.open_iso_editor(&vm.name, vm.iso.as_deref());
                                 }
-                                if ui.button("Máquinas").clicked() {
+                                if theme::secondary_button(ui, "Máquinas", true).clicked() {
                                     self.view = View::Machines;
                                 }
                             });
                         }
                     }
                     NodeBackend::Netns => {
-                        if ui.button("Configurar router").clicked() {
-                            self.open_router_form(&node.id);
-                        }
-                        if ui.button("Shell del router").clicked() {
-                            let ctx = ui.ctx().clone();
-                            let name = node.ref_name.clone();
-                            self.open_router_shell(&ctx, &name);
-                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if theme::primary_button(ui, "Configurar router", true).clicked() {
+                                self.open_router_form(&node.id);
+                            }
+                            if theme::secondary_button(ui, "Shell del router", true).clicked() {
+                                let ctx = ui.ctx().clone();
+                                let name = node.ref_name.clone();
+                                self.open_router_shell(&ctx, &name);
+                            }
+                        });
                     }
                     NodeBackend::Uplink => {
                         if let Some(info) = &lab.logical.uplink {
-                            ui.label(format!("Interfaz host: {}", info.host_if));
-                            ui.label(format!("IP host: {}", info.host_ip));
-                            ui.label(format!("IP lab: {}", info.lab_ip));
-                            ui.label(format!("Subred: {}", info.subnet));
-                            ui.label(format!("NAT: {}", if info.nat { "sí" } else { "no" }));
+                            theme::card(ui, |ui| {
+                                theme::kv_row(ui, "Interfaz host", &info.host_if);
+                                theme::kv_row(ui, "IP host", &info.host_ip);
+                                theme::kv_row(ui, "IP lab", &info.lab_ip);
+                                theme::kv_row(ui, "Subred", &info.subnet);
+                                theme::kv_row(
+                                    ui,
+                                    "NAT",
+                                    if info.nat { "activado" } else { "desactivado" },
+                                );
+                            });
                         } else {
                             ui.label(
-                                egui::RichText::new("Uplink no autorizado todavía").color(MUTED),
+                                egui::RichText::new("Uplink no autorizado todavía")
+                                    .color(theme::MUTED),
                             );
                         }
-                        if ui.button("Autorizar uplink…").clicked() {
+                        ui.add_space(4.0);
+                        if theme::secondary_button(ui, "Autorizar uplink…", true).clicked() {
                             self.uplink_form.host_if = lab
                                 .logical
                                 .uplink
@@ -915,8 +988,9 @@ impl NativeApp {
                     }
                     NodeBackend::Bridge => {}
                 }
+                ui.add_space(6.0);
                 ui.separator();
-                if ui.button("Eliminar nodo").clicked() {
+                if theme::danger_button(ui, "Eliminar nodo", true).clicked() {
                     if let Some(lab_id) = self.current_lab.clone() {
                         self.confirm_action(ConfirmAction::DeleteNode {
                             lab: lab_id,
@@ -932,25 +1006,79 @@ impl NativeApp {
             egui::RichText::new(
                 "Selecciona un nodo o un cable en el lienzo para ver detalles y acciones.",
             )
-            .color(MUTED),
+            .color(theme::MUTED),
         );
+        ui.add_space(8.0);
         ui.separator();
-        ui.strong("Nodos del laboratorio");
+        ui.add_space(4.0);
+        theme::section_title(ui, "Nodos del laboratorio");
+        ui.add_space(2.0);
+        if lab.logical.nodes.is_empty() {
+            ui.label(
+                egui::RichText::new(
+                    "Aún no hay nodos lógicos. Crea el primero con «+ Nuevo nodo».",
+                )
+                .color(theme::FAINT)
+                .small(),
+            );
+        }
         for node in &lab.logical.nodes {
-            if ui.button(&node.name).clicked() {
+            let selected = self.selected_node.as_deref() == Some(node.id.as_str());
+            let label = format!("{} · {}", node.name, kind_label(node.kind));
+            let button = egui::Button::new(egui::RichText::new(label).color(if selected {
+                theme::accent_color()
+            } else {
+                theme::TEXT
+            }))
+            .fill(if selected {
+                theme::accent_soft()
+            } else {
+                theme::SURFACE
+            })
+            .stroke(egui::Stroke::new(
+                1.0,
+                if selected {
+                    theme::accent_color()
+                } else {
+                    theme::BORDER_SOFT
+                },
+            ));
+            if ui.add(button).clicked() {
                 self.selected_node = Some(node.id.clone());
                 self.selected_cable = None;
             }
         }
         if !lab.logical.cables.is_empty() {
+            ui.add_space(8.0);
             ui.separator();
-            ui.strong("Cables");
+            ui.add_space(4.0);
+            theme::section_title(ui, "Cables");
+            ui.add_space(2.0);
             for cable in &lab.logical.cables {
                 let label = format!(
                     "{} {} ↔ {} {}",
                     cable.a.node, cable.a.port, cable.b.node, cable.b.port
                 );
-                if ui.button(label).clicked() {
+                let selected = self.selected_cable.as_deref() == Some(cable.id.as_str());
+                let button = egui::Button::new(egui::RichText::new(label).color(if selected {
+                    theme::accent_color()
+                } else {
+                    theme::TEXT
+                }))
+                .fill(if selected {
+                    theme::accent_soft()
+                } else {
+                    theme::SURFACE
+                })
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    if selected {
+                        theme::accent_color()
+                    } else {
+                        theme::BORDER_SOFT
+                    },
+                ));
+                if ui.add(button).clicked() {
                     self.selected_cable = Some(cable.id.clone());
                     self.selected_node = None;
                 }

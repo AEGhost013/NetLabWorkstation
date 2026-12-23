@@ -21,6 +21,7 @@ mod app;
 mod dialogs;
 mod term_emu;
 mod terminal;
+mod theme;
 mod topology;
 mod views;
 mod vnc;

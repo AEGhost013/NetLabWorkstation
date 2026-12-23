@@ -272,26 +272,40 @@ impl NativeApp {
         egui::Panel::right("hood-inspector")
             .resizable(true)
             .default_size(330.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::PANEL)
+                    .stroke(egui::Stroke::new(1.0, theme::BORDER_SOFT))
+                    .inner_margin(egui::Margin::symmetric(12, 10)),
+            )
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.hood_inspector(ui, &lab);
-                });
+                egui::ScrollArea::vertical()
+                    .id_salt("hood-inspector-scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        self.hood_inspector(ui, &lab);
+                    });
             });
 
         // Barra superior: alta rápida (bridge/veth/VLAN) y controles de cámara.
-        ui.horizontal(|ui| {
-            ui.heading("Bajo el capó");
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new("Bajo el capó")
+                    .size(20.0)
+                    .strong()
+                    .color(theme::TEXT),
+            );
             ui.separator();
-            if ui.button("+ Bridge").clicked() {
+            if theme::primary_button(ui, "+ Bridge", true).clicked() {
                 self.bridge_name.clear();
                 self.show_new_bridge = true;
             }
-            if ui.button("+ veth").clicked() {
+            if theme::secondary_button(ui, "+ veth", true).clicked() {
                 self.link_name.clear();
                 self.link_peer.clear();
                 self.show_new_link = true;
             }
-            if ui.button("+ VLAN").clicked() {
+            if theme::secondary_button(ui, "+ VLAN", true).clicked() {
                 self.vlan_parent = lab
                     .interfaces
                     .first()
@@ -300,18 +314,26 @@ impl NativeApp {
                 self.vlan_id = 10;
                 self.show_new_vlan = true;
             }
-            if ui.button("−").on_hover_text("Alejar").clicked() {
+            if theme::secondary_button(ui, "−", true)
+                .on_hover_text("Alejar")
+                .clicked()
+            {
                 self.hood_zoom = (self.hood_zoom * 0.85).max(0.35);
             }
-            if ui.button("+").on_hover_text("Acercar").clicked() {
+            if theme::secondary_button(ui, "+", true)
+                .on_hover_text("Acercar")
+                .clicked()
+            {
                 self.hood_zoom = (self.hood_zoom * 1.15).min(2.4);
             }
-            if ui.button("⌖").on_hover_text("Centrar").clicked() {
+            if theme::secondary_button(ui, "⌖", true)
+                .on_hover_text("Centrar (zoom 100 %)")
+                .clicked()
+            {
                 self.hood_zoom = 1.0;
                 self.hood_pan = Vec2::ZERO;
             }
-            if ui
-                .button("⟲")
+            if theme::secondary_button(ui, "⟲", true)
                 .on_hover_text("Restablecer disposición guardada")
                 .clicked()
             {
@@ -335,7 +357,7 @@ impl NativeApp {
                 egui::RichText::new(
                     "Arrastra nodos · clic para inspeccionar · rueda para zoom · botón central para desplazar",
                 )
-                .color(MUTED)
+                .color(theme::FAINT)
                 .small(),
             );
         });
@@ -555,13 +577,13 @@ impl NativeApp {
         zoom: f32,
     ) {
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, Color32::from_rgb(5, 9, 18));
+        painter.rect_filled(rect, 0.0, theme::CANVAS_BG);
         // Rejilla cada 40 unidades de mundo (escalada con el zoom); se omite si
         // queda demasiado densa. `rem_euclid` mantiene las líneas alineadas al
         // desplazar la cámara.
         let step = 40.0 * zoom;
         if step > 8.0 {
-            let grid_color = Color32::from_rgba_unmultiplied(148, 163, 184, 22);
+            let grid_color = Color32::from_rgba_unmultiplied(148, 163, 184, 28);
             let mut x = rect.min.x + pan.x.rem_euclid(step);
             while x < rect.max.x {
                 painter.line_segment(
@@ -595,9 +617,9 @@ impl NativeApp {
                 .map(|(k, n)| k == kind && n == name)
                 .unwrap_or(false)
         };
-        let line_color = Color32::from_rgb(52, 211, 153);
-        let muted_line = Color32::from_rgb(71, 85, 105);
-        let hot_line = Color32::from_rgb(251, 191, 36);
+        let line_color = theme::OK_COLOR;
+        let muted_line = theme::FAINT;
+        let hot_line = theme::WARN_COLOR;
 
         // Enlaces VM -> bridge (uno por NIC) e interfaz -> master.
         // Colores: verde si la VM está viva, gris si no, ámbar si el enlace
@@ -675,15 +697,15 @@ impl NativeApp {
             let center = world_to_screen(rect, pan, zoom, *world);
             let r = Rect::from_center_size(center, Vec2::new(BRIDGE_W * zoom, BRIDGE_H * zoom));
             let sel = selected("bridge", &bridge.name);
-            let accent = Color32::from_rgb(56, 189, 248);
+            let accent = theme::NODE_SWITCH;
             let corner = egui::CornerRadius::same((11.0 * zoom).clamp(4.0, 14.0) as u8);
-            painter.rect_filled(r, corner, Color32::from_rgb(15, 28, 48));
+            painter.rect_filled(r, corner, theme::SURFACE);
             painter.rect_stroke(
                 r,
                 corner,
                 Stroke::new(
                     if sel { 2.5 } else { 1.2 },
-                    if sel { WARN_COLOR } else { accent },
+                    if sel { theme::WARN_COLOR } else { accent },
                 ),
                 egui::StrokeKind::Inside,
             );
@@ -692,7 +714,7 @@ impl NativeApp {
                 egui::Align2::CENTER_CENTER,
                 &truncate(&bridge.name, 15),
                 (13.0 * zoom).clamp(9.0, 19.0),
-                Color32::WHITE,
+                theme::TEXT,
             );
             paint_text(
                 Pos2::new(r.center().x, r.min.y + 38.0 * zoom),
@@ -706,15 +728,15 @@ impl NativeApp {
                     24,
                 ),
                 (9.5 * zoom).clamp(7.0, 13.0),
-                MUTED,
+                theme::MUTED,
             );
             painter.circle_filled(
                 Pos2::new(r.max.x - 11.0, r.min.y + 11.0),
                 3.5,
                 if bridge.state == "up" {
-                    OK_COLOR
+                    theme::OK_COLOR
                 } else {
-                    MUTED
+                    theme::MUTED
                 },
             );
         }
@@ -728,15 +750,15 @@ impl NativeApp {
             let center = world_to_screen(rect, pan, zoom, *world);
             let r = Rect::from_center_size(center, Vec2::new(VM_W * zoom, VM_H * zoom));
             let sel = selected("vm", &vm.name);
-            let accent = Color32::from_rgb(52, 211, 153);
+            let accent = theme::NODE_EQUIPMENT;
             let corner = egui::CornerRadius::same((11.0 * zoom).clamp(4.0, 14.0) as u8);
-            painter.rect_filled(r, corner, Color32::from_rgb(15, 28, 48));
+            painter.rect_filled(r, corner, theme::SURFACE);
             painter.rect_stroke(
                 r,
                 corner,
                 Stroke::new(
                     if sel { 2.5 } else { 1.2 },
-                    if sel { WARN_COLOR } else { accent },
+                    if sel { theme::WARN_COLOR } else { accent },
                 ),
                 egui::StrokeKind::Inside,
             );
@@ -745,7 +767,7 @@ impl NativeApp {
                 egui::Align2::CENTER_CENTER,
                 &truncate(&vm.name, 17),
                 (13.0 * zoom).clamp(9.0, 19.0),
-                Color32::WHITE,
+                theme::TEXT,
             );
             let bridges: Vec<String> = if vm.nics.is_empty() {
                 vec![vm.bridge.clone()]
@@ -774,12 +796,12 @@ impl NativeApp {
                 egui::Align2::CENTER_CENTER,
                 &truncate(&sub, 26),
                 (9.5 * zoom).clamp(7.0, 13.0),
-                MUTED,
+                theme::MUTED,
             );
             let status_color = match vm.state.as_str() {
-                "running" => OK_COLOR,
-                "error" => ERR_COLOR,
-                _ => MUTED,
+                "running" => theme::OK_COLOR,
+                "error" => theme::ERR_COLOR,
+                _ => theme::MUTED,
             };
             painter.circle_filled(Pos2::new(r.max.x - 11.0, r.min.y + 11.0), 3.5, status_color);
         }
@@ -792,15 +814,15 @@ impl NativeApp {
             let center = world_to_screen(rect, pan, zoom, *world);
             let r = Rect::from_center_size(center, Vec2::new(IFACE_W * zoom, IFACE_H * zoom));
             let sel = selected("iface", &iface.name);
-            let accent = Color32::from_rgb(148, 163, 184);
+            let accent = theme::MUTED;
             let corner = egui::CornerRadius::same((9.0 * zoom).clamp(3.0, 12.0) as u8);
-            painter.rect_filled(r, corner, Color32::from_rgb(15, 28, 48));
+            painter.rect_filled(r, corner, theme::SURFACE);
             painter.rect_stroke(
                 r,
                 corner,
                 Stroke::new(
                     if sel { 2.5 } else { 1.1 },
-                    if sel { WARN_COLOR } else { accent },
+                    if sel { theme::WARN_COLOR } else { accent },
                 ),
                 egui::StrokeKind::Inside,
             );
@@ -809,14 +831,14 @@ impl NativeApp {
                 egui::Align2::CENTER_CENTER,
                 &truncate(&iface.name, 16),
                 (10.5 * zoom).clamp(8.0, 15.0),
-                Color32::WHITE,
+                theme::TEXT,
             );
             paint_text(
                 Pos2::new(r.center().x, r.min.y + 26.0 * zoom),
                 egui::Align2::CENTER_CENTER,
                 &truncate(&iface.kind, 18),
                 (8.5 * zoom).clamp(7.0, 12.0),
-                MUTED,
+                theme::MUTED,
             );
         }
 
@@ -827,14 +849,14 @@ impl NativeApp {
                 egui::Align2::CENTER_CENTER,
                 "Sin elementos visibles en el netns",
                 18.0,
-                Color32::from_rgb(203, 213, 225),
+                theme::TEXT,
             );
             paint_text(
                 rect.center() + Vec2::new(0.0, 16.0),
                 egui::Align2::CENTER_CENTER,
                 "Crea un bridge o una VM para inspeccionar la red real.",
                 12.5,
-                MUTED,
+                theme::MUTED,
             );
         }
     }
@@ -843,14 +865,25 @@ impl NativeApp {
     /// si no hay selección. El tipo guardado en `hood_selected` es un texto
     /// (`"vm"`, `"bridge"`, `"iface"`) que decide qué sub-inspector abrir.
     fn hood_inspector(&mut self, ui: &mut egui::Ui, lab: &LabState) {
-        ui.heading("Inspector · Bajo el capó");
+        ui.label(
+            egui::RichText::new("Inspector")
+                .size(15.0)
+                .strong()
+                .color(theme::TEXT),
+        );
+        ui.label(
+            egui::RichText::new("Bajo el capó")
+                .size(11.5)
+                .color(theme::FAINT),
+        );
+        ui.add_space(2.0);
         ui.separator();
         let Some((kind, name)) = self.hood_selected.clone() else {
-            ui.label(
-                egui::RichText::new(
-                    "Haz clic en un bridge, una VM o una interfaz para ver sus detalles y acciones.",
-                )
-                .color(MUTED),
+            theme::empty_state(
+                ui,
+                "◎",
+                "Nada seleccionado",
+                "Haz clic en un bridge, una VM o una interfaz del lienzo para ver sus detalles y acciones.",
             );
             return;
         };
@@ -871,83 +904,91 @@ impl NativeApp {
             return;
         };
         let running = vm.state == "running";
-        ui.heading(&vm.name);
         ui.label(
-            egui::RichText::new(format!("Máquina virtual · {}", state_label(&vm.state))).color(
-                match vm.state.as_str() {
-                    "running" => OK_COLOR,
-                    "error" => ERR_COLOR,
-                    _ => MUTED,
-                },
-            ),
+            egui::RichText::new(&vm.name)
+                .size(18.0)
+                .strong()
+                .color(theme::TEXT),
         );
-        egui::Grid::new("hood-vm-kv")
-            .num_columns(2)
-            .striped(true)
-            .show(ui, |ui| {
-                ui.label("Recursos");
-                ui.label(format!(
-                    "{} MiB · {} vCPU · {} GiB",
-                    vm.memory_mb, vm.cpus, vm.disk_gb
-                ));
-                ui.end_row();
-                ui.label("Disco");
-                ui.label(if let Some(img) = &vm.disk_image {
-                    format!("{} (copiada)", base_name(img))
-                } else {
-                    base_name(&vm.disk)
-                });
-                ui.end_row();
-                ui.label("ISO");
-                ui.label(
-                    vm.iso
-                        .as_deref()
-                        .map(base_name)
-                        .unwrap_or_else(|| "sin ISO".into()),
-                );
-                ui.end_row();
-                ui.label("Red");
-                ui.label(if vm.offline {
-                    "aislada (-nic none)".to_string()
-                } else {
-                    format!("{} NIC(s)", vm.nics.len())
-                });
-                ui.end_row();
-                ui.label("Cloud-init");
-                ui.label(if vm.cloud_init {
-                    vm.cloud_init_profile
-                        .as_deref()
-                        .unwrap_or("seed NoCloud activo")
-                } else {
-                    "—"
-                });
-                ui.end_row();
-                ui.label("PID");
-                ui.label(vm.pid.map(|p| p.to_string()).unwrap_or_else(|| "—".into()));
-                ui.end_row();
-                ui.label("Consolas");
-                ui.label(format!(
-                    "serial {} · VNC {}",
-                    if running { "● viva" } else { "○ detenida" },
-                    if vm.vnc {
-                        "● activo"
+        ui.horizontal_wrapped(|ui| {
+            theme::badge(ui, "Máquina virtual", theme::NODE_EQUIPMENT);
+            theme::state_badge(ui, &vm.state);
+        });
+        ui.add_space(4.0);
+        theme::card(ui, |ui| {
+            egui::Grid::new("hood-vm-kv")
+                .num_columns(2)
+                .striped(true)
+                .spacing(egui::vec2(10.0, 5.0))
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new("Recursos").color(MUTED));
+                    ui.label(format!(
+                        "{} MiB · {} vCPU · {} GiB",
+                        vm.memory_mb, vm.cpus, vm.disk_gb
+                    ));
+                    ui.end_row();
+                    ui.label(egui::RichText::new("Disco").color(MUTED));
+                    ui.label(if let Some(img) = &vm.disk_image {
+                        format!("{} (copiada)", base_name(img))
                     } else {
-                        "○ no disponible"
-                    }
-                ));
-                ui.end_row();
-            });
+                        base_name(&vm.disk)
+                    });
+                    ui.end_row();
+                    ui.label(egui::RichText::new("ISO").color(MUTED));
+                    ui.label(
+                        vm.iso
+                            .as_deref()
+                            .map(base_name)
+                            .unwrap_or_else(|| "sin ISO".into()),
+                    );
+                    ui.end_row();
+                    ui.label(egui::RichText::new("Red").color(MUTED));
+                    ui.label(if vm.offline {
+                        "aislada (-nic none)".to_string()
+                    } else {
+                        format!("{} NIC(s)", vm.nics.len())
+                    });
+                    ui.end_row();
+                    ui.label(egui::RichText::new("Cloud-init").color(MUTED));
+                    ui.label(if vm.cloud_init {
+                        vm.cloud_init_profile
+                            .as_deref()
+                            .unwrap_or("seed NoCloud activo")
+                    } else {
+                        "—"
+                    });
+                    ui.end_row();
+                    ui.label(egui::RichText::new("PID").color(MUTED));
+                    ui.label(vm.pid.map(|p| p.to_string()).unwrap_or_else(|| "—".into()));
+                    ui.end_row();
+                    ui.label(egui::RichText::new("Consolas").color(MUTED));
+                    ui.label(format!(
+                        "serial {} · VNC {}",
+                        if running { "● viva" } else { "○ detenida" },
+                        if vm.vnc {
+                            "● activo"
+                        } else {
+                            "○ no disponible"
+                        }
+                    ));
+                    ui.end_row();
+                });
+        });
         if let Some(err) = &vm.error {
-            ui.label(egui::RichText::new(err).color(ERR_COLOR));
+            ui.add_space(4.0);
+            theme::error_banner(ui, err);
         }
+        ui.add_space(6.0);
         ui.separator();
-        ui.strong("Acciones");
+        ui.add_space(4.0);
+        theme::section_title(ui, "Acciones");
+        ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             // Cada botón clona primero `lab_id` y el nombre en variables `move`
             // para que el cierre enviado a `spawn_action` sea 'static (no
             // presta nada de `self` ni de `lab`).
             if running {
-                if ui.button("Detener").clicked() {
+                if theme::primary_button(ui, "■ Detener", true).clicked() {
                     if let Some(lab_id) = self.current_lab.clone() {
                         let n = vm.name.clone();
                         self.spawn_action("Detener VM", move |c| {
@@ -956,7 +997,10 @@ impl NativeApp {
                         });
                     }
                 }
-                if ui.button("Forzar").clicked() {
+                if theme::danger_button(ui, "Forzar", true)
+                    .on_hover_text("Apaga la VM a la fuerza")
+                    .clicked()
+                {
                     if let Some(lab_id) = self.current_lab.clone() {
                         let n = vm.name.clone();
                         self.spawn_action("Forzar parada", move |c| {
@@ -965,7 +1009,7 @@ impl NativeApp {
                         });
                     }
                 }
-            } else if ui.button("Iniciar").clicked() {
+            } else if theme::primary_button(ui, "▶ Iniciar", true).clicked() {
                 if let Some(lab_id) = self.current_lab.clone() {
                     let n = vm.name.clone();
                     self.spawn_action("Iniciar VM", move |c| {
@@ -975,28 +1019,19 @@ impl NativeApp {
                 }
             }
             let ctx = ui.ctx().clone();
-            if ui
-                .add_enabled(running, egui::Button::new("Consola serial"))
-                .clicked()
-            {
+            if theme::secondary_button(ui, "Consola serial", running).clicked() {
                 self.open_vm_serial_ws(&ctx, &vm.name);
             }
-            if ui
-                .add_enabled(running && vm.vnc, egui::Button::new("Pantalla VNC"))
-                .clicked()
-            {
+            if theme::secondary_button(ui, "Pantalla VNC", running && vm.vnc).clicked() {
                 self.open_vnc(&ctx, &vm.name);
             }
-            if ui.button("Instantáneas").clicked() {
+            if theme::secondary_button(ui, "Instantáneas", true).clicked() {
                 self.open_snapshots(&vm.name);
             }
-            if ui
-                .add_enabled(!running, egui::Button::new("Cambiar ISO"))
-                .clicked()
-            {
+            if theme::secondary_button(ui, "Cambiar ISO", !running).clicked() {
                 self.open_iso_editor(&vm.name, vm.iso.as_deref());
             }
-            if ui.button("Eliminar").clicked() {
+            if theme::danger_button(ui, "Eliminar", true).clicked() {
                 if let Some(lab_id) = self.current_lab.clone() {
                     self.confirm_action(ConfirmAction::DeleteVm {
                         lab: lab_id,
@@ -1005,24 +1040,35 @@ impl NativeApp {
                 }
             }
         });
+        ui.add_space(6.0);
         ui.separator();
-        ui.strong(format!(
-            "Red · {}",
-            if vm.offline {
-                "sin NICs".to_string()
-            } else {
-                format!("{} NIC(s)", vm.nics.len())
-            }
-        ));
+        ui.add_space(4.0);
+        theme::section_title(
+            ui,
+            &format!(
+                "Red · {}",
+                if vm.offline {
+                    "sin NICs".to_string()
+                } else {
+                    format!("{} NIC(s)", vm.nics.len())
+                }
+            ),
+        );
+        ui.add_space(2.0);
         for (i, nic) in vm.nics.iter().enumerate() {
-            ui.group(|ui| {
-                ui.horizontal(|ui| {
+            theme::card(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.strong(format!("NIC {i}"));
-                    ui.label(egui::RichText::new(&nic.mac).monospace().small());
+                    ui.label(
+                        egui::RichText::new(&nic.mac)
+                            .monospace()
+                            .small()
+                            .color(MUTED),
+                    );
                     ui.label(
                         egui::RichText::new(&nic.tap)
                             .monospace()
-                            .color(MUTED)
+                            .color(theme::FAINT)
                             .small(),
                     );
                 });
@@ -1036,7 +1082,7 @@ impl NativeApp {
                         }
                     })
                     .unwrap_or_else(|| "—".into());
-                ui.label(format!("IP observada: {addrs}"));
+                theme::kv_row(ui, "IP observada", &addrs);
                 let key = format!("hood:{}:{i}", vm.name);
                 // Borrador de selección por NIC: se guarda en `vm_attach_bridge`
                 // para conservar lo que el usuario eligió aunque no pulse
@@ -1054,10 +1100,7 @@ impl NativeApp {
                                 ui.selectable_value(&mut chosen, bridge.name.clone(), &bridge.name);
                             }
                         });
-                    if ui
-                        .add_enabled(!chosen.is_empty(), egui::Button::new("Mover NIC"))
-                        .clicked()
-                    {
+                    if theme::secondary_button(ui, "Mover NIC", !chosen.is_empty()).clicked() {
                         if let Some(lab_id) = self.current_lab.clone() {
                             let n = vm.name.clone();
                             let b = chosen.clone();
@@ -1076,9 +1119,10 @@ impl NativeApp {
             egui::RichText::new(
                 "«Mover» reasigna el tap de esa NIC a otro bridge en caliente; cada NIC conserva su MAC.",
             )
-            .color(MUTED)
+            .color(theme::FAINT)
             .small(),
         );
+        ui.add_space(6.0);
         ui.separator();
         self.vm_disk_backup_ui(ui, &vm.name, running);
     }
@@ -1090,64 +1134,66 @@ impl NativeApp {
         let Some(bridge) = lab.bridges.iter().find(|b| b.name == name).cloned() else {
             return;
         };
-        ui.heading(&bridge.name);
         ui.label(
-            egui::RichText::new(format!("Bridge L2 · {}", state_label(&bridge.state))).color(
-                if bridge.state == "up" {
-                    OK_COLOR
-                } else {
-                    MUTED
-                },
-            ),
+            egui::RichText::new(&bridge.name)
+                .size(18.0)
+                .strong()
+                .color(theme::TEXT),
         );
-        let iface = lab.interfaces.iter().find(|i| i.name == bridge.name);
-        egui::Grid::new("hood-bridge-kv")
-            .num_columns(2)
-            .striped(true)
-            .show(ui, |ui| {
-                ui.label("Estado");
-                ui.label(state_label(&bridge.state));
-                ui.end_row();
-                ui.label("MAC");
-                ui.label(iface.map(|i| i.mac.as_str()).unwrap_or("—"));
-                ui.end_row();
-                ui.label("Direcciones");
-                ui.label(
-                    iface
-                        .map(|i| {
-                            if i.addresses.is_empty() {
-                                "—".to_string()
-                            } else {
-                                i.addresses.join(", ")
-                            }
-                        })
-                        .unwrap_or_else(|| "—".into()),
-                );
-                ui.end_row();
-                ui.label("Puertos");
-                ui.label(if bridge.ports.is_empty() {
-                    "—".to_string()
-                } else {
-                    bridge.ports.join(", ")
-                });
-                ui.end_row();
-            });
-        if bridge.internal {
-            ui.label(
-                egui::RichText::new("Bridge auxiliar creado por un cable lógico").color(WARN_COLOR),
-            );
-        }
-        ui.separator();
-        ui.strong("Acciones");
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Nueva VM aquí").clicked() {
+            theme::badge(ui, "Bridge L2", theme::NODE_SWITCH);
+            theme::state_badge(ui, &bridge.state);
+        });
+        ui.add_space(4.0);
+        let iface = lab.interfaces.iter().find(|i| i.name == bridge.name);
+        theme::card(ui, |ui| {
+            egui::Grid::new("hood-bridge-kv")
+                .num_columns(2)
+                .striped(true)
+                .spacing(egui::vec2(10.0, 5.0))
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new("Estado").color(MUTED));
+                    ui.label(state_label(&bridge.state));
+                    ui.end_row();
+                    ui.label(egui::RichText::new("MAC").color(MUTED));
+                    ui.label(iface.map(|i| i.mac.as_str()).unwrap_or("—"));
+                    ui.end_row();
+                    ui.label(egui::RichText::new("Direcciones").color(MUTED));
+                    ui.label(
+                        iface
+                            .map(|i| {
+                                if i.addresses.is_empty() {
+                                    "—".to_string()
+                                } else {
+                                    i.addresses.join(", ")
+                                }
+                            })
+                            .unwrap_or_else(|| "—".into()),
+                    );
+                    ui.end_row();
+                    ui.label(egui::RichText::new("Puertos").color(MUTED));
+                    ui.label(if bridge.ports.is_empty() {
+                        "—".to_string()
+                    } else {
+                        bridge.ports.join(", ")
+                    });
+                    ui.end_row();
+                });
+        });
+        if bridge.internal {
+            ui.add_space(4.0);
+            theme::warn_banner(ui, "Bridge auxiliar creado por un cable lógico");
+        }
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(4.0);
+        theme::section_title(ui, "Acciones");
+        ui.add_space(2.0);
+        ui.horizontal_wrapped(|ui| {
+            if theme::primary_button(ui, "Nueva VM aquí", true).clicked() {
                 self.open_vm_form_on(&bridge.name);
             }
-            if ui
-                .add_enabled(
-                    bridge.ports.is_empty(),
-                    egui::Button::new("Eliminar bridge"),
-                )
+            if theme::danger_button(ui, "Eliminar bridge", bridge.ports.is_empty())
                 .on_disabled_hover_text("Un bridge con puertos no se puede eliminar")
                 .clicked()
             {
@@ -1164,7 +1210,7 @@ impl NativeApp {
                 egui::RichText::new(
                     "Un bridge con puertos (taps, veth, VLAN) no se puede eliminar.",
                 )
-                .color(MUTED)
+                .color(theme::FAINT)
                 .small(),
             );
         }
@@ -1177,52 +1223,64 @@ impl NativeApp {
         let Some(iface) = lab.interfaces.iter().find(|i| i.name == name).cloned() else {
             return;
         };
-        ui.heading(&iface.name);
         ui.label(
-            egui::RichText::new(format!("Interfaz · {}", iface.kind))
-                .color(if iface.state == "up" { OK_COLOR } else { MUTED }),
+            egui::RichText::new(&iface.name)
+                .size(18.0)
+                .strong()
+                .color(theme::TEXT),
         );
-        egui::Grid::new("hood-iface-kv")
-            .num_columns(2)
-            .striped(true)
-            .show(ui, |ui| {
-                ui.label("Estado");
-                ui.label(state_label(&iface.state));
-                ui.end_row();
-                ui.label("Tipo");
-                ui.label(&iface.kind);
-                ui.end_row();
-                ui.label("Master");
-                ui.label(iface.master.as_deref().unwrap_or("—"));
-                ui.end_row();
-                ui.label("MAC");
-                ui.label(if iface.mac.is_empty() {
-                    "—"
-                } else {
-                    &iface.mac
+        ui.horizontal_wrapped(|ui| {
+            theme::badge(ui, &format!("Interfaz · {}", iface.kind), theme::INFO_COLOR);
+            theme::state_badge(ui, &iface.state);
+        });
+        ui.add_space(4.0);
+        theme::card(ui, |ui| {
+            egui::Grid::new("hood-iface-kv")
+                .num_columns(2)
+                .striped(true)
+                .spacing(egui::vec2(10.0, 5.0))
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new("Estado").color(MUTED));
+                    ui.label(state_label(&iface.state));
+                    ui.end_row();
+                    ui.label(egui::RichText::new("Tipo").color(MUTED));
+                    ui.label(&iface.kind);
+                    ui.end_row();
+                    ui.label(egui::RichText::new("Master").color(MUTED));
+                    ui.label(iface.master.as_deref().unwrap_or("—"));
+                    ui.end_row();
+                    ui.label(egui::RichText::new("MAC").color(MUTED));
+                    ui.label(if iface.mac.is_empty() {
+                        "—"
+                    } else {
+                        &iface.mac
+                    });
+                    ui.end_row();
+                    ui.label(egui::RichText::new("MTU").color(MUTED));
+                    ui.label(iface.mtu.to_string());
+                    ui.end_row();
+                    ui.label(egui::RichText::new("Direcciones").color(MUTED));
+                    ui.label(if iface.addresses.is_empty() {
+                        "—".to_string()
+                    } else {
+                        iface.addresses.join(", ")
+                    });
+                    ui.end_row();
+                    ui.label(egui::RichText::new("Tráfico").color(MUTED));
+                    ui.label(format!(
+                        "↓ {} · ↑ {}",
+                        fmt_bytes(iface.rx_bytes),
+                        fmt_bytes(iface.tx_bytes)
+                    ));
+                    ui.end_row();
                 });
-                ui.end_row();
-                ui.label("MTU");
-                ui.label(iface.mtu.to_string());
-                ui.end_row();
-                ui.label("Direcciones");
-                ui.label(if iface.addresses.is_empty() {
-                    "—".to_string()
-                } else {
-                    iface.addresses.join(", ")
-                });
-                ui.end_row();
-                ui.label("Tráfico");
-                ui.label(format!(
-                    "↓ {} · ↑ {}",
-                    fmt_bytes(iface.rx_bytes),
-                    fmt_bytes(iface.tx_bytes)
-                ));
-                ui.end_row();
-            });
+        });
         if !matches!(iface.kind.as_str(), "loopback" | "bridge") {
+            ui.add_space(6.0);
             ui.separator();
-            ui.strong("Master L2");
+            ui.add_space(4.0);
+            theme::section_title(ui, "Master L2");
+            ui.add_space(2.0);
             // Borrador por interfaz (análogo al de las NIC): conserva la
             // elección del ComboBox hasta que se pulsa «Aplicar».
             let mut chosen = self
@@ -1243,7 +1301,7 @@ impl NativeApp {
                             ui.selectable_value(&mut chosen, bridge.name.clone(), &bridge.name);
                         }
                     });
-                if ui.button("Aplicar").clicked() {
+                if theme::secondary_button(ui, "Aplicar", true).clicked() {
                     if let Some(lab_id) = self.current_lab.clone() {
                         let iface_name = iface.name.clone();
                         let master_opt = if chosen.is_empty() {
@@ -1278,9 +1336,12 @@ impl NativeApp {
             "loopback" | "tap" | "bridge" | "ethernet"
         );
         if can_delete {
+            ui.add_space(6.0);
             ui.separator();
-            ui.strong("Acciones");
-            if ui.button("Eliminar interfaz").clicked() {
+            ui.add_space(4.0);
+            theme::section_title(ui, "Acciones");
+            ui.add_space(2.0);
+            if theme::danger_button(ui, "Eliminar interfaz", true).clicked() {
                 if let Some(lab_id) = self.current_lab.clone() {
                     self.confirm_action(ConfirmAction::DeleteLink {
                         lab: lab_id,

@@ -34,5 +34,62 @@ impl NativeApp {
         self.dialog_snapshots(ctx);
         self.dialog_iso(ctx);
         self.dialog_confirm(ctx);
+        self.dialog_shortcuts(ctx);
+    }
+
+    /// Modal de ayuda con los atajos de teclado y el mapa de vistas.
+    pub(super) fn dialog_shortcuts(&mut self, ctx: &egui::Context) {
+        if !self.show_shortcuts {
+            return;
+        }
+        let mut open = true;
+        theme::modal("Atajos de teclado")
+            .default_width(430.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new("Navegación y acciones rápidas")
+                        .strong()
+                        .color(theme::TEXT),
+                );
+                ui.add_space(4.0);
+                for (keys, desc) in [
+                    ("Ctrl+1…9", "Cambiar de vista"),
+                    ("Ctrl+R", "Refrescar laboratorios y estado"),
+                    ("Ctrl+N", "Nuevo laboratorio"),
+                    ("F1", "Mostrar u ocultar esta ayuda"),
+                    ("Esc", "Cerrar diálogos"),
+                ] {
+                    ui.horizontal(|ui| {
+                        theme::badge(ui, keys, accent_color());
+                        ui.label(egui::RichText::new(desc).color(MUTED));
+                    });
+                }
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(4.0);
+                theme::section_title(ui, "Vistas");
+                ui.add_space(2.0);
+                for view in View::ALL {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("{}  {}", view.icon(), view.label()))
+                                .strong()
+                                .color(TEXT),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            theme::badge(ui, &format!("Ctrl+{}", view.shortcut()), accent_color());
+                        });
+                    });
+                    ui.label(
+                        egui::RichText::new(view.description())
+                            .color(FAINT)
+                            .size(11.5),
+                    );
+                }
+            });
+        if !open {
+            self.show_shortcuts = false;
+        }
     }
 }

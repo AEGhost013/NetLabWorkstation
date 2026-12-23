@@ -37,11 +37,9 @@ impl NativeApp {
         let mut submit = false;
         let mut form = self.node_form.clone();
         let mut error = self.node_form_error.clone();
-        egui::Window::new("Nuevo nodo lógico")
-            .collapsible(false)
+        theme::modal("Nuevo nodo lógico")
             .resizable(true)
             .default_width(540.0)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .open(&mut open)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
@@ -164,7 +162,7 @@ impl NativeApp {
                         // Recursos de VM y cloud-init solo aplican al backend VM.
                         if form.backend == "vm" {
                             ui.separator();
-                            ui.strong("Recursos de la VM");
+                            theme::section_title(ui, "Recursos de la VM");
                             egui::Grid::new("node-vm-grid")
                                 .num_columns(2)
                                 .show(ui, |ui| {
@@ -228,7 +226,7 @@ impl NativeApp {
                                 && (form.subtype == "cloud" || form.subtype == "alpine")
                             {
                                 ui.separator();
-                                ui.strong("Cloud-init");
+                                theme::section_title(ui, "Cloud-init");
                                 egui::Grid::new("node-ci-grid")
                                     .num_columns(2)
                                     .show(ui, |ui| {
@@ -248,16 +246,11 @@ impl NativeApp {
                             }
                         }
                         if let Some(err) = &error {
-                            ui.label(egui::RichText::new(err).color(ERR_COLOR));
+                            theme::error_banner(ui, err);
                         }
-                        ui.horizontal(|ui| {
-                            if ui.button("Cancelar").clicked() {
-                                cancel = true;
-                            }
-                            if ui.button("Crear nodo").clicked() {
-                                submit = true;
-                            }
-                        });
+                        let (c, ok) = theme::dialog_buttons(ui, "Crear nodo", true, false);
+                        cancel |= c;
+                        submit |= ok;
                     });
             });
         self.node_form = form.clone();
@@ -300,10 +293,8 @@ impl NativeApp {
         let mut open = true;
         let mut cancel = false;
         let mut submit = false;
-        egui::Window::new(format!("Configurar router · {}", form.node_ref))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        theme::modal(&format!("Configurar router · {}", form.node_ref))
+            .default_width(440.0)
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.checkbox(&mut form.forwarding, "Reenviar paquetes (ip_forward)");
@@ -320,21 +311,16 @@ impl NativeApp {
                     });
                 // Un editor de texto por cada puerto del router.
                 ui.separator();
-                ui.strong("IPv4 por puerto (CIDR)");
+                theme::section_title(ui, "IPv4 por puerto (CIDR)");
                 for (port_id, ipv4) in &mut form.ports {
                     ui.horizontal(|ui| {
                         ui.label(port_id.as_str());
                         ui.text_edit_singleline(ipv4);
                     });
                 }
-                ui.horizontal(|ui| {
-                    if ui.button("Cancelar").clicked() {
-                        cancel = true;
-                    }
-                    if ui.button("Aplicar").clicked() {
-                        submit = true;
-                    }
-                });
+                let (c, ok) = theme::dialog_buttons(ui, "Aplicar", true, false);
+                cancel |= c;
+                submit |= ok;
             });
         if submit {
             if let Some(lab_id) = self.current_lab.clone() {

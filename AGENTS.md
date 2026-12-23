@@ -34,7 +34,7 @@ esos assets.
 | `src/manager.rs` | Ciclo de vida de labs, autoguardado/restauración (`labs/<id>/lab.json`), RPC al supervisor, ajustes/ISOs, topologías, uplink |
 | `src/supervisor/` | Netns, L2 (`l2.rs`), VMs/QEMU (`vms.rs`, `qemu.rs`), serial y terminales (`terminal.rs`), nodos lógicos/cables (`logical.rs` y cálculos puros en `logical_model.rs`), routers netns (`routers.rs`), uplink (`uplink.rs`) y helpers (`netns.rs`); `mod.rs` concentra arranque, RPC y estado |
 | `src/uplink.rs` | Helper root (vía `sudo -n`) para uplink L2/L3 y NAT autorizado |
-| `src/settings.rs` | Ajustes persistentes (`<home>/settings.json`) |
+| `src/settings.rs` | Ajustes persistentes (`<home>/settings.json`: ISOs y `ui_accent`) |
 | `src/pty.rs` | PTY para shell del laboratorio y del host |
 | `src/protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
 | `src/preflight.rs` | Comprobaciones del entorno (unshare, KVM, módulos, QEMU...) |
@@ -58,7 +58,8 @@ Estructura del frontend nativo (`src/native/`):
   listado y subida en streaming de `.iso`/`.img`/`.qcow2`), `terminal.rs`, `audit.rs`,
   `plugins.rs` y `settings.rs`.
 - `dialogs/`: un archivo por familia (`lab.rs`, `vm.rs`, `node.rs`, `network.rs`,
-  `confirm.rs`) y `forms.rs` con builders puros y sus tests.
+  `confirm.rs`), orquestación y modal de atajos en `mod.rs`, y `forms.rs` con builders
+  puros y sus tests.
 - `topology.rs`: lienzo lógico interactivo; `terminal.rs`: WebSocket/PTY y teclado;
   `term_emu.rs`: emulador VT/ANSI mínimo; `vnc.rs`: cliente RFB/VNC nativo.
 

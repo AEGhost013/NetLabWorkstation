@@ -20,10 +20,10 @@ use crate::protocol::*;
 use eframe::egui::{self, Color32};
 use std::sync::{Arc, Mutex};
 
-/// Color de fondo de la terminal (azul muy oscuro).
-const TERM_BG: Color32 = Color32::from_rgb(4, 8, 16);
+/// Color de fondo de la terminal.
+const TERM_BG: Color32 = theme::INPUT_BG;
 /// Color de texto por defecto cuando la celda no fija un color de primer plano.
-const TERM_FG: Color32 = Color32::from_rgb(220, 225, 235);
+const TERM_FG: Color32 = theme::TEXT;
 /// Tamaño de fuente monoespaciada en puntos lógicos.
 const TERM_FONT_SIZE: f32 = 13.0;
 /// Ancho aproximado de una celda de carácter (alineación de la rejilla).
@@ -48,164 +48,221 @@ impl NativeApp {
         if self.vnc.is_some() && self.view_vnc(ui) {
             return;
         }
-        ui.heading("Terminales");
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Shell del laboratorio").clicked() {
-                self.open_lab_shell(&ctx);
-            }
-            ui.separator();
-            // Abrir un shell del host rompe el aislamiento; exige marcar la
-            // casilla antes de habilitar el botón (`add_enabled`).
-            ui.checkbox(
-                &mut self.host_confirm,
-                "Confirmo abrir shell del HOST (fuera del aislamiento)",
-            );
-            if ui
-                .add_enabled(self.host_confirm, egui::Button::new("Shell del host"))
-                .clicked()
-            {
-                self.open_host_shell(&ctx);
-            }
-        });
-        // Segunda fila: routers netns y VMs en marcha. Se recogen sus nombres
-        // en vectores propios para no prestar `lab` mientras se llama a
-        // `self.open_router_shell`/`self.open_vm_serial_ws` (que usan `&mut self`).
-        ui.horizontal_wrapped(|ui| {
-            let routers: Vec<String> = lab
-                .logical
-                .nodes
-                .iter()
-                .filter(|n| n.backend == NodeBackend::Netns)
-                .map(|n| n.ref_name.clone())
-                .collect();
-            if !routers.is_empty() {
-                ui.label("Routers netns:");
-                for router in routers {
-                    if ui.button(format!("Shell {router}")).clicked() {
-                        self.open_router_shell(&ctx, &router);
-                    }
-                }
-            }
-            let running: Vec<String> = lab
-                .vms
-                .iter()
-                .filter(|v| v.state == "running")
-                .map(|v| v.name.clone())
-                .collect();
-            if !running.is_empty() {
-                ui.separator();
-                ui.label("Serial de VMs:");
-                for vm in running {
-                    if ui.button(format!("Serial {vm}")).clicked() {
-                        self.open_vm_serial_ws(&ctx, &vm);
-                    }
-                }
-            }
-        });
-        ui.separator();
+        theme::page_header(
+            ui,
+            "Terminales",
+            "Shell del laboratorio, routers netns, consolas seriales y VNC",
+            |ui| {
+                let routers = lab
+                    .logical
+                    .nodes
+                    .iter()
+                    .filter(|n| n.backend == NodeBackend::Netns)
+                    .count();
+                let running = lab.vms.iter().filter(|v| v.state == "running").count();
+                theme::badge(
+                    ui,
+                    &format!("{} router(es) netns", routers),
+                    theme::NODE_ROUTER,
+                );
+                theme::badge(ui, &format!("{} VM(s) en marcha", running), theme::OK_COLOR);
+            },
+        );
 
-        // Si no hay terminal abierta (`None`), se explica cómo abrir una. Si
-        // hay, se extraen copias de título, señal de vida y pantalla compartida.
-        // `alive` es un `AtomicBool` leído con orden `Relaxed` (basta para un
-        // indicador visual); `Arc::clone` comparte la pantalla sin copiarla.
-        let Some((title, alive, screen)) = self.terminal.as_ref().map(|t| {
-            (
-                t.title.clone(),
-                t.alive.load(std::sync::atomic::Ordering::Relaxed),
-                Arc::clone(&t.screen),
-            )
-        }) else {
-            ui.label(
-                egui::RichText::new(
-                    "Abre un shell o una consola serial. La pantalla emula VT/ANSI básico \
-                     (colores, cursor, pantalla alternativa) y el teclado se envía al PTY. \
-                     Para pantalla gráfica usa VNC desde Máquinas o Bajo el capó.",
-                )
-                .color(MUTED),
-            );
-            return;
-        };
-        ui.horizontal(|ui| {
-            ui.strong(&title);
-            ui.label(
-                egui::RichText::new(if alive {
-                    "• conectada"
-                } else {
-                    "○ cerrada"
-                })
-                .color(if alive { OK_COLOR } else { MUTED }),
-            );
-            if ui.small_button("Limpiar").clicked() {
-                if let Ok(mut guard) = screen.lock() {
-                    guard.reset();
-                }
-            }
-            if ui.small_button("Cerrar").clicked() {
-                self.close_terminal();
-            }
-        });
-        // Se reserva espacio para la barra de teclas inferior y se limita la
-        // altura del área de salida a lo que quede disponible (mínimo 160 px).
-        let footer_height = 46.0;
-        let term_height = (ui.available_height() - footer_height).max(160.0);
-        // Aquí se acumulan los bytes que el usuario teclea durante este frame;
-        // se envían al PTY justo después de dibujar.
-        let mut typed: Vec<u8> = Vec::new();
-        egui::Frame::group(ui.style()).fill(TERM_BG).show(ui, |ui| {
-            egui::ScrollArea::both()
-                .id_salt("terminal-output")
-                .max_height(term_height)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    typed = draw_terminal(ui, &screen);
+        egui::ScrollArea::vertical()
+            .id_salt("terminal-view-scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // --- Abrir sesiones ---
+                theme::card(ui, |ui| {
+                    theme::section_title(ui, "Abrir sesión");
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if theme::primary_button(ui, "Shell del laboratorio", true)
+                            .on_hover_text(
+                                "Abre una shell dentro del netns aislado del laboratorio",
+                            )
+                            .clicked()
+                        {
+                            self.open_lab_shell(&ctx);
+                        }
+                        ui.separator();
+                        // Abrir un shell del host rompe el aislamiento; exige marcar la
+                        // casilla antes de habilitar el botón (`add_enabled`).
+                        ui.checkbox(
+                            &mut self.host_confirm,
+                            "Confirmo abrir shell del HOST (fuera del aislamiento)",
+                        )
+                        .on_hover_text(
+                            "El shell del host no está aislado; úsalo solo para diagnóstico",
+                        );
+                        if theme::danger_button(ui, "Shell del host", self.host_confirm)
+                            .on_hover_text("Requiere marcar la confirmación anterior")
+                            .clicked()
+                        {
+                            self.open_host_shell(&ctx);
+                        }
+                    });
+
+                    // Routers netns y VMs en marcha. Se recogen sus nombres en
+                    // vectores propios para no prestar `lab` mientras se llama a
+                    // `open_router_shell`/`open_vm_serial_ws`.
+                    let routers: Vec<String> = lab
+                        .logical
+                        .nodes
+                        .iter()
+                        .filter(|n| n.backend == NodeBackend::Netns)
+                        .map(|n| n.ref_name.clone())
+                        .collect();
+                    if !routers.is_empty() {
+                        ui.add_space(6.0);
+                        theme::section_title(ui, "Routers netns");
+                        ui.add_space(2.0);
+                        ui.horizontal_wrapped(|ui| {
+                            for router in routers {
+                                if theme::secondary_button(ui, &format!("Shell {router}"), true)
+                                    .clicked()
+                                {
+                                    self.open_router_shell(&ctx, &router);
+                                }
+                            }
+                        });
+                    }
+                    let running: Vec<String> = lab
+                        .vms
+                        .iter()
+                        .filter(|v| v.state == "running")
+                        .map(|v| v.name.clone())
+                        .collect();
+                    if !running.is_empty() {
+                        ui.add_space(6.0);
+                        theme::section_title(ui, "Consolas seriales de VMs");
+                        ui.add_space(2.0);
+                        ui.horizontal_wrapped(|ui| {
+                            for vm in running {
+                                if theme::secondary_button(ui, &format!("Serial {vm}"), true)
+                                    .clicked()
+                                {
+                                    self.open_vm_serial_ws(&ctx, &vm);
+                                }
+                            }
+                        });
+                    }
                 });
-        });
-        // Envía lo tecleado por el canal de entrada de la terminal. Si la
-        // sesión está cerrada se descarta; `let _ = ...` ignora un posible
-        // error de envío (canal cerrado).
-        if !typed.is_empty() {
-            if let Some(term) = &self.terminal {
-                if term.alive.load(std::sync::atomic::Ordering::Relaxed) {
-                    let _ = term
-                        .input
-                        .send(TermCmd::Data(String::from_utf8_lossy(&typed).into_owned()));
+                ui.add_space(8.0);
+
+                // Si no hay terminal abierta (`None`), se explica cómo abrir una. Si
+                // hay, se extraen copias de título, señal de vida y pantalla compartida.
+                // `alive` es un `AtomicBool` leído con orden `Relaxed` (basta para un
+                // indicador visual); `Arc::clone` comparte la pantalla sin copiarla.
+                let Some((title, alive, screen)) = self.terminal.as_ref().map(|t| {
+                    (
+                        t.title.clone(),
+                        t.alive.load(std::sync::atomic::Ordering::Relaxed),
+                        Arc::clone(&t.screen),
+                    )
+                }) else {
+                    theme::empty_state(
+                        ui,
+                        "▸",
+                        "Ninguna terminal abierta",
+                        "Abre un shell o una consola serial. La pantalla emula VT/ANSI básico \
+                         (colores, cursor, pantalla alternativa) y el teclado se envía al PTY. \
+                         Para pantalla gráfica usa VNC desde Máquinas o Bajo el capó.",
+                    );
+                    return;
+                };
+
+                theme::card(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new(&title)
+                                .size(15.0)
+                                .strong()
+                                .color(theme::TEXT),
+                        );
+                        theme::badge(
+                            ui,
+                            if alive { "conectada" } else { "cerrada" },
+                            if alive { theme::OK_COLOR } else { theme::MUTED },
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if theme::danger_button(ui, "Cerrar", true).clicked() {
+                                self.close_terminal();
+                            }
+                            if theme::secondary_button(ui, "Limpiar", true).clicked() {
+                                if let Ok(mut guard) = screen.lock() {
+                                    guard.reset();
+                                }
+                            }
+                        });
+                    });
+                });
+                ui.add_space(4.0);
+                // Se reserva espacio para la barra de teclas inferior y se limita la
+                // altura del área de salida a lo que quede disponible (mínimo 160 px).
+                let footer_height = 46.0;
+                let term_height = (ui.available_height() - footer_height).max(160.0);
+                // Aquí se acumulan los bytes que el usuario teclea durante este frame;
+                // se envían al PTY justo después de dibujar.
+                let mut typed: Vec<u8> = Vec::new();
+                egui::Frame::new()
+                    .fill(TERM_BG)
+                    .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(6))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::both()
+                            .id_salt("terminal-output")
+                            .max_height(term_height)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                typed = draw_terminal(ui, &screen);
+                            });
+                    });
+                // Envía lo tecleado por el canal de entrada de la terminal. Si la
+                // sesión está cerrada se descarta; `let _ = ...` ignora un posible
+                // error de envío (canal cerrado).
+                if !typed.is_empty() {
+                    if let Some(term) = &self.terminal {
+                        if term.alive.load(std::sync::atomic::Ordering::Relaxed) {
+                            let _ = term
+                                .input
+                                .send(TermCmd::Data(String::from_utf8_lossy(&typed).into_owned()));
+                        }
+                    }
                 }
-            }
-        }
-        // Botones con secuencias de control habituales (Ctrl+C = 0x03, etc.)
-        // para pantallas táctiles o cuando el teclado no las envía.
-        ui.horizontal(|ui| {
-            if ui.button("Ctrl+C").clicked() {
-                self.send_terminal("\x03");
-            }
-            if ui.button("Ctrl+D").clicked() {
-                self.send_terminal("\x04");
-            }
-            if ui.button("Ctrl+L").clicked() {
-                self.send_terminal("\x0c");
-            }
-            if ui.button("Tab").clicked() {
-                self.send_terminal("\t");
-            }
-            if ui.button("Esc").clicked() {
-                self.send_terminal("\x1b");
-            }
-            ui.label(
-                egui::RichText::new(
-                    "Haz clic en la pantalla y escribe; las teclas van directas al PTY.",
-                )
-                .color(MUTED)
-                .small(),
-            );
-        });
-        if !alive {
-            ui.label(
-                egui::RichText::new("La sesión WebSocket está cerrada.")
-                    .color(MUTED)
-                    .small(),
-            );
-        }
+                // Botones con secuencias de control habituales (Ctrl+C = 0x03, etc.)
+                // para pantallas táctiles o cuando el teclado no las envía.
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (label, seq, hint) in [
+                        ("Ctrl+C", "\x03", "Interrumpe el proceso en primer plano"),
+                        ("Ctrl+D", "\x04", "Envía EOF"),
+                        ("Ctrl+L", "\x0c", "Limpia la pantalla"),
+                        ("Tab", "\t", "Autocompletar"),
+                        ("Esc", "\x1b", "Tecla Escape"),
+                    ] {
+                        if theme::secondary_button(ui, label, true)
+                            .on_hover_text(hint)
+                            .clicked()
+                        {
+                            self.send_terminal(seq);
+                        }
+                    }
+                    ui.label(
+                        egui::RichText::new(
+                            "Haz clic en la pantalla y escribe; las teclas van directas al PTY.",
+                        )
+                        .color(theme::FAINT)
+                        .small(),
+                    );
+                });
+                if !alive {
+                    ui.add_space(4.0);
+                    theme::warn_banner(ui, "La sesión WebSocket está cerrada.");
+                }
+            });
     }
 }
 
@@ -236,7 +293,7 @@ fn draw_terminal(ui: &mut egui::Ui, screen: &Arc<Mutex<TermEmu>>) -> Vec<u8> {
     // interacción (clics, foco de teclado).
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 2.0, TERM_BG);
+    painter.rect_filled(rect, 0.0, theme::CANVAS_BG);
     let origin = rect.min + egui::vec2(4.0, 4.0);
     for row in 0..emu.rows {
         let y = origin.y + row as f32 * CELL_H;
@@ -302,7 +359,7 @@ fn draw_terminal(ui: &mut egui::Ui, screen: &Arc<Mutex<TermEmu>>) -> Vec<u8> {
         painter.rect_stroke(
             cursor,
             0.0,
-            egui::Stroke::new(1.5, Color32::from_rgb(140, 200, 255)),
+            egui::Stroke::new(1.5, theme::accent_color()),
             egui::StrokeKind::Inside,
         );
     }

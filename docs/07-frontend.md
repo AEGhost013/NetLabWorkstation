@@ -164,6 +164,19 @@ El binario incluye el frontend activo y mantenido en Rust con **egui/eframe 0.38
 REST/WebSocket local con el token de `<home>/session.token`, así que ven los mismos
 laboratorios, topología y auditoría.
 
+### Tema oscuro y UX
+
+- Tema oscuro único y refinado (sin variante clara): superficies azul-grisáceas con
+  contraste legible, bordes sutiles, tarjetas con esquinas redondeadas y estados
+  semánticos (correcto, aviso, error, información).
+- Acento visual configurable en **Ajustes → Apariencia** (neutro por defecto, azul,
+  cian, verde, violeta o ámbar). Se persiste en `<home>/settings.json` como
+  `ui_accent` y se aplica a botones, selección, barra activa y elementos de los lienzos.
+- Navegación por secciones (Laboratorio, Catálogo, Sistema), búsqueda/filtros en
+  laboratorios, VMs, interfaces, recursos, auditoría, plugins y ejecuciones, estados
+  vacíos y de carga, tooltips, confirmaciones antes de acciones destructivas y modal de
+  atajos con `F1`.
+
 ### Arranque
 
 ```bash
@@ -183,6 +196,12 @@ netlab-workstation gui --connect-only --port 8787
 
 ### Estructura
 
+- `theme.rs`: sistema visual oscuro del frontend nativo (paleta `BG`/`PANEL`/`SURFACE`/
+  `BORDER`, colores semánticos, acentos configurables `Neutral`/`Blue`/`Teal`/`Green`/
+  `Violet`/`Amber`), instalación de `egui::Visuals` y helpers reutilizables (tarjetas,
+  cabeceras de página, insignias de estado, banners, estados vacíos, botones
+  jerarquizados, modal, selector de acento). El acento activo se guarda en un atómico
+  para que los lienzos pintados con `egui::Painter` lo consulten sin propagar el valor.
 - `api.rs`: reexportación fina de `crate::client`; helpers tipados bloqueantes para
   labs, VMs, snapshots, red, nodos/cables, router, layout, plugins, ajustes, preflight,
   export/import y `ws_url`.
@@ -195,8 +214,11 @@ netlab-workstation gui --connect-only --port 8787
   - `update.rs`: manejo de mensajes, selección de laboratorio, toasts, confirmaciones y
     ejecución de acciones destructivas.
   - `format.rs`: etiquetas de estado/tipo/backend, tamaños, rutas, horas y colores.
-  - `ui.rs`: bucle `eframe::App`, barra superior/sidebar, toasts y apertura de
-    formularios.
+  - `ui.rs`: bucle `eframe::App`, barra superior (marca, laboratorio activo y vista,
+    acciones rápidas), sidebar con filtro de laboratorios y navegación agrupada
+    (`View::groups`), barra de estado, panel central, bienvenida, toasts estilizados,
+    atajos globales (`Ctrl+1…9` vistas, `Ctrl+R` refrescar, `Ctrl+N` nuevo laboratorio,
+    `F1` ayuda) y apertura de formularios.
 - `topology.rs`: lienzo lógico interactivo con `egui::Painter` (nodos, puertos, cables,
   zoom con rueda, paneo con botón central), arrastre libre de nodos (sigue al puntero
   aunque salga del lienzo) con persistencia vía `POST /layout` (`view: "logical"`), clic
@@ -214,12 +236,14 @@ netlab-workstation gui --connect-only --port 8787
   «Recursos»: directorio de ISOs/imágenes, listado de `*.iso`/`*.qcow2`, recientes y
   subida en streaming de `.iso`/`.img`/`.qcow2`, con botón «Examinar…» que abre el
   selector nativo de archivos vía portal XDG (`rfd`), accesible sin laboratorio activo) y
-  `settings.rs` (preflight, export/import a archivo, instantáneas de topología y
+  `settings.rs` (selector de acento visual con guardado inmediato vía
+  `POST /api/settings`, preflight, export/import a archivo, instantáneas de topología y
   zona peligrosa).
 - `dialogs/`: `lab.rs` (alta de laboratorio), `vm.rs` (VM, instantáneas e ISO),
   `node.rs` (nodo lógico y router netns), `network.rs` (uplink y primitivas L2),
-  `confirm.rs` (confirmación de acciones destructivas) y `forms.rs` (builders puros de
-  `VmSpec`/`NodeCreateRequest` con tests unitarios).
+  `confirm.rs` (confirmación de acciones destructivas), `mod.rs` (orquestación y modal de
+  atajos `F1`) y `forms.rs` (builders puros de `VmSpec`/`NodeCreateRequest` con tests
+  unitarios). Todos usan el marco y los botones de `theme`.
 - `terminal.rs`: WebSocket cliente con `tungstenite`, tiempo de lectura corto y hilo
   dedicado; alimenta bytes (UTF-8 troceado incluido) a `term_emu.rs`, que mantiene
   rejilla, cursor visible, pantalla alternativa, región de scroll, SGR 16/256/true color

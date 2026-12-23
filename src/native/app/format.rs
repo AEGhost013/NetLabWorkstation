@@ -5,13 +5,9 @@
 //! tamaños, rutas y horas para mostrarlos en la UI.
 
 use crate::protocol::{NodeBackend, NodeKind};
-use eframe::egui;
 
-/// Colores reutilizados para textos e indicadores de estado de la interfaz.
-pub(in crate::native) const OK_COLOR: egui::Color32 = egui::Color32::from_rgb(52, 211, 153);
-pub(in crate::native) const ERR_COLOR: egui::Color32 = egui::Color32::from_rgb(248, 113, 113);
-pub(in crate::native) const WARN_COLOR: egui::Color32 = egui::Color32::from_rgb(251, 191, 36);
-pub(in crate::native) const MUTED: egui::Color32 = egui::Color32::from_rgb(148, 163, 184);
+// Los colores semánticos viven en `theme.rs` y se reexportan desde `app`. El
+// espacio de nombres se mantiene para las vistas que ya los usaban.
 
 /// Convierte el estado técnico que llega del backend (`running`, `stopped`,
 /// etc.) en una etiqueta legible. Si no conoce el valor lo devuelve tal cual;

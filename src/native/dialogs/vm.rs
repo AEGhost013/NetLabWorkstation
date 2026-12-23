@@ -42,11 +42,9 @@ impl NativeApp {
         let mut submit = false;
         let mut form = self.vm_form.clone();
         let mut error = self.vm_form_error.clone();
-        egui::Window::new("Nueva máquina virtual")
-            .collapsible(false)
+        theme::modal("Nueva máquina virtual")
             .resizable(true)
             .default_width(560.0)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .open(&mut open)
             .show(ctx, |ui| {
                 // `ScrollArea` evita que el formulario se desborde cuando
@@ -235,16 +233,11 @@ impl NativeApp {
                             });
                         }
                         if let Some(err) = &error {
-                            ui.label(egui::RichText::new(err).color(ERR_COLOR));
+                            theme::error_banner(ui, err);
                         }
-                        ui.horizontal(|ui| {
-                            if ui.button("Cancelar").clicked() {
-                                cancel = true;
-                            }
-                            if ui.button("Crear VM").clicked() {
-                                submit = true;
-                            }
-                        });
+                        let (c, ok) = theme::dialog_buttons(ui, "Crear VM", true, false);
+                        cancel |= c;
+                        submit |= ok;
                     });
             });
         self.vm_form = form.clone();
@@ -307,11 +300,9 @@ impl NativeApp {
             .and_then(|l| l.vms.iter().find(|v| v.name == vm))
             .map(|v| v.state == "running")
             .unwrap_or(false);
-        egui::Window::new(format!("Instantáneas de {vm}"))
-            .collapsible(false)
+        theme::modal(&format!("Instantáneas de {vm}"))
             .resizable(true)
             .default_width(460.0)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(
@@ -322,60 +313,65 @@ impl NativeApp {
                     })
                     .color(MUTED),
                 );
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut new_name)
                             .desired_width(240.0)
                             .hint_text("nombre de la instantánea"),
                     );
-                    if ui
-                        .add_enabled(
-                            !new_name.trim().is_empty(),
-                            egui::Button::new("Crear instantánea"),
-                        )
+                    if theme::primary_button(ui, "Crear instantánea", !new_name.trim().is_empty())
                         .clicked()
                     {
                         create = true;
                     }
-                    if ui.small_button("Actualizar").clicked() {
+                    if theme::secondary_button(ui, "⟳ Actualizar", true).clicked() {
                         refresh = true;
                     }
                 });
+                ui.add_space(4.0);
                 ui.separator();
                 // `list` es un Option: None = cargando, Some(vec) = resultado.
                 // El tercer brazo solo entra si Some y no está vacío.
+                ui.add_space(4.0);
                 match &list {
                     None => {
-                        ui.label("Cargando instantáneas…");
+                        ui.label(egui::RichText::new("Cargando instantáneas…").color(MUTED));
                     }
                     Some(items) if items.is_empty() => {
-                        ui.label(egui::RichText::new("Sin instantáneas todavía.").color(MUTED));
+                        theme::empty_state(
+                            ui,
+                            "◎",
+                            "Sin instantáneas todavía",
+                            "Escribe un nombre y pulsa «Crear instantánea».",
+                        );
                     }
                     Some(items) => {
                         for snap in items {
-                            ui.horizontal(|ui| {
-                                ui.strong(snap);
-                                // El botón se deshabilita si la VM no corre;
-                                // si se pulsa, se encola una confirmación en
-                                // lugar de ejecutar de inmediato.
-                                if ui
-                                    .add_enabled(running, egui::Button::new("Restaurar").small())
-                                    .on_disabled_hover_text("Inicia la VM para restaurar")
-                                    .clicked()
-                                {
-                                    self.confirm_action(ConfirmAction::RestoreSnapshot {
-                                        lab: lab_id.clone(),
-                                        vm: vm.clone(),
-                                        snap: snap.clone(),
-                                    });
-                                }
-                                if ui.small_button("Borrar").clicked() {
-                                    self.confirm_action(ConfirmAction::DeleteSnapshot {
-                                        lab: lab_id.clone(),
-                                        vm: vm.clone(),
-                                        snap: snap.clone(),
-                                    });
-                                }
+                            theme::card(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(egui::RichText::new(snap).strong().color(theme::TEXT));
+                                    // El botón se deshabilita si la VM no corre;
+                                    // si se pulsa, se encola una confirmación en
+                                    // lugar de ejecutar de inmediato.
+                                    if theme::secondary_button(ui, "Restaurar", running)
+                                        .on_disabled_hover_text("Inicia la VM para restaurar")
+                                        .clicked()
+                                    {
+                                        self.confirm_action(ConfirmAction::RestoreSnapshot {
+                                            lab: lab_id.clone(),
+                                            vm: vm.clone(),
+                                            snap: snap.clone(),
+                                        });
+                                    }
+                                    if theme::danger_button(ui, "Borrar", true).clicked() {
+                                        self.confirm_action(ConfirmAction::DeleteSnapshot {
+                                            lab: lab_id.clone(),
+                                            vm: vm.clone(),
+                                            snap: snap.clone(),
+                                        });
+                                    }
+                                });
                             });
                         }
                     }
@@ -434,15 +430,17 @@ impl NativeApp {
         let mut cancel = false;
         let mut submit = false;
         let mut value = self.iso_edit_value.clone();
-        egui::Window::new(format!("ISO de arranque de {vm}"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        theme::modal(&format!("ISO de arranque de {vm}"))
+            .default_width(420.0)
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label("Ruta de la ISO (vacío para arrancar desde el disco)");
+                ui.label(
+                    egui::RichText::new("Ruta de la ISO (vacío para arrancar desde el disco)")
+                        .color(theme::MUTED),
+                );
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut value).desired_width(340.0));
+                    ui.add(egui::TextEdit::singleline(&mut value).desired_width(300.0));
                     egui::ComboBox::from_id_salt("iso-edit-combo")
                         .selected_text("elegir…")
                         .show_ui(ui, |ui| {
@@ -452,14 +450,9 @@ impl NativeApp {
                             }
                         });
                 });
-                ui.horizontal(|ui| {
-                    if ui.button("Cancelar").clicked() {
-                        cancel = true;
-                    }
-                    if ui.button("Aplicar ISO").clicked() {
-                        submit = true;
-                    }
-                });
+                let (c, ok) = theme::dialog_buttons(ui, "Aplicar ISO", true, false);
+                cancel |= c;
+                submit |= ok;
             });
         self.iso_edit_value = value.clone();
         if submit {

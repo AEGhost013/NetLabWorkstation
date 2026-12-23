@@ -48,11 +48,11 @@ Backend Axum (usuario sin privilegios de red en el host)
 | `client.rs` | Cliente HTTP local compartido con token y reintento 401; `native/api.rs` lo reexporta |
 | `validate.rs` | Validadores compartidos de ids, componentes de ruta, nombres y archivos de subida |
 | `preflight.rs` | Comprobaciones del entorno sin efectos laterales |
-| `settings.rs` | Ajustes persistentes (`settings.json`): `iso_dir` y `recent_isos` |
+| `settings.rs` | Ajustes persistentes (`settings.json`): `iso_dir`, `recent_isos` y `ui_accent` |
 | `pty.rs` | PTY para shell del laboratorio y del host |
 | `protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
 | `assets.rs` | Assets embebidos con `rust-embed` |
-| `native/` | **Frontend principal** (egui/eframe): `api.rs` reexporta `client`, `app/` (estado, tareas, actualización, formato y bucle eframe), `views/` (una vista por archivo: `hood`, `machines`, `network`, `resources`, `terminal`, `audit`, `plugins`, `settings`), `dialogs/` (diálogos por familia + `forms.rs` puro), `topology.rs` (lienzo lógico), `terminal.rs` (WebSocket blocking), `term_emu.rs` (emulador VT/ANSI), `vnc.rs` (cliente RFB nativo) y `mod.rs` (arranque del backend embebido o conexión a uno existente) |
+| `native/` | **Frontend principal** (egui/eframe): `theme.rs` (paleta oscura, acentos configurables y widgets), `api.rs` reexporta `client`, `app/` (estado, tareas, actualización, formato y bucle eframe), `views/` (una vista por archivo: `hood`, `machines`, `network`, `resources`, `terminal`, `audit`, `plugins`, `settings`), `dialogs/` (diálogos por familia, modal de atajos + `forms.rs` puro), `topology.rs` (lienzo lógico), `terminal.rs` (WebSocket blocking), `term_emu.rs` (emulador VT/ANSI), `vnc.rs` (cliente RFB nativo) y `mod.rs` (arranque del backend embebido o conexión a uno existente) |
 
 ### Frontend nativo (`src/native/`)
 
@@ -201,7 +201,7 @@ El estado vive en `<home>` (por defecto `~/.netlab-workstation` en desarrollo,
 ```
 <home>/
 ├── session.token            # token vigente (0600)
-├── settings.json            # iso_dir + recent_isos
+├── settings.json            # iso_dir + recent_isos + ui_accent
 ├── isos/                    # directorio por defecto de ISOs si no se configura otro
 ├── cache/wireshark-prefix/  # copia sin privilegios de wireshark/dumpcap
 ├── topology-snapshots/<lab>/<name>.json

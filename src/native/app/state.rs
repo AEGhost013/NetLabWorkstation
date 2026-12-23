@@ -12,6 +12,7 @@
 //! propio estado de la aplicación.
 
 use crate::native::api::*;
+use crate::native::theme::Accent;
 use crate::protocol::*;
 use eframe::egui;
 use std::collections::HashMap;
@@ -54,7 +55,70 @@ impl View {
         }
     }
 
-    /// Lista ordenada de todas las vistas, usada para pintar la navegación.
+    /// Glifo del icono mostrado junto al nombre en la barra lateral.
+    pub(in crate::native) fn icon(self) -> &'static str {
+        match self {
+            View::Topology => "◈",
+            View::Hood => "▤",
+            View::Machines => "▣",
+            View::Network => "⇄",
+            View::Resources => "▥",
+            View::Terminal => "▸",
+            View::Audit => "◷",
+            View::Plugins => "❖",
+            View::Settings => "⚙",
+        }
+    }
+
+    /// Número de atajo `Ctrl+<n>` que activa la vista.
+    pub(in crate::native) fn shortcut(self) -> &'static str {
+        match self {
+            View::Topology => "1",
+            View::Hood => "2",
+            View::Machines => "3",
+            View::Network => "4",
+            View::Resources => "5",
+            View::Terminal => "6",
+            View::Audit => "7",
+            View::Plugins => "8",
+            View::Settings => "9",
+        }
+    }
+
+    /// Descripción corta usada en el diálogo de atajos.
+    pub(in crate::native) fn description(self) -> &'static str {
+        match self {
+            View::Topology => "Lienzo lógico: nodos, puertos y cables",
+            View::Hood => "Recursos reales dentro del netns",
+            View::Machines => "Máquinas virtuales QEMU/KVM",
+            View::Network => "Bridges, interfaces, VLAN y uplink",
+            View::Resources => "ISOs e imágenes disponibles",
+            View::Terminal => "Shell del lab, routers y consolas",
+            View::Audit => "Registro de eventos del laboratorio",
+            View::Plugins => "Plugins de integración y ejecuciones",
+            View::Settings => "Preflight, import/export y tema",
+        }
+    }
+
+    /// Vistas agrupadas por área para la navegación lateral.
+    pub(in crate::native) fn groups() -> [(&'static str, &'static [View]); 3] {
+        const LAB: [View; 5] = [
+            View::Topology,
+            View::Hood,
+            View::Machines,
+            View::Network,
+            View::Terminal,
+        ];
+        const CATALOG: [View; 2] = [View::Resources, View::Plugins];
+        const SYSTEM: [View; 2] = [View::Audit, View::Settings];
+        [
+            ("Laboratorio", &LAB),
+            ("Catálogo", &CATALOG),
+            ("Sistema", &SYSTEM),
+        ]
+    }
+
+    /// Lista ordenada de todas las vistas, usada para atajos y diálogos.
     pub(in crate::native) const ALL: [View; 9] = [
         View::Topology,
         View::Hood,
@@ -307,6 +371,20 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) port_pick: Option<CableEndpoint>,
     pub(in crate::native) toasts: Vec<Toast>,
     pub(in crate::native) connection_error: Option<String>,
+    /// Acento visual activo (se sincroniza con `settings.json`).
+    pub(in crate::native) accent: Accent,
+    /// `true` cuando hay que reaplicar el estilo de egui con el acento nuevo.
+    pub(in crate::native) accent_dirty: bool,
+    /// Si está activo, se muestra el diálogo de atajos de teclado.
+    pub(in crate::native) show_shortcuts: bool,
+    // Filtros de búsqueda locales de cada vista (no se persisten).
+    pub(in crate::native) lab_filter: String,
+    pub(in crate::native) vm_filter: String,
+    pub(in crate::native) iface_filter: String,
+    pub(in crate::native) resource_filter: String,
+    pub(in crate::native) audit_filter: String,
+    pub(in crate::native) plugin_filter: String,
+    pub(in crate::native) job_filter: String,
     // Banderas para no lanzar dos peticiones idénticas en paralelo.
     pub(in crate::native) labs_inflight: bool,
     pub(in crate::native) state_inflight: bool,
@@ -397,6 +475,8 @@ impl NativeApp {
         super::ui::install_style(&cc.egui_ctx);
         let mut app = Self::from_client(client, home);
         app.refresh_labs();
+        // Carga el acento persistido en `settings.json` al arrancar.
+        app.refresh_settings();
         app
     }
 
@@ -419,6 +499,16 @@ impl NativeApp {
             port_pick: None,
             toasts: Vec::new(),
             connection_error: None,
+            accent: Accent::Neutral,
+            accent_dirty: false,
+            show_shortcuts: false,
+            lab_filter: String::new(),
+            vm_filter: String::new(),
+            iface_filter: String::new(),
+            resource_filter: String::new(),
+            audit_filter: String::new(),
+            plugin_filter: String::new(),
+            job_filter: String::new(),
             labs_inflight: false,
             state_inflight: false,
             jobs_inflight: false,

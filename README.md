@@ -115,8 +115,8 @@ partir de las VMs y los bridges existentes.
 7. **Red**: bridges, veth, VLAN 802.1Q y uplink autorizado L2/L3.
 8. **Recursos**: directorio de ISOs/imágenes, listado de `*.iso`, `*.qcow2` y recientes,
    con subida en streaming (`.iso`, `.img`, `.qcow2`), accesible sin laboratorio activo.
-9. **Ajustes**: preflight, instantáneas de topología, export/import y eliminación del
-   laboratorio.
+9. **Ajustes**: aspecto (selector de acento visual del frontend nativo), preflight,
+   instantáneas de topología, export/import y eliminación del laboratorio.
 
 La UI web legacy es adaptable (cajón lateral en pantallas estrechas, modales con foco
 atrapado y cierre con Escape, `prefers-reduced-motion`). El detalle de vistas y
@@ -442,7 +442,7 @@ src/
     terminal.rs  # shell del laboratorio y de routers por PTY
     tests.rs     # tests unitarios de helpers puros
   uplink.rs      # helper root de uplink y NAT
-  settings.rs    # ajustes persistentes (iso_dir, ISOs recientes)
+  settings.rs    # ajustes persistentes (iso_dir, ISOs recientes, acento visual)
   pty.rs         # shell PTY del laboratorio / host
   protocol.rs    # tipos compartidos
   preflight.rs   # comprobaciones del sistema

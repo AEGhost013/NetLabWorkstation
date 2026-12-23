@@ -23,17 +23,16 @@ impl NativeApp {
         let mut cancel = false;
         let mut submit = false;
         let mut form = self.uplink_form.clone();
-        egui::Window::new("Autorizar uplink")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        theme::modal("Autorizar uplink")
+            .default_width(480.0)
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label(
+                theme::warn_banner(
+                    ui,
                     "Esta acción ejecuta el helper root autorizado mediante sudo para conectar \
                      el laboratorio a una interfaz del host. Requiere confirmación explícita.",
                 );
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label("Interfaz del host");
                     ui.text_edit_singleline(&mut form.host_if);
@@ -45,14 +44,9 @@ impl NativeApp {
                     "Modo L2 (sin IP ni ruta en el netns; cable al nodo Internet)",
                 );
                 ui.checkbox(&mut form.nat, "NAT (solo modo L3)");
-                ui.horizontal(|ui| {
-                    if ui.button("Cancelar").clicked() {
-                        cancel = true;
-                    }
-                    if ui.button("Autorizar uplink").clicked() {
-                        submit = true;
-                    }
-                });
+                let (c, ok) = theme::dialog_buttons(ui, "Autorizar uplink", true, false);
+                cancel |= c;
+                submit |= ok;
             });
         self.uplink_form = form.clone();
         if submit {
@@ -87,25 +81,20 @@ impl NativeApp {
             let mut cancel = false;
             let mut submit = false;
             let mut name = self.bridge_name.clone();
-            egui::Window::new("Nuevo bridge")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            theme::modal("Nuevo bridge")
+                .default_width(360.0)
                 .open(&mut open)
                 .show(ctx, |ui| {
-                    ui.label("Nombre del bridge");
+                    ui.label(
+                        egui::RichText::new("Nombre del bridge")
+                            .strong()
+                            .color(theme::TEXT),
+                    );
                     ui.text_edit_singleline(&mut name);
-                    ui.horizontal(|ui| {
-                        if ui.button("Cancelar").clicked() {
-                            cancel = true;
-                        }
-                        if ui
-                            .add_enabled(!name.trim().is_empty(), egui::Button::new("Crear"))
-                            .clicked()
-                        {
-                            submit = true;
-                        }
-                    });
+                    let (c, ok) =
+                        theme::dialog_buttons(ui, "Crear", !name.trim().is_empty(), false);
+                    cancel |= c;
+                    submit |= ok;
                 });
             self.bridge_name = name.clone();
             if submit && !name.trim().is_empty() {
@@ -129,10 +118,8 @@ impl NativeApp {
             let mut submit = false;
             let mut name = self.link_name.clone();
             let mut peer = self.link_peer.clone();
-            egui::Window::new("Nuevo enlace veth")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            theme::modal("Nuevo enlace veth")
+                .default_width(380.0)
                 .open(&mut open)
                 .show(ctx, |ui| {
                     egui::Grid::new("link-grid").num_columns(2).show(ui, |ui| {
@@ -143,20 +130,14 @@ impl NativeApp {
                         ui.text_edit_singleline(&mut peer);
                         ui.end_row();
                     });
-                    ui.horizontal(|ui| {
-                        if ui.button("Cancelar").clicked() {
-                            cancel = true;
-                        }
-                        if ui
-                            .add_enabled(
-                                !name.trim().is_empty() && !peer.trim().is_empty(),
-                                egui::Button::new("Crear"),
-                            )
-                            .clicked()
-                        {
-                            submit = true;
-                        }
-                    });
+                    let (c, ok) = theme::dialog_buttons(
+                        ui,
+                        "Crear",
+                        !name.trim().is_empty() && !peer.trim().is_empty(),
+                        false,
+                    );
+                    cancel |= c;
+                    submit |= ok;
                 });
             // Ambos extremos del veth son obligatorios para habilitar «Crear».
             self.link_name = name.clone();
@@ -187,10 +168,8 @@ impl NativeApp {
                 .as_ref()
                 .map(|l| l.interfaces.iter().map(|i| i.name.clone()).collect())
                 .unwrap_or_default();
-            egui::Window::new("Nueva VLAN 802.1Q")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            theme::modal("Nueva VLAN 802.1Q")
+                .default_width(380.0)
                 .open(&mut open)
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
@@ -212,17 +191,9 @@ impl NativeApp {
                         // Rango válido de VLAN 802.1Q: 1..=4094.
                         ui.add(egui::DragValue::new(&mut id).range(1..=4094));
                     });
-                    ui.horizontal(|ui| {
-                        if ui.button("Cancelar").clicked() {
-                            cancel = true;
-                        }
-                        if ui
-                            .add_enabled(!parent.is_empty(), egui::Button::new("Crear"))
-                            .clicked()
-                        {
-                            submit = true;
-                        }
-                    });
+                    let (c, ok) = theme::dialog_buttons(ui, "Crear", !parent.is_empty(), false);
+                    cancel |= c;
+                    submit |= ok;
                 });
             self.vlan_parent = parent.clone();
             self.vlan_id = id;

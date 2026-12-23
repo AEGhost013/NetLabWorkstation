@@ -15,7 +15,9 @@
 //!
 //! El módulo se divide por áreas: `state` (tipos y estado), `tasks` (hilos y
 //! polling), `update` (mensajes y confirmaciones), `format` (etiquetas y
-//! formatos puros) y `ui` (bucle eframe y apertura de formularios).
+//! formatos puros) y `ui` (bucle eframe y apertura de formularios). El sistema
+//! visual vive en `theme` (paleta, acento y widgets reutilizables) y se
+//! reexporta aquí para las vistas.
 
 mod format;
 mod state;
@@ -23,5 +25,7 @@ mod tasks;
 mod ui;
 mod update;
 
+pub(in crate::native) use crate::native::theme;
+pub(in crate::native) use crate::native::theme::*;
 pub(super) use format::*;
 pub(super) use state::*;

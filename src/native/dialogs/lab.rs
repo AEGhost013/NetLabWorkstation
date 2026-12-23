@@ -22,13 +22,17 @@ impl NativeApp {
         let mut submit = false;
         // Copia local del texto en edición; se sincroniza al final del método.
         let mut name = self.new_lab_name.clone();
-        egui::Window::new("Nuevo laboratorio")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        theme::modal("Nuevo laboratorio")
+            .default_width(380.0)
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label("Nombre del laboratorio");
+                theme::badge(ui, "Laboratorio aislado (netns propio)", theme::INFO_COLOR);
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("Nombre del laboratorio")
+                        .strong()
+                        .color(theme::TEXT),
+                );
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut name)
                         .desired_width(320.0)
@@ -38,17 +42,9 @@ impl NativeApp {
                 if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     submit = true;
                 }
-                ui.horizontal(|ui| {
-                    if ui.button("Cancelar").clicked() {
-                        cancel = true;
-                    }
-                    if ui
-                        .add_enabled(!name.trim().is_empty(), egui::Button::new("Crear"))
-                        .clicked()
-                    {
-                        submit = true;
-                    }
-                });
+                let (c, ok) = theme::dialog_buttons(ui, "Crear", !name.trim().is_empty(), false);
+                cancel |= c;
+                submit |= ok;
             });
         self.new_lab_name = name.clone();
         if submit && !name.trim().is_empty() {
