@@ -1,0 +1,230 @@
+# Arquitectura
+
+## Visión general
+
+NetLab Workstation es una aplicación local que crea **laboratorios de red
+aislados**. Cada laboratorio es un proceso supervisor propio que vive dentro de
+un *user namespace* + *mount namespace* + *network namespace* (`unshare -Urnm`).
+Dentro de su netns el laboratorio crea bridges, veth, VLAN 802.1Q y taps, y
+lanza VMs **QEMU/KVM** directamente (sin libvirt, Docker ni Podman).
+
+El host (`wlan0`, bridges, taps, rutas del sistema) queda fuera de alcance. La
+única vía de salida es el **uplink autorizado**, ejecutado por un helper root
+acotado por una regla `sudoers` y bajo petición explícita del usuario.
+
+```
+Navegador web (http://127.0.0.1:8787)   o   Frontend nativo (gui, egui/eframe)
+   │  HTTP/JSON + WebSocket (terminales, serial, VNC) con token de sesión
+   ▼
+Backend Axum (usuario sin privilegios de red en el host)
+   ├─ Auth: token de sesión, CSRF, caducidad por inactividad, CSP
+   ├─ LabManager: laboratorios, ajustes/ISOs, topología, export/import, uplink
+   ├─ PluginManager: plugins de integración y jobs en memoria
+   ├─ Preflight: namespaces, KVM, QEMU, módulos, xorriso
+   └─ Supervisor del laboratorio (unshare -Urnm)
+         ├─ sysfs remontado → solo ve sus interfaces
+         ├─ bridge lab0 + bridges/veth/VLAN/taps (uno por NIC)
+         ├─ QEMU/KVM con -netdev tap × NIC, qcow2, ISO, seed cloud-init
+         ├─ consola serial multiplexada (socket) + log
+         ├─ QMP (snapshots, apagado) y VNC sobre sockets Unix
+         ├─ routers netns anidados (unshare -n -- sleep infinity)
+         └─ shell PTY del netns
+```
+
+## Componentes
+
+### Backend (`src/`)
+
+| Módulo | Responsabilidad |
+|---|---|
+| `main.rs` | CLI (`serve`, `gui`, `preflight`, `mcp`, `supervisor`, `uplink-helper`), resolución de `--home`, tracing y apertura del navegador |
+| `server.rs` | Axum: rutas REST, WebSockets, middleware de auth/CSRF/headers, assets embebidos, descarga/subida de discos y validación de entrada |
+| `auth.rs` | Token de sesión de 256 bits en `<home>/session.token` (0600), caducidad por inactividad y rotación |
+| `manager.rs` | Ciclo de vida de laboratorios, persistencia `lab.json`, instantáneas de topología, export/import, ajustes/ISOs y uplink |
+| `supervisor.rs` | Proceso interno por laboratorio: netns, L2, VMs QEMU, QMP, serial, VNC, snapshots, shell, nodos lógicos, cables y routers netns |
+| `uplink.rs` | Helper root ejecutado vía `sudo -n`: veth host↔lab, subred `/30`, NAT opcional, modo L2 y limpieza |
+| `plugins.rs` | Descubrimiento de plugins, validación de manifiestos, ejecución como jobs, captura de salida, timeout y cancelación |
+| `mcp.rs` | Servidor MCP por stdio (JSON-RPC 2.0) que traduce herramientas a la API HTTP local |
+| `preflight.rs` | Comprobaciones del entorno sin efectos laterales |
+| `settings.rs` | Ajustes persistentes (`settings.json`): `iso_dir` y `recent_isos` |
+| `pty.rs` | PTY para shell del laboratorio y del host |
+| `protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
+| `assets.rs` | Assets embebidos con `rust-embed` |
+| `native/` | Frontend nativo alternativo (egui/eframe): `api.rs` cliente HTTP con token y reintento 401, `app.rs` estado/polling, `topology.rs` lienzo lógico, `views.rs`, `dialogs.rs`, `terminal.rs` (WebSocket blocking), `mod.rs` arranque del backend embebido o conexión a uno existente |
+
+### Frontend nativo (`src/native/`)
+
+Módulo Rust compilado dentro del mismo binario. No accede directamente a
+`LabManager`: usa la misma API HTTP/WebSocket que la UI web para respetar
+validaciones, auth, auditoría y contrato (`ApiClient` lee `<home>/session.token`, añade
+`x-netlab-token` y reintenta una vez tras un 401 recargando el token). La UI se dibuja
+con egui/eframe (`glow`, X11/Wayland) en el hilo principal; las peticiones y los
+terminales WebSocket corren en hilos separados y devuelven resultados por canal. El
+subcomando `gui` puede embeber el backend Axum con `server::run_until` o conectarse a un
+`serve` existente (`--connect-only`).
+
+### Frontend web (`assets/`)
+
+IIFE en modo estricto que amplían `window.NL`, sin build ni framework:
+
+| Archivo | Responsabilidad |
+|---|---|
+| `index.html` | Estructura: sidebar, vistas, modales, capa de paneles flotantes |
+| `core.js` | Estado global `NL.state`, escape/formato, `NL.api`, toasts, modales, ISOs |
+| `panels.js` | Gestor de paneles flotantes: arrastre, resize, z-order, cierre |
+| `topology.js` | Topología SVG (vista Bajo el capó), zoom, posiciones, inspector |
+| `logical.js` | Vista Lógica: nodos, puertos, cables, routers netns y modales |
+| `views.js` | Vistas Máquinas, Red, Terminal, Auditoría, Ajustes y modales |
+| `plugins.js` | Vista Plugins: objetivos, lanzamiento y ejecuciones |
+| `terminals.js` | Paneles xterm.js (lab/host/serial) y visor noVNC |
+| `app.js` | Orquestación, polling, cambio de vista, arrastre de nodos y `init` |
+| `vendor/` | xterm.js 5.5 + addon-fit 0.10 (vendorizado) |
+| `novnc/` | noVNC 1.7.0 (vendorizado) |
+
+### Extensiones y pruebas
+
+- `plugins/wireshark/`: plugin de referencia (`plugin.json` + `run`).
+- `tests/integration.rs`: pruebas E2E contra el binario real con `NETLAB_HOME`
+  temporal y puerto libre.
+- `install.sh`: instalador/desinstalador (binario o servicio systemd).
+
+## Comunicación entre procesos
+
+### Backend → supervisor
+
+- Socket Unix `<home>/labs/<id>/control.sock`.
+- Protocolo JSON por línea: el backend envía `Request` (etiquetado con `op` en
+  `snake_case`) y el supervisor responde `RpcResponse` (`ok`, `data` o
+  `error`).
+- Una conexión por petición; el supervisor serializa el estado con un `Mutex`.
+- Operaciones con timeout en el backend (`ACTION_TIMEOUT` = 20 s en la API;
+  snapshots de VM 40 s; layout 10 s; auditoría 3–4 s).
+
+### Backend → QEMU
+
+Cada VM arranca con:
+- discos qcow2 en `<lab_dir>/vms/<vm>/`;
+- un tap por NIC conectado al bridge del laboratorio;
+- `-qmp unix:<vm_dir>/qmp.sock` para snapshots y apagado ACPI;
+- `-vnc unix:<vm_dir>/vnc.sock`;
+- consola serial multiplexada en `<vm_dir>/qemu-serial.sock` y
+  `<vm_dir>/term.sock`, con log en `serial.log`.
+
+### Frontend → backend
+
+- REST JSON con cabecera `x-netlab-token` (o `?token=` en descargas y
+  WebSockets).
+- WebSockets para terminal del lab, terminal de router netns, shell del host,
+  consola serial de VM y proxy VNC.
+- Polling del estado cada 2 s; las ejecuciones de plugins se sondean mientras
+  la vista Plugins está activa.
+
+## Flujos principales
+
+### Crear un laboratorio
+
+1. `POST /api/labs {name}` → `LabManager` genera un id alfanumérico.
+2. Crea `<home>/labs/<id>/{vms,}`.
+3. Lanza el binario con `supervisor --lab <id> --socket ... --dir ...`
+   dentro de `unshare -Urnm`.
+4. El supervisor remonta `sysfs` en un mount namespace privado, levanta `lo`,
+   crea el bridge `lab0` y abre `control.sock` y `shell.sock`.
+5. El laboratorio se autoguarda en `lab.json`.
+
+### Arrancar una VM
+
+1. `POST /api/labs/{id}/vms/{name}/start` → `Request::StartVm`.
+2. El supervisor prepara taps esclavizados a los bridges de cada NIC
+   (o `-nic none` si `offline: true`).
+3. Si hay cloud-init, genera/inyecta el seed ISO `cidata` (solo lectura) antes
+   del arranque.
+4. Lanza QEMU desde el hilo persistente `qemu_spawner` con
+   `PR_SET_PDEATHSIG`, para que muera con el supervisor.
+5. Expone `term.sock` (serial) y `vnc.sock` (VNC).
+
+### Parar una VM
+
+- Por defecto (`force: false`): pide apagado ordenado por ACPI
+  (`system_powerdown` vía QMP), espera ~12 s, luego SIGTERM y ~4 s, y por
+  último SIGKILL.
+- Con `force: true`: mata QEMU sin esperar al invitado.
+
+### Destruir un laboratorio
+
+1. `DELETE /api/labs/{id}` cancela primero los jobs de plugins del lab.
+2. El supervisor detiene VMs y recursos, y limpia el uplink si existe.
+3. Se elimina el directorio del laboratorio (incluidos discos, logs y
+   capturas de plugins).
+
+### Reinicio del backend
+
+- Al arrancar, `LabManager::restore_saved` recorre `<home>/labs/*/lab.json`.
+- Recrea supervisores con el mismo id/nombre, topología L2, nodos lógicos,
+  cables, routers netns y posiciones.
+- Las VMs se restauran **detenidas** aunque estuvieran arrancadas; el uplink
+  debe reautorizarse (el nodo Internet y su cable sí se restauran).
+- Los `lab.json` de versión 1 (sin `logical`) se migran sintetizando nodos y
+  cables desde las NICs y bridges existentes.
+
+## Aislamiento y privilegios
+
+- El backend corre con los permisos del usuario del servicio (o del usuario en
+  desarrollo), sin privilegios de red en el host.
+- El supervisor vive en un user namespace donde uid 0 es el usuario real; es
+  root solo dentro de ese namespace, y está aislado en red por su netns.
+- Los QEMU se lanzan desde un hilo persistente con `PR_SET_PDEATHSIG` para no
+  sobrevivir al supervisor ni mantener vivo el netns.
+- El único proceso root real es `uplink-helper`, invocado con `sudo -n` y
+  autorizado por `/etc/sudoers.d/netlab-workstation` exclusivamente para ese
+  subcomando. Valida ser root, que el PID sea un supervisor de ese lab, el id
+  y el nombre de interfaz.
+- Los plugins se ejecutan **fuera** del netns, con los permisos del servicio,
+  sin shell y con grupo de procesos propio. Los directorios de plugins deben
+  ser de confianza.
+
+## Persistencia y arranque
+
+El estado vive en `<home>` (por defecto `~/.netlab-workstation` en desarrollo,
+`/home/netlab/.netlab-workstation` en el servicio):
+
+```
+<home>/
+├── session.token            # token vigente (0600)
+├── settings.json            # iso_dir + recent_isos
+├── isos/                    # directorio por defecto de ISOs si no se configura otro
+├── cache/wireshark-prefix/  # copia sin privilegios de wireshark/dumpcap
+├── topology-snapshots/<lab>/<name>.json
+└── labs/<id>/
+    ├── lab.json             # topología persistida (v2, 0600)
+    ├── control.sock         # control supervisor
+    ├── shell.sock           # shell del netns
+    ├── supervisor.pid
+    ├── supervisor.log
+    ├── plugin-output/wireshark/...
+    ├── routers/<name>/shell.sock
+    └── vms/<vm>/
+        ├── disk.qcow2
+        ├── serial.log
+        ├── term.sock / qemu-serial.sock
+        ├── qmp.sock
+        ├── vnc.sock
+        └── cloud-init/{user-data,meta-data,seed.iso}
+```
+
+## Decisiones de diseño clave
+
+| Tema | Decisión |
+|---|---|
+| Unidad de aislamiento | Un supervisor por lab en user+mount+net namespace |
+| Comunicación backend↔supervisor | Socket Unix, JSON por línea |
+| Red del lab | `ip` (netlink) dentro del netns y `sysfs` remontado |
+| Hipervisor | QEMU directo con `-accel kvm:tcg`, un tap por NIC |
+| Frontend | Un binario con assets embebidos; sin Node en ejecución |
+| Persistencia | Autoguardado `lab.json` v2 + restauración al arrancar |
+| Privilegios | Root solo en instalación y helper de uplink |
+| Auth | Loopback + token rotativo + CSRF + CSP + idle-expiry |
+| Extensiones | Plugins locales con manifiesto; MCP por stdio sobre la API |
+| Contenedores | Podman rootless **no incluido** (no aprobado) |
+
+Ver [05-modelo-datos.md](05-modelo-datos.md) para el detalle de los tipos y
+[06-supervisor-red.md](06-supervisor-red.md) para los mecanismos internos.

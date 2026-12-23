@@ -98,7 +98,7 @@ fn default_timeout() -> u64 {
 }
 
 /// Acción de plugin tal como la expone la API.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginActionInfo {
     pub id: String,
     pub label: String,
@@ -107,14 +107,14 @@ pub struct PluginActionInfo {
 }
 
 /// Resultado de comprobar un comando requerido en `PATH`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequirementInfo {
     pub name: String,
     pub found: bool,
 }
 
 /// Plugin descubierto y validado, con sus problemas de disponibilidad.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginInfo {
     pub id: String,
     pub name: String,
@@ -138,7 +138,7 @@ struct LoadedPlugin {
 }
 
 /// Ejecución de una acción de plugin, serializable tal cual para la API/UI.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginJob {
     pub id: String,
     pub plugin_id: String,

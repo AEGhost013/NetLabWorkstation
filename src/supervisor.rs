@@ -29,6 +29,12 @@ const MAX_EVENTS: usize = 120;
 const SERIAL_RING: usize = 64 * 1024;
 const MAX_NICS: usize = 8;
 
+/// Espera máxima a que el invitado se apague por ACPI (`system_powerdown`)
+/// tras sincronizar su disco, antes de recurrir a SIGTERM.
+const VM_ACPI_SHUTDOWN_WAIT: Duration = Duration::from_secs(12);
+/// Espera tras SIGTERM antes de matar QEMU con SIGKILL.
+const VM_TERM_WAIT: Duration = Duration::from_secs(4);
+
 /// Punto de entrada del supervisor de un laboratorio.
 ///
 /// Se ejecuta bajo `unshare -Urnm`, por lo que ya está dentro de un user
@@ -228,9 +234,9 @@ fn dispatch(s: &mut Sup, req: Request) -> (String, Result<Value>, bool) {
             let action = format!("del-link:{name}");
             (action, s.del_link(&name), false)
         }
-        Request::AddVm { spec } => {
+        Request::AddVm { spec, reuse_disk } => {
             let action = format!("vm-add:{}", spec.name);
-            (action, s.add_vm(spec), false)
+            (action, s.add_vm(spec, reuse_disk), false)
         }
         Request::StartVm { name } => {
             let action = format!("vm-start:{name}");
@@ -558,7 +564,7 @@ impl Sup {
 
     /// Valida y registra una VM: normaliza NICs/MACs, crea el disco qcow2 y el
     /// seed de cloud-init si procede, pero no la arranca.
-    fn add_vm(&mut self, spec: VmSpec) -> Result<Value> {
+    fn add_vm(&mut self, spec: VmSpec, reuse_disk: bool) -> Result<Value> {
         validate_vm_name(&spec.name)?;
         if self.vms.contains_key(&spec.name) {
             bail!("ya existe una VM llamada {}", spec.name);
@@ -581,29 +587,36 @@ impl Sup {
         if normalized.subtype.trim().is_empty() {
             normalized.subtype = "pc".into();
         }
-        if normalized.nics.is_empty() {
-            normalized.nics.push(NicSpec {
-                bridge: normalized.bridge.trim().to_string(),
-                mac: normalized.mac.take(),
-            });
-        }
-        if normalized.nics.len() > MAX_NICS {
-            bail!("máximo {MAX_NICS} NICs por VM");
-        }
-        let mut used_macs = HashSet::new();
-        for (i, nic) in normalized.nics.iter_mut().enumerate() {
-            nic.bridge = nic.bridge.trim().to_string();
-            if !nic.bridge.is_empty() && !link_exists(&nic.bridge) {
-                bail!("el bridge {} no existe", nic.bridge);
+        if normalized.offline {
+            // VM aislada: sin NICs ni taps; QEMU arranca con `-nic none`.
+            normalized.nics.clear();
+            normalized.bridge.clear();
+            normalized.mac = None;
+        } else {
+            if normalized.nics.is_empty() {
+                normalized.nics.push(NicSpec {
+                    bridge: normalized.bridge.trim().to_string(),
+                    mac: normalized.mac.take(),
+                });
             }
-            let mac = resolve_mac(nic.mac.as_deref(), &normalized.name, i)?;
-            if !used_macs.insert(mac.clone()) {
-                bail!("MAC duplicada en la VM: {mac}");
+            if normalized.nics.len() > MAX_NICS {
+                bail!("máximo {MAX_NICS} NICs por VM");
             }
-            nic.mac = Some(mac);
+            let mut used_macs = HashSet::new();
+            for (i, nic) in normalized.nics.iter_mut().enumerate() {
+                nic.bridge = nic.bridge.trim().to_string();
+                if !nic.bridge.is_empty() && !link_exists(&nic.bridge) {
+                    bail!("el bridge {} no existe", nic.bridge);
+                }
+                let mac = resolve_mac(nic.mac.as_deref(), &normalized.name, i)?;
+                if !used_macs.insert(mac.clone()) {
+                    bail!("MAC duplicada en la VM: {mac}");
+                }
+                nic.mac = Some(mac);
+            }
+            normalized.bridge = normalized.nics[0].bridge.clone();
+            normalized.mac = normalized.nics[0].mac.clone();
         }
-        normalized.bridge = normalized.nics[0].bridge.clone();
-        normalized.mac = normalized.nics[0].mac.clone();
 
         let iso = match normalized
             .iso
@@ -627,6 +640,13 @@ impl Sup {
         };
         normalized.iso = iso;
 
+        normalized.disk_image = normalized
+            .disk_image
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
         if let Some(ci) = normalized.cloud_init.as_mut() {
             normalize_cloud_init(ci)?;
         }
@@ -634,19 +654,39 @@ impl Sup {
         let vm_dir = self.dir.join("vms").join(&normalized.name);
         fs::create_dir_all(&vm_dir)?;
         let disk = vm_dir.join("disk.qcow2");
+        if disk.exists() && !reuse_disk {
+            bail!(
+                "ya existe un disco previo en {}; elimínalo o elige otro nombre de VM",
+                disk.display()
+            );
+        }
         if !disk.exists() {
-            let size = format!("{}G", normalized.disk_gb);
-            let out = Command::new("qemu-img")
-                .args(["create", "-f", "qcow2"])
-                .arg(&disk)
-                .arg(&size)
-                .output()
-                .context("ejecutando qemu-img")?;
-            if !out.status.success() {
-                bail!(
-                    "qemu-img falló: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                );
+            if let Some(image) = normalized.disk_image.clone() {
+                let src = PathBuf::from(&image);
+                if !src.is_file() {
+                    bail!("la imagen qcow2 no existe o no es un archivo: {image}");
+                }
+                validate_qcow2(&src)?;
+                let canon = src
+                    .canonicalize()
+                    .with_context(|| format!("resolviendo imagen qcow2 {image}"))?;
+                copy_qcow2_image(&canon, &disk)
+                    .with_context(|| format!("copiando la imagen qcow2 {image}"))?;
+                normalized.disk_image = Some(canon.to_string_lossy().to_string());
+            } else {
+                let size = format!("{}G", normalized.disk_gb);
+                let out = Command::new("qemu-img")
+                    .args(["create", "-f", "qcow2"])
+                    .arg(&disk)
+                    .arg(&size)
+                    .output()
+                    .context("ejecutando qemu-img")?;
+                if !out.status.success() {
+                    bail!(
+                        "qemu-img falló: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    );
+                }
             }
         }
 
@@ -844,12 +884,28 @@ impl Sup {
             .args(["-display", "none"])
             .args(["-no-user-config"]);
 
+        let alpine_tiny = rt
+            .spec
+            .cloud_init
+            .as_ref()
+            .and_then(|ci| ci.profile.as_deref())
+            == Some("alpine-tiny");
+        if rt.spec.offline || rt.nics.is_empty() {
+            cmd.args(["-nic", "none"]);
+        }
+
         if let Some(seed) = &rt.seed_iso {
             if rt.spec.cloud_init.is_some() && seed.exists() {
-                cmd.args([
-                    "-drive",
-                    &format!("file={},format=raw,if=virtio,readonly=on", seed.display()),
-                ]);
+                if alpine_tiny && rt.spec.iso.is_none() {
+                    // Tiny Cloud lee el seed desde el CD-ROM `cidata` igual que
+                    // la guía oficial de Alpine Cloud.
+                    cmd.arg("-cdrom").arg(seed);
+                } else {
+                    cmd.args([
+                        "-drive",
+                        &format!("file={},format=raw,if=virtio,readonly=on", seed.display()),
+                    ]);
+                }
             }
         }
 
@@ -1219,8 +1275,8 @@ impl Sup {
                 if subtype.is_empty() { "pc" } else { subtype },
             ),
         };
-        let mut ports = logical_ports(nic_count.max(1) as u32, true);
-        ports.truncate(nic_count.max(1));
+        let mut ports = logical_ports(nic_count as u32, true);
+        ports.truncate(nic_count);
         self.logical.nodes.push(LogicalNode {
             id,
             name: name.to_string(),
@@ -1398,6 +1454,8 @@ impl Sup {
                     mac: None,
                     nics: Vec::new(),
                     cloud_init: None,
+                    disk_image: None,
+                    offline: false,
                     role: String::new(),
                     subtype: String::new(),
                 });
@@ -1420,6 +1478,7 @@ impl Sup {
                 };
                 vm.bridge = String::new();
                 vm.mac = None;
+                vm.offline = false;
                 vm.nics = (0..ports)
                     .map(|_| NicSpec {
                         bridge: String::new(),
@@ -1427,7 +1486,7 @@ impl Sup {
                     })
                     .collect();
                 let iso = vm.iso.clone();
-                self.add_vm(vm)?;
+                self.add_vm(vm, false)?;
                 let id = format!("vm:{name}");
                 if let Some(n) = self.logical.nodes.iter_mut().find(|n| n.id == id) {
                     n.x = x;
@@ -1620,7 +1679,7 @@ impl Sup {
         }
         match node.backend {
             NodeBackend::Vm => {
-                self.del_vm(&node.ref_name, true)?;
+                self.del_vm(&node.ref_name, false)?;
             }
             NodeBackend::Bridge => {
                 if node.ref_name == "lab0" {
@@ -2814,7 +2873,7 @@ impl Sup {
                 Some(rt) => (rt.spec.role.clone(), rt.spec.subtype.clone()),
                 None => continue,
             };
-            let nic_count = self.vms.get(&name).map(|r| r.nics.len()).unwrap_or(1);
+            let nic_count = self.vms.get(&name).map(|r| r.nics.len()).unwrap_or(0);
             self.register_vm_node(&name, &role, &subtype, nic_count);
         }
         let bridges: Vec<String> = self.user_bridges.clone();
@@ -3076,10 +3135,84 @@ impl Sup {
         }
     }
 
+    /// Espera a que salgan las VMs indicadas hasta `timeout`, recogiendo las
+    /// que ya terminaron y limpiando sus recursos. Devuelve `true` si todas
+    /// salieron.
+    fn wait_vms_exit(&mut self, names: &[String], timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let mut alive = false;
+            for name in names {
+                let Some(rt) = self.vms.get_mut(name) else {
+                    continue;
+                };
+                let exited = match rt.child.as_mut() {
+                    Some(child) => matches!(child.try_wait(), Ok(Some(_))),
+                    None => continue,
+                };
+                if exited {
+                    rt.child = None;
+                    rt.pid = None;
+                    rt.cleanup_runtime();
+                } else {
+                    alive = true;
+                }
+            }
+            if !alive {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Apaga todas las VMs de forma ordenada: primero pide ACPI powerdown a
+    /// todas, espera a que el invitado sincronice y salga, y solo entonces
+    /// recurre a SIGTERM/SIGKILL para las que no respondan. Libera después
+    /// los routers netns.
     fn stop_all(&mut self) {
         let names: Vec<String> = self.vms.keys().cloned().collect();
-        for name in names {
-            let _ = self.stop_vm(&name, true);
+        for name in &names {
+            if let Some(rt) = self.vms.get(name) {
+                if rt.child.is_some() {
+                    let _ = rt.request_guest_powerdown();
+                }
+            }
+        }
+        if !self.wait_vms_exit(&names, VM_ACPI_SHUTDOWN_WAIT) {
+            for name in &names {
+                if let Some(rt) = self.vms.get(name) {
+                    if rt.child.is_some() {
+                        if let Some(pid) = rt.pid {
+                            unsafe {
+                                libc::kill(pid as i32, libc::SIGTERM);
+                            }
+                        }
+                    }
+                }
+            }
+            if !self.wait_vms_exit(&names, VM_TERM_WAIT) {
+                for name in &names {
+                    if let Some(rt) = self.vms.get_mut(name) {
+                        if let Some(mut child) = rt.child.take() {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                        }
+                    }
+                }
+            }
+        }
+        for name in &names {
+            if let Some(rt) = self.vms.get_mut(name) {
+                if let Some(mut child) = rt.child.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                rt.pid = None;
+                rt.cleanup_runtime();
+            }
         }
         for (_, mut rt) in self.routers.drain() {
             let _ = rt.child.kill();
@@ -3168,30 +3301,52 @@ impl VmRuntime {
         let _ = fs::remove_file(&self.qmp_sock);
     }
 
-    /// Detiene QEMU (SIGTERM o SIGKILL directo) esperando hasta 6 s y limpia
-    /// los recursos de red y sockets.
+    /// Espera a que QEMU termine hasta `timeout`; devuelve `true` si salió.
+    fn wait_child(child: &mut Child, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => return true,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// Pide al invitado un apagado ordenado por ACPI (QMP `system_powerdown`).
+    /// El invitado sincroniza archivos y configuración antes de apagarse.
+    /// Devuelve `true` si la petición se envió.
+    fn request_guest_powerdown(&self) -> bool {
+        if !self.qmp_sock.exists() {
+            return false;
+        }
+        qmp_command(&self.qmp_sock, "system_powerdown", None).is_ok()
+    }
+
+    /// Detiene QEMU. Sin `force` intenta primero un apagado ordenado por ACPI
+    /// (el invitado sincroniza archivos y configuraciones), luego SIGTERM y
+    /// por último SIGKILL; con `force` mata directamente. Limpia los recursos
+    /// de red y sockets al terminar.
     fn stop_process(&mut self, force: bool) {
         if let Some(mut child) = self.child.take() {
-            let pid = child.id() as i32;
             if force {
                 let _ = child.kill();
-            } else {
-                unsafe {
-                    libc::kill(pid, libc::SIGTERM);
+                let _ = child.wait();
+            } else if child.try_wait().ok().flatten().is_none() {
+                let pid = child.id() as i32;
+                let mut exited = self.request_guest_powerdown()
+                    && VmRuntime::wait_child(&mut child, VM_ACPI_SHUTDOWN_WAIT);
+                if !exited {
+                    unsafe {
+                        libc::kill(pid, libc::SIGTERM);
+                    }
+                    exited = VmRuntime::wait_child(&mut child, VM_TERM_WAIT);
                 }
-            }
-            let deadline = Instant::now() + Duration::from_secs(6);
-            loop {
-                match child.try_wait() {
-                    Ok(Some(_)) => break,
-                    Ok(None) if Instant::now() < deadline => {
-                        std::thread::sleep(Duration::from_millis(120));
-                    }
-                    _ => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break;
-                    }
+                if !exited {
+                    let _ = child.kill();
+                    let _ = child.wait();
                 }
             }
         }
@@ -3242,6 +3397,13 @@ impl VmRuntime {
             error: self.error.clone(),
             nics,
             cloud_init: self.spec.cloud_init.is_some(),
+            cloud_init_profile: self
+                .spec
+                .cloud_init
+                .as_ref()
+                .and_then(|ci| ci.profile.clone()),
+            disk_image: self.spec.disk_image.clone(),
+            offline: self.spec.offline,
             vnc: running && self.vnc_sock.exists(),
             role: self.spec.role.clone(),
             subtype: self.spec.subtype.clone(),
@@ -3689,6 +3851,56 @@ fn normalize_cloud_init(ci: &mut CloudInit) -> Result<()> {
             bail!("clave SSH cloud-init inválida (una sola línea, sin caracteres de control)");
         }
     }
+    let profile = ci
+        .profile
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    ci.profile = match profile.as_str() {
+        "" | "cloud-init" | "cloudinit" | "generic" => None,
+        "alpine" | "alpine-tiny" | "tiny" => Some("alpine-tiny".into()),
+        other => bail!("perfil cloud-init desconocido: {other}"),
+    };
+    if ci.profile.as_deref() == Some("alpine-tiny") && ci.password.is_none() {
+        bail!("Alpine Tiny Cloud necesita una contraseña para root y alpine");
+    }
+    Ok(())
+}
+
+/// Comprueba la firma qcow2 (`QFI\xfb`) de un archivo regular antes de usarlo
+/// como disco base; no modifica el archivo.
+fn validate_qcow2(path: &Path) -> Result<()> {
+    let mut file =
+        std::fs::File::open(path).with_context(|| format!("abriendo {}", path.display()))?;
+    let mut magic = [0u8; 4];
+    std::io::Read::read_exact(&mut file, &mut magic)
+        .with_context(|| format!("leyendo cabecera de {}", path.display()))?;
+    if &magic != b"QFI\xfb" {
+        bail!("el archivo no es un disco qcow2 válido: {}", path.display());
+    }
+    Ok(())
+}
+
+/// Convierte la imagen qcow2 `src` en el disco `dst` de la VM (qcow2 plano y
+/// autocontenido) de forma atómica mediante un temporal. El original no se toca.
+fn copy_qcow2_image(src: &Path, dst: &Path) -> Result<()> {
+    let tmp = dst.with_extension("qcow2.import");
+    let _ = fs::remove_file(&tmp);
+    let out = Command::new("qemu-img")
+        .args(["convert", "-O", "qcow2"])
+        .arg(src)
+        .arg(&tmp)
+        .output()
+        .context("ejecutando qemu-img convert")?;
+    if !out.status.success() {
+        let _ = fs::remove_file(&tmp);
+        bail!(
+            "qemu-img convert falló: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    fs::rename(&tmp, dst).with_context(|| format!("renombrando {}", dst.display()))?;
     Ok(())
 }
 
@@ -3697,32 +3909,103 @@ fn json_str(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
 }
 
+/// Genera un hash SHA-512 crypt (`$6$...`) para `password` usando `openssl
+/// passwd -6`; la contraseña se pasa por `stdin` para no exponerla en la línea
+/// de comandos. Requiere `openssl` en PATH.
+fn sha512_crypt_hash(password: &str, tag: &str) -> Result<String> {
+    use std::io::Write as _;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let salt = format!(
+        "{:016x}",
+        fnv1a(format!("{tag}:{password}:{nanos}:{}", std::process::id()).as_bytes())
+    );
+    let mut child = Command::new("openssl")
+        .args(["passwd", "-6", "-salt", &salt, "-stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("ejecutando openssl (necesario para Alpine Tiny Cloud)")?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(password.as_bytes())
+            .context("enviando contraseña a openssl")?;
+    }
+    let out = child
+        .wait_with_output()
+        .context("esperando a openssl passwd")?;
+    let hash = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || !hash.starts_with("$6$") || hash.len() < 20 {
+        bail!(
+            "openssl passwd -6 falló generando el hash de contraseña: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(hash)
+}
+
 /// Genera el seed ISO de cloud-init (user-data + meta-data) con `xorriso` y
-/// devuelve su ruta. Requiere `xorriso` en PATH.
+/// devuelve su ruta. Requiere `xorriso` y, para Alpine Tiny Cloud, `openssl`.
 fn build_cloud_init(vm_dir: &Path, ci: &CloudInit, vm: &str) -> Result<PathBuf> {
     let dir = vm_dir.join("cloud-init");
     fs::create_dir_all(&dir)?;
+    let alpine_tiny = ci.profile.as_deref() == Some("alpine-tiny");
     let mut user_data = String::new();
-    user_data.push_str("#cloud-config\n");
-    user_data.push_str(&format!("hostname: {}\n", json_str(vm)));
-    user_data.push_str("manage_etc_hosts: true\n");
-    user_data.push_str("ssh_pwauth: true\n");
-    user_data.push_str("users:\n");
-    user_data.push_str(&format!("  - name: {}\n", json_str(&ci.user)));
-    user_data.push_str("    shell: /bin/bash\n");
-    user_data.push_str("    lock_passwd: false\n");
-    user_data.push_str("    sudo: ALL=(ALL) NOPASSWD:ALL\n");
-    if let Some(pw) = ci.password.as_deref().filter(|s| !s.is_empty()) {
-        user_data.push_str(&format!("    plain_text_passwd: {}\n", json_str(pw)));
-    }
-    if let Some(key) = ci
-        .ssh_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        user_data.push_str("    ssh_authorized_keys:\n");
-        user_data.push_str(&format!("      - {}\n", json_str(key)));
+    if alpine_tiny {
+        // Tiny Cloud (Alpine Cloud `tiny`) no implementa `chpasswd`: solo
+        // aplica `users[].hashed_passwd` con `lock_passwd: false`. Generamos
+        // hashes SHA-512 crypt y los inyectamos para root y alpine.
+        let pw = ci
+            .password
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .context("Alpine Tiny Cloud necesita una contraseña")?;
+        let hash = sha512_crypt_hash(pw, vm)?;
+        user_data.push_str("#cloud-config\n");
+        user_data.push_str("users:\n");
+        for user in ["root", "alpine"] {
+            user_data.push_str(&format!("  - name: {user}\n"));
+            user_data.push_str(&format!("    hashed_passwd: {}\n", json_str(&hash)));
+            user_data.push_str("    lock_passwd: false\n");
+        }
+        user_data.push_str("ssh_pwauth: true\n");
+    } else {
+        let pw = ci.password.as_deref().filter(|s| !s.is_empty());
+        user_data.push_str("#cloud-config\n");
+        user_data.push_str(&format!("hostname: {}\n", json_str(vm)));
+        user_data.push_str("manage_etc_hosts: true\n");
+        user_data.push_str("ssh_pwauth: true\n");
+        let user = ci.user.trim();
+        if user == "root" {
+            // cloud-init bloquea el login de root por SSH por defecto.
+            user_data.push_str("disable_root: false\n");
+        }
+        user_data.push_str("users:\n");
+        user_data.push_str(&format!("  - name: {}\n", json_str(user)));
+        user_data.push_str("    shell: /bin/bash\n");
+        user_data.push_str("    lock_passwd: false\n");
+        user_data.push_str("    sudo: ALL=(ALL) NOPASSWD:ALL\n");
+        // Emitimos siempre el hash SHA-512 (`hashed_passwd`) en lugar de
+        // `plain_text_passwd`: funciona en cloud-init estándar (Debian/Ubuntu)
+        // y también en implementaciones mínimas que solo aplican hashes.
+        // `plain_text_passwd` lo ignoran algunas imágenes (p. ej. Tiny Cloud).
+        if let Some(pw) = pw {
+            let hash = sha512_crypt_hash(pw, vm)?;
+            user_data.push_str(&format!("    hashed_passwd: {}\n", json_str(&hash)));
+        }
+        if let Some(key) = ci
+            .ssh_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            user_data.push_str("    ssh_authorized_keys:\n");
+            user_data.push_str(&format!("      - {}\n", json_str(key)));
+        }
     }
     fs::write(dir.join("user-data"), &user_data)?;
     let meta = format!(
@@ -4409,5 +4692,73 @@ mod tests {
             Some(&["192.168.50.10".to_string()][..])
         );
         assert!(parse_neighbor_ips("no-json").is_empty());
+    }
+
+    #[test]
+    fn alpine_tiny_cloud_init_genera_seed_sin_red() {
+        let dir = std::env::temp_dir().join(format!("netlab-ci-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let ci = CloudInit {
+            user: "alpine".into(),
+            password: Some("tupassword".into()),
+            ssh_key: None,
+            profile: Some("alpine-tiny".into()),
+        };
+        let iso = build_cloud_init(&dir, &ci, "alpine-vm").unwrap();
+        assert!(iso.is_file());
+        let user_data = fs::read_to_string(dir.join("cloud-init/user-data")).unwrap();
+        assert!(user_data.contains("users:"));
+        assert!(user_data.contains("name: root"));
+        assert!(user_data.contains("name: alpine"));
+        assert!(user_data.contains("hashed_passwd: \"$6$"));
+        assert!(user_data.contains("lock_passwd: false"));
+        assert!(!user_data.contains("chpasswd:"));
+        assert!(user_data.contains("ssh_pwauth: true"));
+        let meta = fs::read_to_string(dir.join("cloud-init/meta-data")).unwrap();
+        assert!(meta.contains("local-hostname: \"alpine-vm\""));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normaliza_perfil_y_exige_password_en_alpine_tiny() {
+        let mut ok = CloudInit {
+            user: "alpine".into(),
+            password: Some("secreto".into()),
+            ssh_key: None,
+            profile: Some("ALPINE".into()),
+        };
+        normalize_cloud_init(&mut ok).unwrap();
+        assert_eq!(ok.profile.as_deref(), Some("alpine-tiny"));
+
+        let mut bad = CloudInit {
+            user: "alpine".into(),
+            password: None,
+            ssh_key: None,
+            profile: Some("alpine-tiny".into()),
+        };
+        assert!(normalize_cloud_init(&mut bad).is_err());
+
+        let mut unknown = CloudInit {
+            user: "netlab".into(),
+            password: None,
+            ssh_key: None,
+            profile: Some("otro".into()),
+        };
+        assert!(normalize_cloud_init(&mut unknown).is_err());
+    }
+
+    #[test]
+    fn valida_firma_qcow2() {
+        let dir = std::env::temp_dir().join(format!("netlab-qcow-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.qcow2");
+        let bad = dir.join("bad.qcow2");
+        fs::write(&good, b"QFI\xfbresto").unwrap();
+        fs::write(&bad, b"no-es-qcow2").unwrap();
+        assert!(validate_qcow2(&good).is_ok());
+        assert!(validate_qcow2(&bad).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

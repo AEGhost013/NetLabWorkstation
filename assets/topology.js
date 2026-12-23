@@ -362,7 +362,7 @@
         return;
       }
       const running = vm.state === 'running';
-      const nics = (vm.nics && vm.nics.length) ? vm.nics : [{ index: 0, bridge: vm.bridge, tap: vm.tap, mac: vm.mac }];
+      const nics = vm.offline ? [] : ((vm.nics && vm.nics.length) ? vm.nics : [{ index: 0, bridge: vm.bridge, tap: vm.tap, mac: vm.mac }]);
       const lnode = (data.logical?.nodes || []).find((n) => n.id === `vm:${vm.name}`);
       const nicRows = nics.map((nic, i) => {
         const live = NL.findIface(nic.tap);
@@ -374,7 +374,7 @@
             <strong>NIC ${i}</strong>
             <span class="mono" title="MAC">${esc(nic.mac || '—')}</span>
             <span class="mono muted" title="tap">${esc(nic.tap || '—')}</span>
-            ${live ? `<span class="badge ${esc(live.state)}">${esc(live.state)}</span>` : ''}
+            ${live ? `<span class="badge ${esc(live.state)}" title="${esc(live.state)}">${esc(NL.stateLabel(live.state))}</span>` : ''}
           </div>
           <div class="nic-net">
             <span class="port-net-label">IP</span>
@@ -389,14 +389,15 @@
       body.innerHTML = `
         <div class="insp-header">
           <div class="insp-icon vm">${ICONS.vm}</div>
-          <div class="insp-title"><h4>${esc(vm.name)}</h4><span>Máquina virtual · ${esc(vm.state)}</span></div>
+          <div class="insp-title"><h4>${esc(vm.name)}</h4><span>Máquina virtual · ${esc(NL.stateLabel(vm.state))}</span></div>
         </div>
         <dl class="kv">
-          <dt>Estado</dt><dd><span class="badge ${esc(vm.state)}">${esc(vm.state)}</span></dd>
+          <dt>Estado</dt><dd><span class="badge ${esc(vm.state)}" title="${esc(vm.state)}">${esc(NL.stateLabel(vm.state))}</span></dd>
           <dt>Recursos</dt><dd>${vm.memory_mb} MiB · ${vm.cpus} vCPU · ${vm.disk_gb} GiB</dd>
-          <dt>Disco</dt><dd title="${esc(vm.disk)}">${esc(NL.baseName(vm.disk))}</dd>
-          <dt>ISO</dt><dd title="${esc(vm.iso || '')}">${esc(vm.iso ? NL.baseName(vm.iso) : '—')}</dd>
-          <dt>Cloud-init</dt><dd>${vm.cloud_init ? 'seed NoCloud activo' : '—'}</dd>
+          <dt>Disco</dt><dd title="${esc(vm.disk_image || vm.disk)}">${vm.disk_image ? `${esc(NL.baseName(vm.disk_image))} (copiada)` : esc(NL.baseName(vm.disk))}</dd>
+          <dt>ISO</dt><dd title="${esc(vm.iso || 'Sin ISO de arranque')}">${vm.iso ? esc(NL.baseName(vm.iso)) : '<span class="muted">sin ISO</span>'}</dd>
+          <dt>Red</dt><dd>${vm.offline ? 'aislada (-nic none)' : `${(vm.nics || []).length} NIC(s)`}</dd>
+          <dt>Cloud-init</dt><dd>${vm.cloud_init ? (vm.cloud_init_profile === 'alpine-tiny' ? 'Alpine Tiny Cloud (offline)' : 'seed NoCloud activo') : '—'}</dd>
           <dt>PID</dt><dd>${vm.pid ?? '—'}</dd>
           <dt>Consolas</dt><dd>serial ${running ? '● viva' : '○ detenida'} · VNC ${vm.vnc ? '● activo' : '○ no disponible'}</dd>
         </dl>
@@ -411,21 +412,14 @@
             <button class="btn btn-ghost btn-sm" data-action="vm-serial" data-name="${esc(vm.name)}" ${running ? '' : 'disabled title="Inicia la VM para abrir la consola serial"'}>Consola serial</button>
             <button class="btn btn-ghost btn-sm" data-action="vm-vnc" data-name="${esc(vm.name)}" ${running && vm.vnc ? '' : 'disabled title="Inicia la VM para abrir VNC"'}>Pantalla VNC</button>
             <button class="btn btn-ghost btn-sm" data-action="vm-snapshots" data-name="${esc(vm.name)}">Instantáneas</button>
+            <button class="btn btn-ghost btn-sm" data-action="vm-iso" data-name="${esc(vm.name)}" ${running ? 'disabled title="Detén la VM para cambiar la ISO"' : ''}>Cambiar ISO</button>
             <button class="btn btn-danger btn-sm" data-action="vm-delete" data-name="${esc(vm.name)}">Eliminar</button>
           </div>
         </div>
         <div class="insp-section">
-          <h5>Red · ${nics.length} NIC${nics.length === 1 ? '' : 's'}</h5>
+          <h5>Red · ${vm.offline ? 'sin NICs (-nic none)' : `${nics.length} NIC${nics.length === 1 ? '' : 's'}`}</h5>
           <div class="nic-list">${nicRows}</div>
-          <p class="form-hint">«Mover» reasigna el tap de esa NIC a otro bridge en caliente. Cada NIC conserva su MAC. La IP del invitado se muestra cuando el host la observa por ARP/NDP o en el tap.</p>
-        </div>
-        <div class="insp-section">
-          <h5>ISO de arranque</h5>
-          <div class="field-row">
-            <select id="inspIsoSelect" ${running ? 'disabled' : ''}>${NL.isoOptions(vm.iso)}</select>
-            <button class="btn btn-ghost btn-sm" data-action="insp-iso" data-name="${esc(vm.name)}" ${running ? 'disabled' : ''}>Aplicar</button>
-          </div>
-          <p class="form-hint">${running ? 'Detén la VM para cambiar la ISO.' : 'El desplegable incluye recientes y el directorio configurado en Ajustes.'}</p>
+          <p class="form-hint">${vm.offline ? 'VM aislada: QEMU arranca con -nic none y no tiene interfaces de red.' : '«Mover» reasigna el tap de esa NIC a otro bridge en caliente. Cada NIC conserva su MAC. La IP del invitado se muestra cuando el host la observa por ARP/NDP o en el tap.'}</p>
         </div>
         <div class="insp-section">
           <h5>Backup del disco</h5>
@@ -452,10 +446,10 @@
       body.innerHTML = `
         <div class="insp-header">
           <div class="insp-icon">${ICONS.bridge}</div>
-          <div class="insp-title"><h4>${esc(br.name)}</h4><span>Bridge L2 · ${esc(br.state)}</span></div>
+          <div class="insp-title"><h4>${esc(br.name)}</h4><span>Bridge L2 · ${esc(NL.stateLabel(br.state))}</span></div>
         </div>
         <dl class="kv">
-          <dt>Estado</dt><dd><span class="badge ${esc(br.state)}">${esc(br.state)}</span></dd>
+          <dt>Estado</dt><dd><span class="badge ${esc(br.state)}" title="${esc(br.state)}">${esc(NL.stateLabel(br.state))}</span></dd>
           <dt>MAC</dt><dd>${esc(brIface?.mac || '—')}</dd>
           <dt>Direcciones</dt><dd>${brIps.length ? esc(brIps.join(', ')) : '—'}</dd>
           <dt>Puertos</dt><dd>${br.ports.length ? esc(br.ports.join(', ')) : '—'}</dd>
@@ -485,7 +479,7 @@
           <div class="insp-title"><h4>${esc(iface.name)}</h4><span>Interfaz · ${esc(iface.kind)}</span></div>
         </div>
         <dl class="kv">
-          <dt>Estado</dt><dd><span class="badge ${esc(iface.state)}">${esc(iface.state)}</span></dd>
+          <dt>Estado</dt><dd><span class="badge ${esc(iface.state)}" title="${esc(iface.state)}">${esc(NL.stateLabel(iface.state))}</span></dd>
           <dt>Tipo</dt><dd>${esc(iface.kind)}</dd>
           <dt>Master</dt><dd>${esc(iface.master || '—')}</dd>
           <dt>MAC</dt><dd>${esc(iface.mac || '—')}</dd>

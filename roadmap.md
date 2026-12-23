@@ -222,7 +222,9 @@ Criterios de aceptación del MVP:
       (nodo uplink autorizado, presente desde el inicio).
 - [x] Cableado puerto a puerto por arrastre o clic origen→destino; cada cable se
       materializa con tap/bridge, veth, veth movido a netns o bridge auxiliar
-      (`nlaux…`) cuando un extremo es VM o Internet; limpieza al desconectar/borrar.
+      (`nlaux…`) cuando un extremo es VM o Internet; limpieza al eliminar un cable
+  (desde el inspector del cable, el puerto conectado o la tecla Supr, con confirmación)
+  o al borrar un nodo.
 - [x] Router netns con shell interactivo por WebSocket dentro de su netns y
       configuración de IPv4 por puerto, forwarding, ruta por defecto y NAT opcional.
 - [x] Uplink autorizado en modo L2 (`--l2`): sin IP ni ruta impuestas en el lab; el
@@ -235,9 +237,29 @@ Criterios de aceptación del MVP:
       instantáneas de topología y síntesis compatible de lab.json v1.
 - [x] API REST/WS, herramientas MCP, modales/acciones en español, tests unitarios e
       integración E2E del ciclo completo (nodos, cables, router, layout, restauración).
-- [x] Inspector enriquecido: cambio de ISO de la VM desde la vista Lógica (además de
-      «Bajo el capó») y telemetría de red por puerto/nodo (MAC e IP observadas en el
-      netns del lab y en los routers netns; `LogicalPort.mac` y `LogicalPort.addresses`).
+- [x] Inspector enriquecido: acción «Cambiar ISO» (modal) en las vistas Lógica y
+      Bajo el capó, estados en español y telemetría de red por puerto/nodo (MAC e IP
+      observadas en el netns del lab y en los routers netns; `LogicalPort.mac` y
+      `LogicalPort.addresses`).
+
+- [x] Imágenes qcow2 propias para VMs cloud: Alpine Cloud `tiny` offline con copia del
+      qcow2 base, seed `cidata` (`hashed_passwd` SHA-512 para root/alpine, `lock_passwd: false`, `ssh_pwauth`) en CD-ROM y
+      arranque sin NICs (`-nic none`); listado de `*.qcow2` en el directorio de ISOs.
+- [x] Persistencia con apagado ordenado: *Detener* y el cierre del backend piden
+      `system_powerdown` por ACPI para que el invitado sincronice archivos y
+      configuración antes de salir, con SIGTERM/SIGKILL de respaldo.
+
+## Fase 3.7 — Frontend nativo alternativo (implementado)
+
+- [x] Subcomando `gui` con egui/eframe 0.38 (`glow`, X11/Wayland) en el mismo binario.
+- [x] Cliente de la misma API REST/WebSocket con token de `<home>/session.token` y
+      reintento tras 401; backend embebido con `run_until` y apagado ordenado, o
+      conexión a un `serve` existente (`--connect-only`).
+- [x] Vistas nativas: labs, topología lógica interactiva (arrastre, cableado, inspector,
+      router netns), VMs/snapshots, red L2, terminales WebSocket (lab/host/routers/serial),
+      auditoría, plugins y ajustes/preflight; confirmaciones en acciones destructivas.
+- [ ] Paridad total con la UI web (VNC/noVNC, vista «Bajo el capó», subida de ISOs y
+      discos) y emulador de terminal completo.
 
 ## No objetivos
 

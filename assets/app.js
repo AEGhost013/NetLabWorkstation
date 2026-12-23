@@ -319,8 +319,8 @@
           master || 'sin master'
         );
       }
-      case 'cable-disconnect':
-        return NL.disconnectCable(el.dataset.id || '');
+      case 'cable-delete':
+        return NL.confirmDeleteCable(el.dataset.id || '');
       case 'node-delete':
         return NL.confirmDeleteNode(el.dataset.node || '');
       case 'node-port-add':
@@ -344,19 +344,8 @@
         }
         return withButton(el, () => api(`${vmUrl}/attach`, { method: 'POST', body: { bridge, nic } }), `NIC ${nic} de ${name} movida`, `→ ${bridge}`);
       }
-      case 'insp-iso': {
-        const select = $('#inspIsoSelect');
-        const iso = select ? select.value : '';
-        return withButton(
-          el,
-          async () => {
-            await api(`${vmUrl}/iso`, { method: 'POST', body: { iso: iso || null } });
-            await NL.refreshIsos();
-          },
-          iso ? 'ISO actualizada' : 'ISO retirada',
-          iso ? NL.baseName(iso) : name
-        );
-      }
+      case 'vm-iso':
+        return NL.openIsoModal(name);
       case 'snap-restore': {
         const snap = el.dataset.snap;
         const vm = el.dataset.vm;
@@ -432,7 +421,7 @@
       const logical = state.canvas === 'logical';
       const portEl = logical ? e.target.closest('.topo-port') : null;
       const nodeEl = e.target.closest('.topo-node');
-      const cableEl = logical ? e.target.closest('.topo-cable') : null;
+      const cableEl = logical ? e.target.closest('.topo-cable, .topo-cable-hit') : null;
       let mode = 'pan';
       let node = null;
       let port = null;
@@ -782,6 +771,13 @@
     $('#sidebarBackdrop')?.addEventListener('click', () => closeSidebar({ restoreFocus: true }));
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') closeSidebar({ restoreFocus: true });
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+      if ($('#modalRoot')?.firstChild) return;
+      const tag = e.target?.tagName || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
+      if (state.canvas !== 'logical' || state.selected?.kind !== 'cable') return;
+      e.preventDefault();
+      NL.confirmDeleteCable(state.selected.id);
     });
     // El menú lateral se cierra al elegir un laboratorio en móvil.
     $('#labList')?.addEventListener('click', () => closeSidebar());
@@ -812,6 +808,22 @@
     $('#preflightBtn').addEventListener('click', () => NL.loadPreflight());
     $('#isoDirSaveBtn').addEventListener('click', () => saveSettings(false));
     $('#isoDirClearBtn').addEventListener('click', () => saveSettings(true));
+    $('#isoUploadBtn').addEventListener('click', () => {
+      const input = $('#isoUploadInput');
+      input.value = '';
+      input.click();
+    });
+    $('#isoUploadInput').addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (file) await NL.uploadIso(file, null);
+    });
+    document.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-iso-upload]');
+      if (!btn || btn.disabled) return;
+      e.preventDefault();
+      NL.pickIsoFor(btn.dataset.isoUpload);
+    });
     $('#isoDirInput').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();

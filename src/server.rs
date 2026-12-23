@@ -19,6 +19,7 @@ use crate::auth::Auth;
 use crate::manager::LabManager;
 use crate::plugins::{JobContext, PluginManager};
 use crate::protocol::*;
+use anyhow::bail;
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request as HttpRequest, State};
@@ -78,6 +79,21 @@ type ApiResult<T> = Result<T, ApiError>;
 /// Arranca el servidor HTTP en `127.0.0.1:<port>` y espera hasta recibir
 /// Ctrl+C/SIGTERM. Antes de salir cancela las ejecuciones de plugins en curso.
 pub async fn run(manager: Arc<LabManager>, auth: Arc<Auth>, port: u16) -> anyhow::Result<()> {
+    run_until(manager, auth, port, shutdown_signal()).await
+}
+
+/// Igual que [`run`], pero el cierre ordenado lo dispara el futuro `shutdown`
+/// (lo usa el frontend nativo para apagar el backend embebido al cerrar la
+/// ventana). Cancela plugins al terminar y devuelve el error de Axum si lo hay.
+pub async fn run_until<F>(
+    manager: Arc<LabManager>,
+    auth: Arc<Auth>,
+    port: u16,
+    shutdown: F,
+) -> anyhow::Result<()>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
     let plugins = Arc::new(PluginManager::new(manager.home_path()));
     let state = Arc::new(AppState {
         manager,
@@ -96,7 +112,7 @@ pub async fn run(manager: Arc<LabManager>, auth: Arc<Auth>, port: u16) -> anyhow
     println!();
 
     let result = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(shutdown)
         .await;
     plugins.shutdown_all();
     result?;
@@ -108,6 +124,7 @@ fn router(state: Arc<AppState>) -> Router {
     let disk_route = get(download_disk)
         .put(upload_disk)
         .layer(DefaultBodyLimit::disable());
+    let iso_upload_route = post(upload_iso).layer(DefaultBodyLimit::disable());
 
     Router::new()
         .route("/", get(index_page))
@@ -116,6 +133,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/preflight", get(preflight))
         .route("/api/settings", get(get_settings).post(set_settings))
         .route("/api/isos", get(get_isos))
+        .route("/api/isos/upload", iso_upload_route)
         .route("/api/plugins", get(list_plugins))
         .route("/api/plugins/jobs", get(list_plugin_jobs))
         .route("/api/plugins/jobs/{job_id}", get(get_plugin_job))
@@ -442,6 +460,104 @@ async fn set_settings(
 async fn get_isos(State(app): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
     let listing = app.manager.iso_listing().await;
     Ok(Json(serde_json::to_value(listing)?))
+}
+
+/// Extensiones admitidas al subir imágenes al directorio de ISOs.
+const ISO_UPLOAD_EXTS: [&str; 3] = ["iso", "img", "qcow2"];
+/// Límite de tamaño por subida (64 GiB), aplicado mientras se escribe a disco.
+const ISO_UPLOAD_MAX: u64 = 64 * 1024 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct IsoUploadQuery {
+    name: String,
+    #[serde(default)]
+    overwrite: bool,
+}
+
+/// Valida el nombre de archivo de una subida: un único componente sin rutas,
+/// sin punto inicial y con extensión de ISO o imagen qcow2.
+fn iso_upload_name(raw: &str) -> anyhow::Result<String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        bail!("indica un nombre de archivo");
+    }
+    if name.len() > 160 {
+        bail!("nombre de archivo demasiado largo");
+    }
+    if name.starts_with('.') || name.contains('/') || name.contains('\\') || name.contains('\0') {
+        bail!("nombre de archivo inválido: {raw}");
+    }
+    let ext = std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    if !ISO_UPLOAD_EXTS.iter().any(|x| x.eq_ignore_ascii_case(ext)) {
+        bail!("extensión no admitida (usa .iso, .img o .qcow2)");
+    }
+    Ok(name.to_string())
+}
+
+/// Sube una ISO o imagen qcow2 al directorio de ISOs configurado.
+/// `POST /api/isos/upload?name=<archivo>[&overwrite=true]` con el contenido
+/// binario como cuerpo. Se escribe en un temporal `.upload` y se renombra al
+/// terminar; los `.qcow2` deben empezar por la firma QFI\xfb.
+async fn upload_iso(
+    State(app): State<Arc<AppState>>,
+    Query(query): Query<IsoUploadQuery>,
+    body: Body,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    let name = iso_upload_name(&query.name)?;
+    let dir = app.manager.ensure_iso_dir().await?;
+    let target = dir.join(&name);
+    if target.exists() && !query.overwrite {
+        return Err(anyhow::anyhow!(
+            "ya existe {name} en el directorio de ISOs (usa overwrite para reemplazarla)"
+        )
+        .into());
+    }
+    let is_qcow2 = name.to_ascii_lowercase().ends_with(".qcow2");
+    let tmp = dir.join(format!(".{name}.upload"));
+    let _ = tokio::fs::remove_file(&tmp).await;
+    let mut file = tokio::fs::File::create(&tmp)
+        .await
+        .map_err(|e| anyhow::anyhow!("creando temporal en {}: {e}", dir.display()))?;
+    let mut stream = body.into_data_stream();
+    let mut total: u64 = 0;
+    let mut header = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| anyhow::anyhow!("subiendo imagen: {e}"))?;
+        if header.len() < 4 {
+            let need = (4 - header.len()).min(chunk.len());
+            header.extend_from_slice(&chunk[..need]);
+        }
+        total += chunk.len() as u64;
+        if total > ISO_UPLOAD_MAX {
+            drop(file);
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(anyhow::anyhow!("la imagen supera el máximo permitido (64 GiB)").into());
+        }
+        if let Err(e) = file.write_all(&chunk).await {
+            drop(file);
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(anyhow::anyhow!("escribiendo imagen: {e}").into());
+        }
+    }
+    file.flush().await.ok();
+    drop(file);
+    if is_qcow2 && header != b"QFI\xfb" {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(anyhow::anyhow!("el archivo no es una imagen qcow2 válida").into());
+    }
+    if let Err(e) = tokio::fs::rename(&tmp, &target).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(anyhow::anyhow!("guardando {name}: {e}").into());
+    }
+    Ok(Json(json!({
+        "name": name,
+        "path": target.to_string_lossy(),
+        "size": total,
+    })))
 }
 
 /* ---------------- plugins de integración ---------------- */
@@ -1062,7 +1178,14 @@ async fn add_vm(
     let iso = spec.iso.clone();
     let value = app
         .manager
-        .request(&id, Request::AddVm { spec }, ACTION_TIMEOUT)
+        .request(
+            &id,
+            Request::AddVm {
+                spec,
+                reuse_disk: false,
+            },
+            ACTION_TIMEOUT,
+        )
         .await?;
     if let Some(iso) = iso.filter(|s| !s.trim().is_empty()) {
         if let Some(path) = value.get("iso").and_then(|v| v.as_str()) {
@@ -1701,4 +1824,22 @@ async fn host_shell_session(mut ws: WebSocket, app: Arc<AppState>) {
         }
     })
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::iso_upload_name;
+
+    #[test]
+    fn valida_nombres_de_subida() {
+        assert_eq!(iso_upload_name("debian.iso").unwrap(), "debian.iso");
+        assert_eq!(iso_upload_name(" alpine.iso ").unwrap(), "alpine.iso");
+        assert_eq!(iso_upload_name("base.QCOW2").unwrap(), "base.QCOW2");
+        assert!(iso_upload_name("").is_err());
+        assert!(iso_upload_name("../fuera.iso").is_err());
+        assert!(iso_upload_name("sub/dir.iso").is_err());
+        assert!(iso_upload_name("sub\\dir.iso").is_err());
+        assert!(iso_upload_name(".oculta.iso").is_err());
+        assert!(iso_upload_name("script.sh").is_err());
+    }
 }

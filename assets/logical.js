@@ -27,6 +27,7 @@
     pc: 'PC Linux',
     server: 'Servidor',
     cloud: 'Cloud-init',
+    alpine: 'Alpine Cloud (Tiny Cloud)',
     netns: 'Router ligero (netns)',
     bridge: 'Switch bridge',
     vm: 'VM',
@@ -147,6 +148,7 @@
       const isSel = sel?.kind === 'cable' && sel.id === c.id;
       const live = ['running', 'up', 'active'].includes(nodeStatus(na)) || ['running', 'up', 'active'].includes(nodeStatus(nb));
       const title = `${na.name}:${c.a.port} ↔ ${nb.name}:${c.b.port} · ${CABLE_LABEL[c.kind] || c.kind || 'cable'}`;
+      parts.push(`<path class="topo-cable-hit" d="${d}" data-cable-id="${esc(c.id)}"></path>`);
       parts.push(`<path class="topo-cable ${live ? 'live' : ''} ${isSel ? 'selected' : ''}" d="${d}" data-cable-id="${esc(c.id)}"><title>${esc(title)}</title></path>`);
       if (CABLE_LABEL[c.kind]) {
         parts.push(`<text class="topo-cable-mid" x="${mx.toFixed(1)}" y="${my.toFixed(1)}" text-anchor="middle">${esc(truncate(CABLE_LABEL[c.kind], 18))}</text>`);
@@ -157,7 +159,7 @@
       const status = nodeStatus(n);
       const isSel = sel?.kind === 'lnode' && sel.id === n.id;
       const ports = n.ports || [];
-      const sub = `${subtypeLabel(n.subtype) || backendLabel(n.backend)} · ${ports.length} pto${ports.length === 1 ? '' : 's'} · ${status}`;
+      const sub = `${subtypeLabel(n.subtype) || backendLabel(n.backend)} · ${ports.length} pto${ports.length === 1 ? '' : 's'} · ${NL.stateLabel(status)}`;
       const dotClass = ['running', 'up', 'active'].includes(status) ? 'running' : status === 'error' || status === 'missing' ? 'error' : '';
       const portsHtml = ports.map((p) => {
         const point = NL.logicalPortPoint(n, p.id);
@@ -172,7 +174,7 @@
           <text class="port-label" x="0" y="13" text-anchor="middle">${esc(truncate(p.id, 5))}</text>
         </g>`;
       }).join('');
-      const title = `${n.name} · ${kindLabel(n.kind)} · ${backendLabel(n.backend)} · ${status}`;
+      const title = `${n.name} · ${kindLabel(n.kind)} · ${backendLabel(n.backend)} · ${NL.stateLabel(status)}`;
       parts.push(`<g class="topo-node logical-node kind-${esc(n.kind)} ${isSel ? 'selected' : ''}" transform="translate(${(n.x ?? 0).toFixed(1)},${(n.y ?? 0).toFixed(1)})" data-node-id="${esc(n.id)}" data-x="${n.x ?? 0}" data-y="${n.y ?? 0}">
         <title>${esc(title)}</title>
         <rect class="node-bg" x="-78" y="-29" width="156" height="58" rx="13" fill="url(#nodeBgLogical)"/>
@@ -286,7 +288,7 @@
       body.innerHTML = `
         <div class="inspector-empty">
           <svg viewBox="0 0 24 24" fill="none"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="7" r="2" fill="currentColor"/><circle cx="16" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="17" r="2" fill="currentColor"/></svg>
-          <p>Haz clic en un nodo lógico o en un cable para ver sus detalles, configurar el router o desconectarlo.</p>
+          <p>Haz clic en un nodo lógico o en un cable para ver sus detalles, configurar el router o eliminarlo.</p>
         </div>`;
       return;
     }
@@ -319,9 +321,9 @@
         <div class="insp-section">
           <h5>Acciones</h5>
           <div class="insp-actions">
-            <button class="btn btn-danger btn-sm" data-action="cable-disconnect" data-id="${esc(cable.id)}">Desconectar cable</button>
+            <button class="btn btn-danger btn-sm" data-action="cable-delete" data-id="${esc(cable.id)}">Eliminar cable</button>
           </div>
-          <p class="form-hint">Al desconectar se retiran el veth, tap o bridge auxiliar asociados; las NICs y puertos quedan libres.</p>
+          <p class="form-hint">Al eliminar el cable se retiran el veth, tap o bridge auxiliar asociados; las NICs y puertos quedan libres. También puedes seleccionarlo y pulsar <kbd>Supr</kbd>.</p>
         </div>`;
       return;
     }
@@ -355,7 +357,7 @@
         : '';
       const mac = p.mac || vmMac || live?.mac || '';
       const ifaceHtml = p.ifname
-        ? `<span class="mono port-if" title="Interfaz">${esc(p.ifname)}</span>${live ? ` <span class="port-link ${esc(live.state)}">${esc(live.state)}</span>` : ''}`
+        ? `<span class="mono port-if" title="Interfaz">${esc(p.ifname)}</span>${live ? ` <span class="port-link ${esc(live.state)}" title="Estado del enlace">${esc(NL.stateLabel(live.state))}</span>` : ''}`
         : '<span class="muted">sin interfaz asignada</span>';
       return `<div class="port-row">
         <span class="port-id">${esc(p.id)}</span>
@@ -365,9 +367,13 @@
             <span><span class="port-net-label">IP</span> <span class="mono">${ips.length ? esc(ips.join(', ')) : '—'}</span></span>
             <span><span class="port-net-label">MAC</span> <span class="mono">${mac ? esc(mac) : '—'}</span></span>
           </div>
-          <span class="port-state ${cable ? '' : 'free'}">${cable ? `→ ${esc(truncate(other, 28))}` : 'libre'}</span>
+          <span class="port-state ${cable ? '' : 'free'}" title="${cable ? `Conectado a ${esc(other)}` : 'Puerto libre'}">${cable ? `→ ${esc(truncate(other, 28))}` : 'libre'}</span>
         </div>
-        ${!cable && node.backend !== 'uplink' ? `<button class="icon-btn" type="button" title="Quitar puerto ${esc(p.id)}" aria-label="Quitar puerto ${esc(p.id)}" data-action="node-port-del" data-node="${esc(node.id)}" data-port="${esc(p.id)}">×</button>` : ''}
+        ${cable
+          ? `<button class="icon-btn icon-btn-danger" type="button" title="Eliminar cable hacia ${esc(other)}" aria-label="Eliminar cable hacia ${esc(other)}" data-action="cable-delete" data-id="${esc(cable.id)}">×</button>`
+          : node.backend !== 'uplink'
+            ? `<button class="icon-btn" type="button" title="Quitar puerto ${esc(p.id)}" aria-label="Quitar puerto ${esc(p.id)}" data-action="node-port-del" data-node="${esc(node.id)}" data-port="${esc(p.id)}">×</button>`
+            : ''}
       </div>`;
     }).join('') : '<p class="form-hint">Sin puertos.</p>';
 
@@ -378,20 +384,22 @@
       ? NL.findIface(node.backend === 'uplink' ? 'nluplink-l' : node.ref_name)
       : null;
     const nodeIps = NL.displayAddresses(nodeIface?.addresses);
+    const statusClass = ['running', 'up', 'active'].includes(status) ? 'running' : status === 'error' || status === 'missing' ? 'error' : 'stopped';
     body.innerHTML = `
       <div class="insp-header">
         <div class="insp-icon">${NL.ICONS.vm}</div>
-        <div class="insp-title"><h4>${esc(node.name)}</h4><span>${esc(kindLabel(node.kind))} · ${esc(backendLabel(node.backend))} · ${esc(status || '—')}</span></div>
+        <div class="insp-title"><h4>${esc(node.name)}</h4><span>${esc(kindLabel(node.kind))} · ${esc(backendLabel(node.backend))}</span></div>
       </div>
       <dl class="kv">
-        <dt>Tipo</dt><dd>${esc(kindLabel(node.kind))}</dd>
-        <dt>Implementación</dt><dd>${esc(backendLabel(node.backend))}</dd>
+        <dt>Estado</dt><dd><span class="badge ${statusClass}" title="${esc(status || '')}">${esc(NL.stateLabel(status))}</span></dd>
         <dt>Subtipo</dt><dd>${esc(subtypeLabel(node.subtype) || '—')}</dd>
-        <dt>Estado</dt><dd><span class="badge ${esc(status === 'running' || status === 'up' || status === 'active' ? 'running' : status === 'error' || status === 'missing' ? 'error' : 'stopped')}">${esc(status || '—')}</span></dd>
         ${node.error ? `<dt>Error</dt><dd class="err-text">${esc(node.error)}</dd>` : ''}
         <dt>Primitiva</dt><dd class="mono">${esc(node.ref_name || '—')}</dd>
         ${vm ? `<dt>Recursos</dt><dd>${vm.memory_mb} MiB · ${vm.cpus} vCPU · ${vm.disk_gb} GiB</dd>
-        <dt>ISO</dt><dd title="${esc(vm.iso || '')}">${esc(vm.iso ? NL.baseName(vm.iso) : '—')}</dd>` : ''}
+        <dt>Disco</dt><dd title="${esc(vm.disk_image || vm.disk)}">${vm.disk_image ? `${esc(NL.baseName(vm.disk_image))} (copiada)` : esc(NL.baseName(vm.disk))}</dd>
+        <dt>ISO</dt><dd title="${esc(vm.iso || 'Sin ISO de arranque')}">${vm.iso ? esc(NL.baseName(vm.iso)) : '<span class="muted">sin ISO</span>'}</dd>
+        <dt>Red</dt><dd>${vm.offline ? 'aislada (-nic none)' : `${(vm.nics || []).length} NIC(s)`}</dd>
+        <dt>Cloud-init</dt><dd>${vm.cloud_init ? (vm.cloud_init_profile === 'alpine-tiny' ? 'Alpine Tiny Cloud (offline)' : 'seed NoCloud activo') : '—'}</dd>` : ''}
         ${rr ? `<dt>Forwarding</dt><dd>${rr.forwarding ? 'activado' : 'desactivado'}</dd>
         <dt>NAT</dt><dd>${rr.nat ? 'activado' : 'desactivado'}</dd>
         <dt>Gateway</dt><dd class="mono">${esc(rr.default_gateway || '—')}</dd>
@@ -410,8 +418,10 @@
           ${vm ? (running
             ? `<button class="btn btn-ghost btn-sm" data-action="vm-stop" data-name="${esc(vm.name)}">Detener</button>
                <button class="btn btn-ghost btn-sm" data-action="vm-serial" data-name="${esc(vm.name)}">Serial</button>
-               <button class="btn btn-ghost btn-sm" data-action="vm-vnc" data-name="${esc(vm.name)}" ${vm.vnc ? '' : 'disabled'}>VNC</button>`
-            : `<button class="btn btn-primary btn-sm" data-action="vm-start" data-name="${esc(vm.name)}">Iniciar</button>`) : ''}
+               <button class="btn btn-ghost btn-sm" data-action="vm-vnc" data-name="${esc(vm.name)}" ${vm.vnc ? '' : 'disabled title="VNC no disponible"'}>VNC</button>`
+            : `<button class="btn btn-primary btn-sm" data-action="vm-start" data-name="${esc(vm.name)}">Iniciar</button>`)
+            + `<button class="btn btn-ghost btn-sm" data-action="vm-iso" data-name="${esc(vm.name)}" ${running ? 'disabled title="Detén la VM para cambiar la ISO"' : ''}>Cambiar ISO</button>
+               <button class="btn btn-ghost btn-sm" data-action="vm-snapshots" data-name="${esc(vm.name)}">Instantáneas</button>` : ''}
           ${isRouterNetns ? `<button class="btn btn-primary btn-sm" data-action="router-shell" data-name="${esc(node.ref_name)}">Shell del router</button>
             <button class="btn btn-ghost btn-sm" data-action="router-config" data-node="${esc(node.id)}">Configurar router</button>` : ''}
           ${node.backend === 'uplink' ? `<button class="btn btn-primary btn-sm" data-action="open-network">Ir a Red · autorizar uplink</button>` : `<button class="btn btn-ghost btn-sm" data-action="node-port-add" data-node="${esc(node.id)}">${node.backend === 'vm' ? 'Añadir NIC' : 'Añadir puerto'}</button>`}
@@ -420,18 +430,10 @@
         ${isRouterNetns ? '<p class="form-hint">El shell abre una terminal interactiva dentro del netns del router. La configuración fija IPs por puerto, forwarding, ruta por defecto y NAT opcional.</p>' : ''}
         ${node.backend === 'uplink' ? '<p class="form-hint">Autoriza el uplink en <strong>Red</strong> (modo L2) y cablea este nodo a un router o switch. El extremo nluplink-l se coloca según ese cable.</p>' : ''}
       </div>
-      ${vm ? `<div class="insp-section">
-        <h5>ISO de arranque</h5>
-        <div class="field-row">
-          <select id="inspIsoSelect" aria-label="ISO de arranque de ${esc(vm.name)}" ${running ? 'disabled' : ''}>${NL.isoOptions(vm.iso)}</select>
-          <button class="btn btn-ghost btn-sm" data-action="insp-iso" data-name="${esc(vm.name)}" ${running ? 'disabled' : ''}>Aplicar</button>
-        </div>
-        <p class="form-hint">${running ? 'Detén la VM para cambiar la ISO.' : 'Elige una ISO reciente o del directorio configurado en Ajustes.'}</p>
-      </div>` : ''}
       <div class="insp-section">
         <h5>Puertos · ${ports.length}</h5>
         <div class="port-list">${portsHtml}</div>
-        <p class="form-hint">IP/MAC se actualizan con el sondeo del laboratorio. En VMs la IP del invitado aparece cuando se observa por ARP/NDP o en el tap; también se muestra su MAC. Conecta arrastrando de un puerto a otro nodo o a un puerto libre.</p>
+        <p class="form-hint">Arrastra de un puerto a otro para cablear. IP y MAC se actualizan con el sondeo; en VMs la IP aparece cuando el host la observa por ARP/NDP.</p>
       </div>`;
   }
 
@@ -446,7 +448,7 @@
 
   function subtypeOptions(kind, backend) {
     if (kind === 'equipment') {
-      return [['pc', 'PC Linux'], ['server', 'Servidor'], ['cloud', 'Cloud-init (Debian/Ubuntu)']];
+      return [['pc', 'PC Linux'], ['server', 'Servidor'], ['cloud', 'Cloud-init (Debian/Ubuntu)'], ['alpine', 'Alpine Cloud (Tiny Cloud sin red)']];
     }
     if (backend === 'vm') return [['vm', 'VM']];
     if (kind === 'router') return [['netns', 'Router ligero (netns)']];
@@ -478,12 +480,28 @@
           <label class="field">Memoria (MiB)<input name="memory_mb" id="nodeMem" type="number" min="128" max="65536" step="64" value="512"></label>
           <label class="field">vCPUs<input name="cpus" id="nodeCpus" type="number" min="1" max="64" value="1"></label>
           <label class="field">Disco (GiB)<input name="disk_gb" id="nodeDisk" type="number" min="1" max="512" value="8"></label>
-          <label class="field full">ISO de arranque (opcional)<input name="iso" id="nodeIso" list="isoDatalist" placeholder="/home/netlab/isos/debian.iso" autocomplete="off" spellcheck="false"><datalist id="isoDatalist">${NL.isoDatalistHtml()}</datalist></label>
+          <div class="field full">
+            <label for="nodeIso">ISO de arranque (opcional)</label>
+            <div class="field-row">
+              <input name="iso" id="nodeIso" list="isoDatalist" placeholder="/home/netlab/isos/debian.iso" autocomplete="off" spellcheck="false">
+              <button type="button" class="btn btn-ghost btn-sm" data-iso-upload="nodeIso" title="Subir un archivo .iso/.img al directorio de ISOs">Subir ISO…</button>
+            </div>
+            <datalist id="isoDatalist">${NL.isoDatalistHtml()}</datalist>
+          </div>
+          <div class="field full">
+            <label for="nodeDiskImage">Imagen qcow2 base (opcional, Alpine Cloud tiny)</label>
+            <div class="field-row">
+              <input name="disk_image" id="nodeDiskImage" list="imageDatalist" placeholder="/home/netlab/isos/alpine-3.25.1-x86_64-limine-tiny-r0.qcow2" autocomplete="off" spellcheck="false">
+              <button type="button" class="btn btn-ghost btn-sm" data-iso-upload="nodeDiskImage" title="Subir una imagen .qcow2 al directorio de ISOs">Subir qcow2…</button>
+            </div>
+            <datalist id="imageDatalist">${NL.imageDatalistHtml()}</datalist>
+          </div>
         </div>
         <div class="form-grid hidden" id="nodeCloudFields">
-          <label class="field">Usuario cloud-init<input name="ci_user" id="nodeCiUser" value="netlab" maxlength="32" autocomplete="off" spellcheck="false"></label>
-          <label class="field">Contraseña (opcional)<input name="ci_password" id="nodeCiPassword" type="password" maxlength="128" autocomplete="new-password"></label>
-          <label class="field full">Clave SSH pública (opcional)<textarea name="ci_ssh_key" id="nodeCiKey" rows="2" maxlength="4096" placeholder="ssh-ed25519 AAAA…" spellcheck="false"></textarea></label>
+          <label class="field" id="nodeCiUserField">Usuario cloud-init<input name="ci_user" id="nodeCiUser" value="root" maxlength="32" autocomplete="off" spellcheck="false"></label>
+          <label class="field">Contraseña<span id="nodeCiPassReq" class="muted"> (opcional)</span><input name="ci_password" id="nodeCiPassword" type="password" maxlength="128" autocomplete="new-password"></label>
+          <label class="field full" id="nodeCiKeyField">Clave SSH pública (opcional)<textarea name="ci_ssh_key" id="nodeCiKey" rows="2" maxlength="4096" placeholder="ssh-ed25519 AAAA…" spellcheck="false"></textarea></label>
+          <p class="form-hint full" id="nodeCiHint">El perfil Alpine Tiny Cloud genera un seed cidata con hashed_passwd (SHA-512 crypt) y lock_passwd: false para root y alpine (ssh_pwauth: true) y arranque desatendido.</p>
         </div>
       </div>
       <p class="form-hint" id="nodeHint">El equipo es una VM QEMU/KVM con rol de equipo. El router puede ser VM (ISO propia) o router ligero en un netns Linux sin VM. El switch puede ser un bridge Linux o una VM switch.</p>`;
@@ -509,12 +527,18 @@
             cpus: Number($('#nodeCpus', formEl).value) || 1,
             disk_gb: Number($('#nodeDisk', formEl).value) || 8,
             iso: $('#nodeIso', formEl).value.trim() || null,
-            cloud_init: kind === 'equipment' && subtype === 'cloud' ? {
-              user: $('#nodeCiUser', formEl).value.trim() || 'netlab',
+            disk_image: $('#nodeDiskImage', formEl).value.trim() || null,
+            cloud_init: kind === 'equipment' && (subtype === 'cloud' || subtype === 'alpine') ? {
+              user: $('#nodeCiUser', formEl).value.trim() || 'root',
               password: $('#nodeCiPassword', formEl).value || null,
               ssh_key: $('#nodeCiKey', formEl).value.trim() || null,
+              profile: subtype === 'alpine' ? 'alpine-tiny' : 'cloud-init',
             } : null,
           };
+          if (subtype === 'alpine') {
+            if (!payload.vm.disk_image) throw new Error('Alpine Cloud necesita una imagen qcow2 base');
+            if (!payload.vm.cloud_init.password) throw new Error('Alpine Tiny Cloud necesita una contraseña para root y alpine');
+          }
         }
         const res = await api(`/api/labs/${enc(state.currentLabId)}/nodes`, { method: 'POST', body: payload });
         NL.toast('Nodo creado', 'ok', `${name} · ${kindLabel(kind)} · ${backendLabel(backend)}`);
@@ -547,11 +571,18 @@
       }
       ports.max = backend === 'bridge' ? '32' : '8';
       $('#nodeVmFields', form).classList.toggle('hidden', backend !== 'vm');
-      if (backend !== 'vm') $('#nodeIso', form).value = '';
-      $('#nodeCloudFields', form).classList.toggle(
-        'hidden',
-        !(backend === 'vm' && kind === 'equipment' && $('#nodeSubtype', form).value === 'cloud'),
-      );
+      if (backend !== 'vm') {
+        $('#nodeIso', form).value = '';
+        $('#nodeDiskImage', form).value = '';
+      }
+      const sub = $('#nodeSubtype', form).value;
+      const cloudLike = backend === 'vm' && kind === 'equipment' && (sub === 'cloud' || sub === 'alpine');
+      const alpine = sub === 'alpine';
+      $('#nodeCloudFields', form).classList.toggle('hidden', !cloudLike);
+      $('#nodeCiUserField', form).classList.toggle('hidden', alpine);
+      $('#nodeCiKeyField', form).classList.toggle('hidden', alpine);
+      $('#nodeCiPassReq', form).textContent = alpine ? ' (obligatoria)' : ' (opcional)';
+      if (sub === 'alpine' || sub === 'cloud') $('#nodeCiUser', form).value = 'root';
     };
     $('#nodeKind', form).addEventListener('change', () => {
       $('#nodePorts', form).dataset.touched = '';
@@ -636,27 +667,42 @@
     }
   };
 
-  /** Quita un puerto libre del nodo y refresca. */
-  NL.deleteNodePort = async (nodeId, portId) => {
-    try {
-      await api(`/api/labs/${enc(state.currentLabId)}/nodes/${enc(nodeId)}/ports/${enc(portId)}`, { method: 'DELETE' });
-      NL.toast('Puerto eliminado', 'ok', portId);
-      await NL.refreshState(false);
-    } catch (err) {
-      NL.toast('No se pudo quitar el puerto', 'err', err.message);
-    }
+  /** Confirma y quita un puerto libre del nodo. */
+  NL.deleteNodePort = (nodeId, portId) => {
+    const node = findNode(nodeId);
+    const port = findPort(node, portId);
+    NL.openModal({
+      title: `Quitar puerto ${portId}`,
+      desc: `${node?.name || nodeId}: se elimina el puerto lógico${port?.ifname ? ` y su interfaz ${port.ifname}` : ''}.`,
+      submitLabel: 'Quitar puerto',
+      danger: true,
+      onSubmit: async () => {
+        await api(`/api/labs/${enc(state.currentLabId)}/nodes/${enc(nodeId)}/ports/${enc(portId)}`, { method: 'DELETE' });
+        NL.toast('Puerto eliminado', 'ok', portId);
+        await NL.refreshState(false);
+      },
+    });
   };
 
-  /** Desconecta un cable lógico y refresca. */
-  NL.disconnectCable = async (cableId) => {
-    try {
-      await api(`/api/labs/${enc(state.currentLabId)}/cables/${enc(cableId)}`, { method: 'DELETE' });
-      if (state.selected?.kind === 'cable' && state.selected.id === cableId) state.selected = null;
-      NL.toast('Cable desconectado', 'ok', '');
-      await NL.refreshState(false);
-    } catch (err) {
-      NL.toast('No se pudo desconectar el cable', 'err', err.message);
-    }
+  /** Confirma y elimina un cable lógico, liberando sus primitivas y puertos. */
+  NL.confirmDeleteCable = (cableId) => {
+    const cable = cablesOf().find((c) => c.id === cableId);
+    if (!cable) return;
+    const na = findNode(cable.a.node);
+    const nb = findNode(cable.b.node);
+    const label = `${na?.name || cable.a.node}:${cable.a.port} ↔ ${nb?.name || cable.b.node}:${cable.b.port}`;
+    NL.openModal({
+      title: 'Eliminar cable',
+      desc: `${label}: se retiran el veth, tap o bridge auxiliar asociados; las NICs y puertos quedan libres.`,
+      submitLabel: 'Eliminar cable',
+      danger: true,
+      onSubmit: async () => {
+        await api(`/api/labs/${enc(state.currentLabId)}/cables/${enc(cableId)}`, { method: 'DELETE' });
+        if (state.selected?.kind === 'cable' && state.selected.id === cableId) state.selected = null;
+        NL.toast('Cable eliminado', 'ok', label);
+        await NL.refreshState(false);
+      },
+    });
   };
 
   /* ---------------- edición «Bajo el capó» (veth / VLAN) ---------------- */

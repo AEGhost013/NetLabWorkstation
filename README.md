@@ -5,7 +5,9 @@ Laboratorio de redes local con **aislamiento real**: cada laboratorio corre en s
 interfaces que ella crea. El host (`wlan0`, bridges, VMs del sistema) queda fuera de
 alcance salvo autorización explícita de uplink.
 
-- Backend **Rust + Axum**, frontend HTML/CSS/JS embebido en el binario (sin CDN).
+- Backend **Rust + Axum**, frontend HTML/CSS/JS embebido en el binario (sin CDN) y
+  **frontend nativo alternativo** de escritorio en Rust con egui/eframe (`gui`), que
+  consume la misma API local y convive con la UI web.
 - VMs **QEMU/KVM** directas dentro del netns, sin libvirt ni Docker.
 - **Nodos lógicos** (equipo, router, switch e Internet) con **cableado puerto a puerto**
   por arrastre (o clic origen→destino), router híbrido (VM con ISO propia o router ligero
@@ -47,7 +49,21 @@ cargo run --release -- preflight
 ```bash
 cargo run --release -- serve --port 8787
 # abre http://127.0.0.1:8787 con el token de sesión ya inyectado
+
+# Frontend nativo alternativo (arranca un backend embebido si no hay uno en el puerto)
+cargo run --release -- gui --port 8787
+
+# O conéctalo a un `serve` ya en marcha (mismo NETLAB_HOME)
+cargo run --release -- gui --connect-only --port 8787
 ```
+
+La UI web y el frontend nativo comparten backend, token de sesión, validaciones y
+laboratorios: puedes alternar entre ambos sin migrar estado. El frontend nativo cubre
+selección/alta de labs, topología lógica interactiva (arrastre, cableado, inspector,
+router netns), VMs y snapshots, red L2, terminales WebSocket (lab, host con
+confirmación, routers y consola serial), auditoría, plugins y ajustes/preflight. No
+incluye VNC ni subida de ISOs desde la ventana (usa la UI web para eso). Al cerrar la
+ventana, el backend embebido se apaga de forma ordenada.
 
 El estado se guarda en `~/.netlab-workstation` (cámbialo con `--home` o
 `NETLAB_HOME`). Cada laboratorio se **autoguarda** en `<home>/labs/<id>/lab.json`
@@ -105,8 +121,9 @@ restablece la disposición guardada de la vista activa.
   (siempre presente; representa el uplink autorizado). El inspector de cada nodo
   muestra **MAC e IP** por puerto (observadas en el netns del lab y en el de cada
   router: `mac` y `addresses` en `logical.nodes[].ports[]`) y, si el nodo es una VM,
-  permite cambiar su **ISO de arranque** con el mismo desplegable de recientes y
-  directorio configurado. En las VMs se muestran su MAC, tap y las IP observadas por
+  la acción **Cambiar ISO** abre un modal para elegir una ISO reciente o del
+  directorio configurado (o escribir una ruta); con la VM en marcha la acción queda
+  deshabilitada. En las VMs se muestran su MAC, tap y las IP observadas por
   ARP/NDP en el netns del lab o de los routers (así como las direcciones configuradas
   en bridges, routers y uplink).
 - **Cableado**: arrastra de un puerto a otro puerto (o a un nodo switch/router para
@@ -116,9 +133,12 @@ restablece la disposición guardada de la vista activa.
   (`bridge_bridge`), veth con un extremo dentro del netns del router (`bridge_router`,
   `router_router`, `vm_router`) y **bridge auxiliar** (`nlaux…`) para cables directos
   VM↔VM, VM↔router o VM↔Internet, porque un veth no puede entrar en una VM.
-  Un puerto solo admite un cable; el nodo Internet solo admite un cable (desconéctalo
-  antes de moverlo). Al desconectar o borrar un nodo se eliminan sus primitivas y el
-  bridge auxiliar.
+  Un puerto solo admite un cable; el nodo Internet solo admite un cable (elimínalo
+  antes de moverlo). Para **borrar un cable** haz clic sobre él (zona de pulsación
+  ampliada) y usa **Eliminar cable** en el inspector, el botón **×** del puerto
+  conectado en el inspector del nodo o la tecla **Supr**; se pide confirmación y se
+  eliminan sus primitivas y el bridge auxiliar. Al borrar un nodo también se eliminan
+  sus cables.
 - **Router netns**: el nodo se crea con un proceso `unshare -n -- sleep infinity`
   persistente dentro del lab (muere con el supervisor vía `PR_SET_PDEATHSIG`). El
   inspector abre un **shell interactivo** dentro de su netns
@@ -146,17 +166,63 @@ pide reducir movimiento (`prefers-reduced-motion`), se desactivan las animacione
 - Cada ISO usada al crear una VM o asignar a una VM existente se guarda en
   `~/.netlab-workstation/settings.json` (`recent_isos`) y aparece en el desplegable.
 - En *Ajustes → Directorio de ISOs* puedes indicar una carpeta: se listan sus `*.iso`
-  ordenadas por fecha y alimentan el mismo desplegable (`GET /api/isos`).
+  y sus imágenes de disco `*.qcow2` (`images` en `GET /api/isos`), que alimentan los
+  desplegables de ISO e imagen base del modal de VM.
 - El desplegable del modal de VM es un `<datalist>`: puedes elegir una entrada o escribir
   una ruta absoluta.
+- Los botones *Subir ISO…* / *Subir qcow2…* (en el modal de VM y en
+  *Ajustes → Directorio de ISOs*) suben el archivo desde el navegador a ese directorio
+  (`POST /api/isos/upload?name=…`) y rellenan el campo con la ruta resultante. Es la
+  forma recomendada si el servicio corre como `netlab`: el backend solo puede leer
+  rutas a las que ese usuario tenga permiso de travesía, no `~` de otro usuario. Si no
+  hay directorio configurado, la primera subida crea y guarda `<home>/isos`. Se
+  admiten `.iso`, `.img` y `.qcow2` (este último con firma `QFI\xfb`); no se
+  sobrescribe un archivo existente salvo `&overwrite=true`.
 
 ### Cloud-init y plantillas
 
 - Al crear una VM con cloud-init se genera un seed NoCloud (`cidata`) con `user-data`
-  y `meta-data` (usuario, contraseña o clave SSH) usando `xorriso`, y se añade como
+  y `meta-data` (usuario, por defecto `root`, contraseña o clave SSH) usando `xorriso`, y se añade como
   disco de solo lectura. Se inyecta al arrancar; también se genera para VMs existentes
   si se les añade más adelante.
-- Plantillas en el modal de VM: *PC mínimo*, *PC con dos NICs*, *Servidor cloud-init*.
+- Plantillas en el modal de VM: *PC mínimo*, *PC con dos NICs*, *Servidor cloud-init* y
+  **Alpine Cloud (qcow2 + Tiny Cloud sin red)**.
+- **cloud-init estándar (Debian/Ubuntu)**: `user-data` incluye `hostname`,
+  `ssh_pwauth: true`, el usuario indicado con `sudo: ALL=(ALL) NOPASSWD:ALL`,
+  `lock_passwd: false` y, si hay contraseña, `hashed_passwd` con SHA-512 crypt
+  (generado con `openssl passwd -6`; no se escribe la contraseña en claro). Si el
+  usuario es `root` se añade `disable_root: false` para permitir su login. La imagen
+  qcow2 base **debe incluir cloud-init**: en Debian Cloud sirven las variantes
+  `genericcloud` y `generic`, pero **no** `nocloud` (esa variante se publica sin
+  cloud-init, así que ignora el seed y no aplica usuario ni contraseña). El modal de
+  VM rechaza crear una VM cloud-init con una imagen cuyo nombre contenga `nocloud`.
+  Las credenciales solo se aplican en el **primer arranque**: si reutilizas un disco
+  ya inicializado, cambia la contraseña desde dentro de la VM o parte de un disco
+  nuevo.
+- **Alpine Cloud offline con qcow2 propio**: en el modal de VM elige la plantilla
+  Alpine (o rellena a mano) e indica la ruta de una imagen qcow2 oficial, p. ej.
+  `alpine-3.25.1-x86_64-limine-tiny-r0.qcow2` (`x86_64 • limine • tiny • vm`). La app:
+  - valida la firma qcow2 y copia la imagen como `disk.qcow2` de la VM con `qemu-img
+    convert` (el archivo original no se modifica);
+  - genera `user-data`/`meta-data` y `seed.iso` con volumen `cidata` para Tiny Cloud:
+    `users` con `hashed_passwd` (SHA-512 crypt generado con `openssl passwd -6`) y
+    `lock_passwd: false` para `root` y `alpine` (la misma contraseña), y
+    `ssh_pwauth: true`. Tiny Cloud no implementa `chpasswd`, por eso se usan hashes;
+    el seed se conecta como CD-ROM de solo lectura (requiere `xorriso` y `openssl`);
+  - marca **VM aislada sin red** (`offline: true`, `nics: []`), con lo que QEMU arranca
+    con `-nic none` y la VM queda 100 % sin conexión.
+  En la API son los campos `disk_image`, `offline` y `cloud_init.profile =
+  "alpine-tiny"` de `POST /api/labs/{id}/vms` (también disponibles en la herramienta
+  MCP `netlab_add_vm` y en el modal de nodo lógico con subtipo *Alpine Cloud*).
+- **Persistencia y apagado ordenado**: los archivos y la configuración que se crean
+  dentro de la VM (usuarios, contraseñas, red, paquetes) viven en su `disk.qcow2` y se
+  conservan tras parar/arrancar la VM y tras reiniciar el backend. *Detener* —y el
+  apagado del backend— pide primero al invitado un apagado ordenado por ACPI
+  (`system_powerdown` vía QMP) para que sincronice el sistema de archivos; si no
+  responde en unos segundos recurre a SIGTERM y luego a SIGKILL. *Detener forzado*
+  (`force: true`) mata QEMU sin esperar al invitado, por lo que puede perder los
+  últimos cambios sin sincronizar. En Alpine Tiny Cloud el seed de cloud-init se aplica
+  en el primer arranque y sus datos quedan en el disco; el seed es de solo lectura.
 
 ### Instantáneas y backups
 
@@ -496,6 +562,7 @@ Axum backend (usuario netlab, sin privilegios de red en el host)
 | `GET` | `/api/preflight` | comprobaciones del sistema |
 | `GET/POST` | `/api/settings` | ajustes (`iso_dir`) |
 | `GET` | `/api/isos` | ISOs del directorio y recientes |
+| `POST` | `/api/isos/upload?name=…` | subir `.iso`/`.img`/`.qcow2` al directorio (`&overwrite=true`) |
 | `GET` | `/api/plugins` | plugins de integración y requisitos |
 | `POST` | `/api/plugins/{id}/run` | lanzar acción de un plugin sobre un laboratorio |
 | `GET` | `/api/plugins/jobs` | ejecuciones de plugins (`?lab_id=`) |
@@ -515,7 +582,7 @@ Axum backend (usuario netlab, sin privilegios de red en el host)
 | `DELETE` | `/api/labs/{id}/nodes/{node}/ports/{port}` | quitar puerto libre (sin cables) |
 | `POST` | `/api/labs/{id}/nodes/{node}/config` | configurar router netns (IPv4 por puerto, forwarding, gateway, NAT) |
 | `POST` | `/api/labs/{id}/cables` | conectar dos puertos lógicos (`{a:{node,port},b:{node,port}}`) |
-| `DELETE` | `/api/labs/{id}/cables/{cable}` | desconectar cable y limpiar sus primitivas |
+| `DELETE` | `/api/labs/{id}/cables/{cable}` | eliminar cable y limpiar sus primitivas |
 | `POST` | `/api/labs/{id}/layout` | guardar posiciones de nodos (`view`: `logical` o `hood`) |
 | `POST` | `/api/labs/{id}/interfaces/{iface}/master` | esclavizar interfaz a bridge o liberarla (`master: null`) |
 | `POST` | `/api/labs/{id}/bridges` | crear bridge (y nodo switch lógico) |
@@ -656,9 +723,10 @@ sus licencias originales (véanse sus archivos `LICENSE`/`*LICENSE*`).
 
 ```
 src/
-  main.rs        # CLI: serve / preflight / mcp / supervisor / uplink-helper
+  main.rs        # CLI: serve / gui / preflight / mcp / supervisor / uplink-helper
   server.rs      # Axum, API REST, WebSockets, auth, CSP
   mcp.rs         # servidor MCP por stdio (JSON-RPC) que usa la API local
+  native/        # frontend nativo egui/eframe: api, app, topology, views, dialogs, terminal
   auth.rs        # token de sesión y caducidad por inactividad
   manager.rs     # ciclo de vida de labs, ajustes/ISOs, topología, uplink
   plugins.rs     # plugins de integración: manifiestos, ejecución, jobs, cancelación

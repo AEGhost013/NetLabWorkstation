@@ -86,7 +86,7 @@ pub struct TopologySnapshot {
 }
 
 /// Resumen de una instantánea para listarla en la UI.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TopologySnapshotSummary {
     pub name: String,
     pub saved_at: u64,
@@ -142,6 +142,27 @@ impl LabManager {
     pub async fn iso_listing(&self) -> IsoListing {
         let guard = self.settings.lock().await;
         settings::listing(&guard)
+    }
+
+    /// Devuelve el directorio de ISOs configurado; si no hay ninguno, crea
+    /// `<home>/isos` y lo persiste como ajuste. Lo usan las subidas desde la
+    /// UI, que corren con el usuario del servicio y no pueden leer el home del
+    /// usuario si este no le da permiso de travesía.
+    pub async fn ensure_iso_dir(&self) -> Result<PathBuf> {
+        {
+            let guard = self.settings.lock().await;
+            if let Some(dir) = guard.iso_dir.as_deref() {
+                return settings::validate_iso_dir(dir);
+            }
+        }
+        let dir = self.home.join("isos");
+        std::fs::create_dir_all(&dir).with_context(|| format!("creando {}", dir.display()))?;
+        let canon = dir
+            .canonicalize()
+            .with_context(|| format!("resolviendo {}", dir.display()))?;
+        self.set_iso_dir(Some(canon.to_string_lossy().to_string()))
+            .await?;
+        Ok(canon)
     }
 
     /// Añade una ISO al principio de las recientes y guarda los ajustes.
@@ -695,15 +716,27 @@ impl LabManager {
     }
 
     /// Apaga ordenadamente todos los supervisores (al detener el backend).
+    /// Primero pide el cierre a cada uno y espera a que sus VMs terminen de
+    /// sincronizar y apagarse (ACPI) antes de forzar el proceso.
     pub async fn shutdown_all(&self) {
         let ids: Vec<String> = {
             let mut labs = self.labs.lock().await;
-            for entry in labs.values_mut() {
+            for entry in labs.values() {
                 let _ = rpc(&entry.socket, &Request::Shutdown, Duration::from_secs(2)).await;
-                if entry.child.try_wait().ok().flatten().is_none() {
-                    let _ = entry.child.kill();
+            }
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            for entry in labs.values_mut() {
+                loop {
+                    if entry.child.try_wait().ok().flatten().is_some() {
+                        break;
+                    }
+                    if tokio::time::Instant::now() >= deadline {
+                        let _ = entry.child.kill();
+                        let _ = entry.child.wait();
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                let _ = entry.child.wait();
             }
             let ids = labs.keys().cloned().collect();
             labs.clear();
@@ -897,7 +930,16 @@ async fn apply_config_to_socket(socket: &Path, config: &LabConfig) -> Result<Vec
                 spec.iso = None;
             }
         }
-        if let Err(err) = rpc(socket, &Request::AddVm { spec: spec.clone() }, timeout).await {
+        if let Err(err) = rpc(
+            socket,
+            &Request::AddVm {
+                spec: spec.clone(),
+                reuse_disk: true,
+            },
+            timeout,
+        )
+        .await
+        {
             warnings.push(format!("VM {}: {err}", spec.name));
         }
     }
@@ -1036,6 +1078,8 @@ mod tests {
             mac: None,
             nics: Vec::new(),
             cloud_init: None,
+            disk_image: None,
+            offline: false,
             role: String::new(),
             subtype: String::new(),
         };
@@ -1052,7 +1096,10 @@ mod tests {
                 name: None,
             },
             Request::DelLink { name: "a".into() },
-            Request::AddVm { spec: spec.clone() },
+            Request::AddVm {
+                spec: spec.clone(),
+                reuse_disk: false,
+            },
             Request::DelVm {
                 name: "vm1".into(),
                 keep_disk: false,

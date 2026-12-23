@@ -93,6 +93,30 @@
     return clean.split('/').pop() || clean;
   };
 
+  /** Etiquetas en español para los estados técnicos que devuelve la API. */
+  const STATE_LABELS = {
+    running: 'en marcha',
+    stopped: 'detenida',
+    starting: 'arrancando',
+    stopping: 'deteniéndose',
+    paused: 'pausada',
+    error: 'error',
+    missing: 'no encontrada',
+    up: 'activa',
+    down: 'caída',
+    active: 'activo',
+    inactive: 'inactivo',
+  };
+
+  /**
+   * Traduce un estado de la API (`running`, `stopped`, `up`, ...) a una
+   * etiqueta legible en español; si no se conoce, devuelve el valor original.
+   */
+  NL.stateLabel = (value) => {
+    const raw = String(value ?? '');
+    return STATE_LABELS[raw.toLowerCase()] || raw || '—';
+  };
+
   /** Directorio padre de una ruta (raíz `/` si no tiene). */
   NL.dirName = (path) => {
     if (!path) return '';
@@ -315,6 +339,20 @@
     };
     html += group('ISO actual', extra) + group('Recientes', recent) + group('Directorio de ISOs', dir);
     return html;
+  };
+
+  /** Imágenes qcow2 del directorio configurado (p. ej. Alpine Cloud tiny). */
+  NL.imageEntries = () => (state.isos?.images || []);
+
+  /** HTML de `<option>` de un `<datalist>` con las imágenes qcow2 conocidas. */
+  NL.imageDatalistHtml = () => NL.imageEntries()
+    .map((i) => `<option value="${NL.esc(i.path)}" label="${NL.esc(`${i.name} · qcow2 · ${NL.fmtBytes(i.size)}`)}"></option>`)
+    .join('');
+
+  /** Vuelca las imágenes qcow2 en todos los `#imageDatalist` presentes. */
+  NL.renderImageDatalist = () => {
+    const html = NL.imageDatalistHtml();
+    document.querySelectorAll('#imageDatalist').forEach((dl) => { dl.innerHTML = html; });
   };
 
   /** HTML de `<option>` de un `<datalist>` con las ISOs conocidas y su origen. */
