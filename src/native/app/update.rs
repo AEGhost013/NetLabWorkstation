@@ -25,7 +25,9 @@ impl NativeApp {
         self.topo_zoom = 1.0;
         self.topo_pan = egui::Vec2::ZERO;
         self.drag_node = None;
+        self.drag_pos = None;
         self.hood_drag = None;
+        self.hood_drag_pos = None;
         self.hood_selected = None;
         self.hood_zoom = 1.0;
         self.hood_pan = egui::Vec2::ZERO;
@@ -63,6 +65,11 @@ impl NativeApp {
             Msg::State { lab_id, result } => {
                 self.state_inflight = false;
                 if self.current_lab.as_deref() != Some(&lab_id) {
+                    return;
+                }
+                // No pisar una posición local mientras se arrastra: la
+                // respuesta pudo pedirse antes de empezar el arrastre.
+                if self.drag_node.is_some() || self.hood_drag.is_some() {
                     return;
                 }
                 match result {

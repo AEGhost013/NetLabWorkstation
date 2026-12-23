@@ -140,6 +140,39 @@ fn base_hood_positions(lab: &LabState, extra: &[&Iface]) -> HashMap<String, Pos2
     pos
 }
 
+/// Posición de mundo del nodo arrastrado: usa el puntero si sigue dentro del
+/// lienzo y, si salió o no hay puntero, conserva la última posición válida.
+fn dragged_world(
+    rect: Rect,
+    pan: Vec2,
+    zoom: f32,
+    pointer: Option<Pos2>,
+    offset: Vec2,
+    last: Option<Pos2>,
+) -> Option<Pos2> {
+    match pointer {
+        Some(ptr) if rect.contains(ptr) => Some(screen_to_world(rect, pan, zoom, ptr) - offset),
+        _ => last,
+    }
+}
+
+/// Devuelve una copia de las posiciones guardadas con `key` actualizada.
+fn with_hood_position(
+    base: &HashMap<String, Position>,
+    key: &str,
+    pos: Pos2,
+) -> HashMap<String, Position> {
+    let mut custom = base.clone();
+    custom.insert(
+        key.to_string(),
+        Position {
+            x: pos.x as f64,
+            y: pos.y as f64,
+        },
+    );
+    custom
+}
+
 struct Hit {
     kind: &'static str,
     name: String,
@@ -324,6 +357,7 @@ impl NativeApp {
                         self.hood_selected = Some((hit.kind.to_string(), hit.name.clone()));
                         if let Some(pos) = worlds.get(&key).copied() {
                             self.hood_drag = Some((key, world - pos));
+                            self.hood_drag_pos = Some(pos);
                             self.hood_drag_moved = false;
                         }
                         ui.ctx().request_repaint();
@@ -334,33 +368,30 @@ impl NativeApp {
             }
         }
 
-        if primary_down {
-            if let (Some((key, offset)), Some(ptr)) = (self.hood_drag.clone(), pointer) {
-                if rect.contains(ptr) {
-                    let world = screen_to_world(rect, pan, zoom, ptr);
-                    let new_pos = world - offset;
+        // Aplicar también en el fotograma de liberación evita perder el último
+        // movimiento; `hood_drag_pos` conserva la posición si el puntero salió.
+        if primary_down || primary_released {
+            if let Some((key, offset)) = self.hood_drag.clone() {
+                if let Some(new_pos) =
+                    dragged_world(rect, pan, zoom, pointer, offset, self.hood_drag_pos)
+                {
                     if let Some(old) = worlds.get(&key).copied() {
                         if (old - new_pos).length() > 1.5 {
                             self.hood_drag_moved = true;
                         }
                     }
                     worlds.insert(key, new_pos);
+                    self.hood_drag_pos = Some(new_pos);
                 }
             }
         }
 
         if primary_released {
             if let Some((key, _)) = self.hood_drag.take() {
+                let final_pos = self.hood_drag_pos.take();
                 if self.hood_drag_moved {
-                    if let Some(p) = worlds.get(&key).copied() {
-                        let mut custom = self.hood_positions.clone();
-                        custom.insert(
-                            key.clone(),
-                            Position {
-                                x: p.x as f64,
-                                y: p.y as f64,
-                            },
-                        );
+                    if let Some(p) = final_pos {
+                        let custom = with_hood_position(&self.hood_positions, &key, p);
                         self.hood_positions = custom.clone();
                         if let Some(state) = &mut self.lab_state {
                             state.logical.hood_positions = custom.clone();
@@ -1220,5 +1251,44 @@ mod tests {
     fn recorta_etiquetas_largas() {
         assert_eq!(truncate("corto", 10), "corto");
         assert_eq!(truncate("abcdefghij", 5), "abcd…");
+    }
+
+    #[test]
+    fn dragged_world_conserva_la_ultima_posicion_al_salir_del_lienzo() {
+        let rect = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(200.0, 100.0));
+        let offset = Vec2::new(4.0, 6.0);
+        let last = Pos2::new(50.0, 30.0);
+        assert_eq!(
+            dragged_world(
+                rect,
+                Vec2::ZERO,
+                1.0,
+                Some(Pos2::new(80.0, 60.0)),
+                offset,
+                Some(last)
+            ),
+            Some(Pos2::new(76.0, 54.0))
+        );
+        assert_eq!(
+            dragged_world(
+                rect,
+                Vec2::ZERO,
+                1.0,
+                Some(Pos2::new(500.0, 60.0)),
+                offset,
+                Some(last)
+            ),
+            Some(last)
+        );
+    }
+
+    #[test]
+    fn with_hood_position_inserta_sin_mutar_el_original() {
+        let base = HashMap::from([("vm:v1".to_string(), Position { x: 1.0, y: 2.0 })]);
+        let custom = with_hood_position(&base, "vm:v2", Pos2::new(123.5, 45.25));
+        assert_eq!(base.len(), 1);
+        assert_eq!(custom["vm:v2"].x, 123.5);
+        assert_eq!(custom["vm:v2"].y, 45.25);
+        assert_eq!(custom["vm:v1"].x, 1.0);
     }
 }

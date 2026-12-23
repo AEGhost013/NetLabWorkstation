@@ -251,12 +251,17 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) topo_zoom: f32,
     pub(in crate::native) topo_pan: egui::Vec2,
     pub(in crate::native) drag_node: Option<(String, egui::Vec2)>,
+    /// Última posición de mundo válida del nodo arrastrado (sobrevive a la
+    /// liberación del botón, cuando el estado se vuelve a clonar del servidor).
+    pub(in crate::native) drag_pos: Option<egui::Pos2>,
     pub(in crate::native) drag_moved: bool,
     // vista «Bajo el capó»
     pub(in crate::native) hood_positions: HashMap<String, Position>,
     pub(in crate::native) hood_zoom: f32,
     pub(in crate::native) hood_pan: egui::Vec2,
     pub(in crate::native) hood_drag: Option<(String, egui::Vec2)>,
+    /// Última posición de mundo válida del nodo del hood arrastrado.
+    pub(in crate::native) hood_drag_pos: Option<egui::Pos2>,
     pub(in crate::native) hood_drag_moved: bool,
     pub(in crate::native) hood_selected: Option<(String, String)>,
     // vistas / ajustes
@@ -342,11 +347,13 @@ impl NativeApp {
             topo_zoom: 1.0,
             topo_pan: egui::Vec2::ZERO,
             drag_node: None,
+            drag_pos: None,
             drag_moved: false,
             hood_positions: HashMap::new(),
             hood_zoom: 1.0,
             hood_pan: egui::Vec2::ZERO,
             hood_drag: None,
+            hood_drag_pos: None,
             hood_drag_moved: false,
             hood_selected: None,
             settings: None,

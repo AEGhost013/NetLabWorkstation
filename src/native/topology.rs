@@ -65,6 +65,51 @@ fn point_segment_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     (p - proj).length()
 }
 
+/// Posición de mundo del nodo arrastrado: usa el puntero si sigue dentro del
+/// lienzo y, si salió o no hay puntero, conserva la última posición válida.
+fn dragged_world(
+    rect: Rect,
+    pan: Vec2,
+    zoom: f32,
+    pointer: Option<Pos2>,
+    offset: Vec2,
+    last: Option<Pos2>,
+) -> Option<Pos2> {
+    match pointer {
+        Some(ptr) if rect.contains(ptr) => Some(screen_to_world(rect, pan, zoom, ptr) - offset),
+        _ => last,
+    }
+}
+
+/// Fija la posición final del nodo arrastrado en las posiciones de mundo y en
+/// el estado local, y devuelve el mapa completo que se guarda en el servidor.
+fn commit_node_drag(
+    worlds: &mut HashMap<String, Pos2>,
+    lab_state: &mut Option<LabState>,
+    node_id: &str,
+    pos: Pos2,
+) -> HashMap<String, Position> {
+    worlds.insert(node_id.to_string(), pos);
+    if let Some(state) = lab_state {
+        if let Some(node) = state.logical.nodes.iter_mut().find(|n| n.id == node_id) {
+            node.x = pos.x as f64;
+            node.y = pos.y as f64;
+        }
+    }
+    worlds
+        .iter()
+        .map(|(id, p)| {
+            (
+                id.clone(),
+                Position {
+                    x: p.x as f64,
+                    y: p.y as f64,
+                },
+            )
+        })
+        .collect()
+}
+
 fn world_positions(lab: &LabState) -> HashMap<String, Pos2> {
     lab.logical
         .nodes
@@ -318,6 +363,7 @@ impl NativeApp {
                                 if let Some(world) = worlds.get(&node.id) {
                                     let ptr_world = screen_to_world(rect, pan, zoom, ptr);
                                     self.drag_node = Some((node.id.clone(), ptr_world - *world));
+                                    self.drag_pos = Some(*world);
                                     self.drag_moved = false;
                                 }
                             } else {
@@ -330,51 +376,39 @@ impl NativeApp {
             }
         }
 
-        if primary_down {
-            if let (Some((node_id, offset)), Some(ptr)) = (self.drag_node.clone(), pointer) {
-                if rect.contains(ptr) {
-                    let ptr_world = screen_to_world(rect, pan, zoom, ptr);
-                    let new_world = ptr_world - offset;
+        // En el fotograma de liberación `primary_down` ya es falso; aplicar
+        // también ahí el último delta del puntero evita perder el movimiento
+        // final. La posición válida se conserva en `drag_pos` si el puntero
+        // salió del lienzo.
+        if primary_down || primary_released {
+            if let Some((node_id, offset)) = self.drag_node.clone() {
+                if let Some(new_world) =
+                    dragged_world(rect, pan, zoom, pointer, offset, self.drag_pos)
+                {
                     if let Some(old) = worlds.get(&node_id) {
                         if (*old - new_world).length() > 1.5 {
                             self.drag_moved = true;
                         }
                     }
                     worlds.insert(node_id, new_world);
+                    self.drag_pos = Some(new_world);
                 }
             }
         }
 
         if primary_released {
             if let Some((node_id, _)) = self.drag_node.take() {
+                let final_pos = self.drag_pos.take();
                 if self.drag_moved {
-                    if let Some(state) = &mut self.lab_state {
-                        for node in &mut state.logical.nodes {
-                            if node.id == node_id {
-                                if let Some(p) = worlds.get(&node.id) {
-                                    node.x = p.x as f64;
-                                    node.y = p.y as f64;
-                                }
-                            }
+                    if let Some(p) = final_pos {
+                        let positions =
+                            commit_node_drag(&mut worlds, &mut self.lab_state, &node_id, p);
+                        if let Some(lab_id) = self.current_lab.clone() {
+                            self.spawn_action("", move |c| {
+                                c.set_layout(&lab_id, "logical", &positions)?;
+                                Ok(String::new())
+                            });
                         }
-                    }
-                    let positions: HashMap<String, Position> = worlds
-                        .iter()
-                        .map(|(id, p)| {
-                            (
-                                id.clone(),
-                                Position {
-                                    x: p.x as f64,
-                                    y: p.y as f64,
-                                },
-                            )
-                        })
-                        .collect();
-                    if let Some(lab_id) = self.current_lab.clone() {
-                        self.spawn_action("", move |c| {
-                            c.set_layout(&lab_id, "logical", &positions)?;
-                            Ok(String::new())
-                        });
                     }
                 }
                 self.drag_moved = false;
@@ -836,4 +870,81 @@ fn port_screen(
         .iter()
         .find(|(id, _)| *id == endpoint.port)
         .map(|(_, pos)| *pos)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: &str, x: f64, y: f64) -> LogicalNode {
+        LogicalNode {
+            id: id.to_string(),
+            name: id.to_string(),
+            kind: NodeKind::Equipment,
+            backend: NodeBackend::Vm,
+            subtype: String::new(),
+            ref_name: id.to_string(),
+            x,
+            y,
+            ports: Vec::new(),
+            router: None,
+            status: String::new(),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn dragged_world_usa_el_puntero_y_conserva_la_ultima_posicion_al_salir() {
+        let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(400.0, 300.0));
+        let offset = Vec2::new(5.0, 7.0);
+        let last = Pos2::new(100.0, 80.0);
+        // Puntero dentro con zoom 2: mundo = (ptr - rect.min) / 2 - offset.
+        let inside = dragged_world(
+            rect,
+            Vec2::ZERO,
+            2.0,
+            Some(Pos2::new(110.0, 120.0)),
+            offset,
+            Some(last),
+        );
+        assert_eq!(inside, Some(Pos2::new(45.0, 43.0)));
+        // Puntero fuera del lienzo: se mantiene la última posición válida.
+        let outside = dragged_world(
+            rect,
+            Vec2::ZERO,
+            2.0,
+            Some(Pos2::new(900.0, 120.0)),
+            offset,
+            Some(last),
+        );
+        assert_eq!(outside, Some(last));
+        let no_pointer = dragged_world(rect, Vec2::ZERO, 2.0, None, offset, Some(last));
+        assert_eq!(no_pointer, Some(last));
+    }
+
+    #[test]
+    fn commit_node_drag_actualiza_estado_y_guarda_la_posicion_arrastrada() {
+        let mut worlds = HashMap::from([
+            ("a".to_string(), Pos2::new(10.0, 20.0)),
+            ("b".to_string(), Pos2::new(30.0, 40.0)),
+        ]);
+        let mut state = Some(LabState {
+            lab_id: "lab".into(),
+            interfaces: Vec::new(),
+            bridges: Vec::new(),
+            vms: Vec::new(),
+            logical: LogicalConfig {
+                nodes: vec![node("a", 10.0, 20.0), node("b", 30.0, 40.0)],
+                ..Default::default()
+            },
+            events: Vec::new(),
+            generated_at: 0,
+        });
+        let positions = commit_node_drag(&mut worlds, &mut state, "a", Pos2::new(123.5, 77.25));
+        assert_eq!(worlds.get("a"), Some(&Pos2::new(123.5, 77.25)));
+        assert_eq!(positions.get("a").map(|p| (p.x, p.y)), Some((123.5, 77.25)));
+        assert_eq!(positions.get("b").map(|p| (p.x, p.y)), Some((30.0, 40.0)));
+        let n = &state.as_ref().unwrap().logical.nodes[0];
+        assert_eq!((n.x, n.y), (123.5, 77.25));
+    }
 }

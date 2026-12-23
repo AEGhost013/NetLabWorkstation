@@ -43,6 +43,9 @@ impl NativeApp {
         if self.state_inflight || self.drag_node.is_some() {
             return;
         }
+        if self.drag_node.is_some() || self.hood_drag.is_some() {
+            return;
+        }
         let Some(id) = self.current_lab.clone() else {
             return;
         };
