@@ -27,7 +27,7 @@ No hay Node/React en el proyecto: el frontend son IIFE que amplían
 | `src/mcp/` | Servidor MCP por stdio (JSON-RPC) en `mod.rs`; catálogo y despacho de herramientas por dominio en `tools/` (`labs`, `l2`, `vms`, `logical`, `plugins`, `system`) |
 | `src/client.rs` | Cliente HTTP local compartido (token, reintento 401 y `send`/`request`), reexportado por el frontend nativo |
 | `src/validate.rs` | Validadores compartidos de ids, componentes de ruta, nombres de VM/nodo/interfaz/instantánea y archivos de subida |
-| `src/native/` | Frontend nativo alternativo egui/eframe (`gui`): `api.rs` reexporta `crate::client`, vistas, topología lógica interactiva, terminal WebSocket y diálogos |
+| `src/native/` | **Frontend principal y mantenido** egui/eframe (`gui`): `api.rs` reexporta `crate::client`, vistas, topología lógica interactiva, terminal WebSocket y diálogos |
 | `src/auth.rs` | Token de sesión, caducidad por inactividad y rotación |
 | `src/manager.rs` | Ciclo de vida de labs, autoguardado/restauración (`labs/<id>/lab.json`), RPC al supervisor, ajustes/ISOs, topologías, uplink |
 | `src/supervisor/` | Netns, L2 (`l2.rs`), VMs/QEMU (`vms.rs`, `qemu.rs`), serial y terminales (`terminal.rs`), nodos lógicos/cables (`logical.rs` y cálculos puros en `logical_model.rs`), routers netns (`routers.rs`), uplink (`uplink.rs`) y helpers (`netns.rs`); `mod.rs` concentra arranque, RPC y estado |
@@ -37,7 +37,7 @@ No hay Node/React en el proyecto: el frontend son IIFE que amplían
 | `src/protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
 | `src/preflight.rs` | Comprobaciones del entorno (unshare, KVM, módulos, QEMU...) |
 | `src/plugins.rs` | Descubrimiento, validación y ejecución de plugins de integración |
-| `assets/` | UI: `index.html`, `app.css`, JS modular y vendorizados |
+| `assets/` | UI web **legacy/congelada** (respaldo mientras el nativo alcanza paridad): `index.html`, `app.css`, JS y vendorizados |
 | `tests/integration.rs` | Tests E2E con el binario real y labs descartables |
 | `plugins/wireshark/` | Plugin de referencia (captura en el netns) |
 | `install.sh` | Instalación como servicio systemd, usuario `netlab` y sudoers |
@@ -128,7 +128,12 @@ Notas:
 
 ### Frontend
 
-- Cada archivo es un IIFE en modo estricto que amplía `window.NL`; no añadas
+- El **frontend nativo** (`src/native/`, egui/eframe) es el cliente activo y el
+  foco de mantenimiento; añade mejoras funcionales y pruebas ahí.
+- La **UI web** (`assets/*.js`) es **legacy y está congelada**: no refactorizar
+  su estructura ni añadir funcionalidades. Solo tocar por seguridad,
+  compatibilidad con la API existente o fallos bloqueantes.
+- Cada archivo web es un IIFE en modo estricto que amplía `window.NL`; no añadas
   frameworks ni pasos de compilación.
 - Todo dato dinámico debe pasar por `NL.esc()` antes de insertarse como HTML, y
   las URLs por `encodeURIComponent`/`NL.enc`.

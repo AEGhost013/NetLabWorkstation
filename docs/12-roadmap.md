@@ -99,7 +99,7 @@ Pendiente (extras):
 - Vista Bajo el capó editable y sincronizada; master L2.
 - Layout en servidor, export/import e instantáneas con topología lógica.
 
-### Fase 3.7 — Frontend nativo alternativo (implementado)
+### Fase 3.7 — Frontend nativo (implementado; cliente activo desde la Fase 3 del plan de reorganización)
 
 - Subcomando `gui` con egui/eframe que consume la misma API local y token de sesión.
 - Backend embebido con apagado ordenado o conexión a un `serve` existente
@@ -133,8 +133,7 @@ Pendiente (extras):
 - ISO sin consola serial → usar VNC.
 - Posiciones de paneles flotantes en `localStorage`; posiciones de nodos en el
   servidor.
-- El frontend nativo no incluye VNC, vista «Bajo el capó» ni subida de ISOs/discos;
-  esas funciones siguen disponibles en la UI web contra el mismo backend.
+- El frontend nativo es el cliente activo y mantenido; aún no incluye VNC, vista «Bajo el capó» ni subida de ISOs/discos. La UI web embebida queda como **legacy congelada** y sigue disponible como respaldo contra el mismo backend.
 - Jobs de plugins en memoria, salida truncada a 64 KiB por flujo, no
   persistentes; la captura de prueba queda como `.pcap` en el lab.
 - «Abrir en Wireshark» requiere sesión gráfica en el backend; el servicio
