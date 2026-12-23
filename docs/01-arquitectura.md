@@ -41,10 +41,12 @@ Backend Axum (usuario sin privilegios de red en el host)
 | `server.rs` | Axum: rutas REST, WebSockets, middleware de auth/CSRF/headers, assets embebidos, descarga/subida de discos y validación de entrada |
 | `auth.rs` | Token de sesión de 256 bits en `<home>/session.token` (0600), caducidad por inactividad y rotación |
 | `manager.rs` | Ciclo de vida de laboratorios, persistencia `lab.json`, instantáneas de topología, export/import, ajustes/ISOs y uplink |
-| `supervisor/` | Proceso interno por laboratorio, dividido por dominio: `mod.rs` (arranque, RPC, estado y auditoría), `l2.rs` (bridges, veth, VLAN, master), `vms.rs` (ciclo de vida e ISOs de VM), `qemu.rs` (QEMU, QMP/HMP, snapshots, cloud-init y hub serial), `logical.rs` (nodos, puertos, cables y layout), `routers.rs` (routers netns, forwarding y NAT), `uplink.rs` (extremo del uplink), `netns.rs` (helpers `ip`/`nsenter`, interfaces y validaciones), `terminal.rs` (shell PTY) y `tests.rs` |
+| `supervisor/` | Proceso interno por laboratorio, dividido por dominio: `mod.rs` (arranque, RPC, estado y auditoría), `l2.rs` (bridges, veth, VLAN, master), `vms.rs` (ciclo de vida e ISOs de VM), `qemu.rs` (QEMU, QMP/HMP, snapshots, cloud-init y hub serial), `logical.rs` (nodos, puertos, cables y layout) y `logical_model.rs` (cálculos puros), `routers.rs` (routers netns, forwarding y NAT), `uplink.rs` (extremo del uplink), `netns.rs` (helpers `ip`/`nsenter`, interfaces y validaciones), `terminal.rs` (shell PTY) y `tests.rs` |
 | `uplink.rs` | Helper root ejecutado vía `sudo -n`: veth host↔lab, subred `/30`, NAT opcional, modo L2 y limpieza |
 | `plugins.rs` | Descubrimiento de plugins, validación de manifiestos, ejecución como jobs, captura de salida, timeout y cancelación |
-| `mcp.rs` | Servidor MCP por stdio (JSON-RPC 2.0) que traduce herramientas a la API HTTP local |
+| `mcp/` | Servidor MCP por stdio (JSON-RPC 2.0) que traduce herramientas a la API HTTP local: `mod.rs` (protocolo y errores) y `tools/` (catálogo y despacho por dominio) |
+| `client.rs` | Cliente HTTP local compartido con token y reintento 401; `native/api.rs` lo reexporta |
+| `validate.rs` | Validadores compartidos de ids, componentes de ruta, nombres y archivos de subida |
 | `preflight.rs` | Comprobaciones del entorno sin efectos laterales |
 | `settings.rs` | Ajustes persistentes (`settings.json`): `iso_dir` y `recent_isos` |
 | `pty.rs` | PTY para shell del laboratorio y del host |
@@ -56,7 +58,7 @@ Backend Axum (usuario sin privilegios de red en el host)
 
 Módulo Rust compilado dentro del mismo binario. No accede directamente a
 `LabManager`: usa la misma API HTTP/WebSocket que la UI web para respetar
-validaciones, auth, auditoría y contrato (`ApiClient` lee `<home>/session.token`, añade
+validaciones, auth, auditoría y contrato (`ApiClient` de `client.rs` lee `<home>/session.token`, añade
 `x-netlab-token` y reintenta una vez tras un 401 recargando el token). La UI se dibuja
 con egui/eframe (`glow`, X11/Wayland) en el hilo principal; las peticiones y los
 terminales WebSocket corren en hilos separados y devuelven resultados por canal. El

@@ -738,7 +738,11 @@ sus licencias originales (véanse sus archivos `LICENSE`/`*LICENSE*`).
 src/
   main.rs        # CLI: serve / gui / preflight / mcp / supervisor / uplink-helper
   server.rs      # Axum, API REST, WebSockets, auth, CSP
-  mcp.rs         # servidor MCP por stdio (JSON-RPC) que usa la API local
+  mcp/           # servidor MCP por stdio (JSON-RPC) que usa la API local
+    mod.rs       # protocolo, sesión, errores y helpers de herramientas
+    tools/       # catálogo y despacho por dominio (labs, l2, vms, logical, plugins, system)
+  client.rs      # cliente HTTP local con token y reintento 401 (MCP y frontend nativo)
+  validate.rs    # validadores compartidos de ids, nombres y rutas
   native/        # frontend nativo egui/eframe: api, app, topology, views, dialogs, terminal
   auth.rs        # token de sesión y caducidad por inactividad
   manager.rs     # ciclo de vida de labs, ajustes/ISOs, topología, uplink
@@ -749,6 +753,7 @@ src/
     vms.rs       # alta, arranque, parada, NICs, ISO y snapshots de VM
     qemu.rs      # QEMU, QMP/HMP, cloud-init y hub serial
     logical.rs   # nodos lógicos, puertos, cables, layout y estado lógico
+    logical_model.rs # cálculos puros de puertos, ids, veth, bridges auxiliares y posiciones
     routers.rs   # routers netns, puertos, forwarding y NAT
     uplink.rs    # extremo del uplink dentro del netns
     netns.rs     # helpers ip/nsenter, interfaces y validaciones
