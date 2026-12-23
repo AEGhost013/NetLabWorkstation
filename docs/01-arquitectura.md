@@ -52,7 +52,7 @@ Backend Axum (usuario sin privilegios de red en el host)
 | `pty.rs` | PTY para shell del laboratorio y del host |
 | `protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
 | `assets.rs` | Assets embebidos con `rust-embed` |
-| `native/` | **Frontend principal** (egui/eframe): `api.rs` cliente HTTP con token y reintento 401, `app.rs` estado/polling, `topology.rs` lienzo lógico, `views.rs`, `dialogs.rs`, `terminal.rs` (WebSocket blocking), `mod.rs` arranque del backend embebido o conexión a uno existente |
+| `native/` | **Frontend principal** (egui/eframe): `api.rs` reexporta `client`, `app/` (estado, tareas, actualización, formato y bucle eframe), `views/` (una vista por archivo, incluida `hood.rs`), `dialogs/` (diálogos por familia + `forms.rs` puro), `topology.rs` (lienzo lógico), `terminal.rs` (WebSocket blocking), `term_emu.rs` (emulador VT/ANSI), `vnc.rs` (cliente RFB nativo) y `mod.rs` (arranque del backend embebido o conexión a uno existente) |
 
 ### Frontend nativo (`src/native/`)
 
@@ -64,7 +64,10 @@ validaciones, auth, auditoría y contrato (`ApiClient` de `client.rs` lee `<home
 con egui/eframe (`glow`, X11/Wayland) en el hilo principal; las peticiones y los
 terminales WebSocket corren en hilos separados y devuelven resultados por canal. El
 subcomando `gui` puede embeber el backend Axum con `server::run_until` o conectarse a un
-`serve` existente (`--connect-only`).
+`serve` existente (`--connect-only`). Incluye paridad funcional con la UI web legacy:
+vista «Bajo el capó» con layout `hood` en servidor, VNC nativo por RFB sobre el
+WebSocket de QEMU, subida en streaming de ISOs/discos y emulador de terminal VT/ANSI
+mínimo; no depende de `assets/` ni de noVNC/xterm.js.
 
 ### Frontend web (`assets/`) — legacy congelado
 

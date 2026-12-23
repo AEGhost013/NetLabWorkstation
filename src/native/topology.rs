@@ -725,6 +725,19 @@ impl NativeApp {
                                     let ctx = ui.ctx().clone();
                                     self.open_vm_serial_ws(&ctx, &vm.name);
                                 }
+                                if vm.state == "running"
+                                    && vm.vnc
+                                    && ui.button("Pantalla VNC").clicked()
+                                {
+                                    let ctx = ui.ctx().clone();
+                                    self.open_vnc(&ctx, &vm.name);
+                                }
+                                if ui.button("Instantáneas").clicked() {
+                                    self.open_snapshots(&vm.name);
+                                }
+                                if ui.button("Cambiar ISO").clicked() {
+                                    self.open_iso_editor(&vm.name, vm.iso.as_deref());
+                                }
                                 if ui.button("Máquinas").clicked() {
                                     self.view = View::Machines;
                                 }

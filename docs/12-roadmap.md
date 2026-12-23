@@ -104,8 +104,9 @@ Pendiente (extras):
 - Subcomando `gui` con egui/eframe que consume la misma API local y token de sesión.
 - Backend embebido con apagado ordenado o conexión a un `serve` existente
   (`--connect-only`).
-- Vistas nativas para labs, topología lógica interactiva, VMs/snapshots, red L2,
-  terminales WebSocket, auditoría, plugins y ajustes/preflight.
+- Vistas nativas para labs, topología lógica interactiva, «Bajo el capó», VMs/snapshots,
+  red L2, terminales WebSocket con emulador VT/ANSI, pantalla VNC nativa (RFB), subida de
+  ISOs y discos, auditoría, plugins y ajustes/preflight.
 
 ## No objetivos
 
@@ -133,7 +134,9 @@ Pendiente (extras):
 - ISO sin consola serial → usar VNC.
 - Posiciones de paneles flotantes en `localStorage`; posiciones de nodos en el
   servidor.
-- El frontend nativo es el cliente activo y mantenido; aún no incluye VNC, vista «Bajo el capó» ni subida de ISOs/discos. La UI web embebida queda como **legacy congelada** y sigue disponible como respaldo contra el mismo backend.
+- El frontend nativo es el cliente activo y mantenido y cubre la paridad funcional
+  (VNC, «Bajo el capó», ISOs/discos y terminal VT/ANSI). La UI web embebida queda como
+  **legacy congelada** y sigue disponible como respaldo contra el mismo backend.
 - Jobs de plugins en memoria, salida truncada a 64 KiB por flujo, no
   persistentes; la captura de prueba queda como `.pcap` en el lab.
 - «Abrir en Wireshark» requiere sesión gráfica en el backend; el servicio

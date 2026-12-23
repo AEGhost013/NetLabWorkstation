@@ -1,13 +1,15 @@
-//! Terminal WebSocket sencilla para el frontend nativo.
+//! Terminal WebSocket para el frontend nativo.
 //!
 //! Se usa para el shell del laboratorio, el shell de routers netns, el shell
 //! del host (con confirmación explícita) y la consola serial de las VMs. El
-//! backend habla WebSocket binario sobre el PTY/socket; aquí se muestra el
-//! texto en un área monoespaciada con entrada por línea (sin emulador ANSI
-//! completo, pero sí se limpian las secuencias de escape para que sea legible).
+//! backend habla WebSocket binario sobre el PTY/socket; los bytes se alimentan
+//! a un emulador VT/ANSI mínimo (`term_emu`) que mantiene la rejilla y los
+//! colores, y el teclado se reenvía como bytes de terminal (incluidas flechas,
+//! Tab, Ctrl+tecla y pegado).
 
 use crate::native::api::enc;
 use crate::native::app::{NativeApp, TermCmd, TerminalSession};
+use crate::native::term_emu::TermEmu;
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
@@ -20,10 +22,10 @@ impl NativeApp {
         self.close_terminal();
         let client = self.client.clone();
         let url = client.ws_url(&path);
-        let output = Arc::new(Mutex::new(String::new()));
+        let screen = Arc::new(Mutex::new(TermEmu::new(120, 40)));
         let alive = Arc::new(AtomicBool::new(true));
         let (input, input_rx) = channel::<TermCmd>();
-        let out_thread = Arc::clone(&output);
+        let screen_thread = Arc::clone(&screen);
         let alive_thread = Arc::clone(&alive);
         let ctx_thread = ctx.clone();
         std::thread::spawn(move || {
@@ -56,11 +58,10 @@ impl NativeApp {
                         }
                         match ws.read() {
                             Ok(Message::Text(text)) => {
-                                append_output(&out_thread, &text, &ctx_thread)
+                                feed_screen(&screen_thread, text.as_bytes(), &ctx_thread)
                             }
                             Ok(Message::Binary(bytes)) => {
-                                let text = String::from_utf8_lossy(&bytes);
-                                append_output(&out_thread, &text, &ctx_thread);
+                                feed_screen(&screen_thread, &bytes, &ctx_thread);
                             }
                             Ok(Message::Close(_)) => break,
                             Ok(_) => {}
@@ -76,9 +77,9 @@ impl NativeApp {
                     }
                 }
                 Err(err) => {
-                    append_output(
-                        &out_thread,
-                        &format!("\r\n[netlab] no se pudo abrir la terminal: {err}\r\n"),
+                    feed_screen(
+                        &screen_thread,
+                        format!("\r\n[netlab] no se pudo abrir la terminal: {err}\r\n").as_bytes(),
                         &ctx_thread,
                     );
                 }
@@ -88,11 +89,10 @@ impl NativeApp {
         });
         self.terminal = Some(TerminalSession {
             title,
-            output,
+            screen,
             input,
             alive,
         });
-        self.term_input.clear();
     }
 
     /// Cierra la terminal activa si existe.
@@ -109,12 +109,6 @@ impl NativeApp {
                 let _ = term.input.send(TermCmd::Data(data.to_string()));
             }
         }
-    }
-
-    /// Envía la línea escrita en el campo de entrada (con CR de terminal).
-    pub(super) fn submit_terminal_input(&mut self) {
-        let line = std::mem::take(&mut self.term_input);
-        self.send_terminal(&format!("{line}\r"));
     }
 
     /// Abre el shell del laboratorio actual.
@@ -159,82 +153,127 @@ impl NativeApp {
     }
 }
 
-fn append_output(output: &Arc<Mutex<String>>, text: &str, ctx: &egui::Context) {
-    let clean = strip_ansi(text);
-    if clean.is_empty() {
-        return;
-    }
-    if let Ok(mut guard) = output.lock() {
-        guard.push_str(&clean);
-        const MAX: usize = 240_000;
-        if guard.len() > MAX {
-            let cut = guard.len() - MAX;
-            let boundary = guard
-                .char_indices()
-                .find(|(idx, _)| *idx >= cut)
-                .map(|(idx, _)| idx)
-                .unwrap_or(0);
-            guard.drain(..boundary);
-        }
+fn feed_screen(screen: &Arc<Mutex<TermEmu>>, bytes: &[u8], ctx: &egui::Context) {
+    if let Ok(mut guard) = screen.lock() {
+        guard.feed_bytes(bytes);
     }
     ctx.request_repaint();
 }
 
-/// Limpia secuencias ANSI (CSI/OSC) y normaliza CRLF para mostrar el texto.
-pub(super) fn strip_ansi(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\x1b' => match chars.peek().copied() {
-                Some('[') => {
-                    chars.next();
-                    for n in chars.by_ref() {
-                        if ('@'..='~').contains(&n) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    chars.next();
-                    while let Some(n) = chars.next() {
-                        if n == '\x07' {
-                            break;
-                        }
-                        if n == '\x1b' && chars.peek() == Some(&'\\') {
-                            chars.next();
-                            break;
-                        }
-                    }
-                }
-                Some(_) => {
-                    chars.next();
-                }
-                None => {}
-            },
-            '\r' => {
-                if chars.peek() == Some(&'\n') {
-                    chars.next();
-                    out.push('\n');
-                }
-            }
-            '\u{8}' => {
-                out.pop();
-            }
-            other if other >= ' ' || other == '\n' || other == '\t' => out.push(other),
-            _ => {}
+/// Traduce una tecla egui a los bytes que espera una PTY/PowerShell/serial.
+/// Devuelve `None` para teclas de texto imprimible (las cubre `Event::Text`).
+pub(in crate::native) fn key_to_terminal_bytes(
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+) -> Option<Vec<u8>> {
+    use egui::Key::*;
+    let ctrl = modifiers.ctrl || modifiers.command;
+    if ctrl {
+        if let Some(byte) = match key {
+            A => Some(0x01),
+            B => Some(0x02),
+            C => Some(0x03),
+            D => Some(0x04),
+            E => Some(0x05),
+            F => Some(0x06),
+            G => Some(0x07),
+            H => Some(0x08),
+            I => Some(0x09),
+            J => Some(0x0a),
+            K => Some(0x0b),
+            L => Some(0x0c),
+            M => Some(0x0d),
+            N => Some(0x0e),
+            O => Some(0x0f),
+            P => Some(0x10),
+            Q => Some(0x11),
+            R => Some(0x12),
+            S => Some(0x13),
+            T => Some(0x14),
+            U => Some(0x15),
+            V => Some(0x16),
+            W => Some(0x17),
+            X => Some(0x18),
+            Y => Some(0x19),
+            Z => Some(0x1a),
+            Space => Some(0x00),
+            _ => None,
+        } {
+            return Some(vec![byte]);
+        }
+        if matches!(key, OpenBracket) {
+            return Some(vec![0x1b]);
+        }
+        if matches!(key, Backslash) {
+            return Some(vec![0x1c]);
+        }
+        if matches!(key, CloseBracket) {
+            return Some(vec![0x1d]);
+        }
+        if matches!(key, Backtick) {
+            return Some(vec![0x1e]);
         }
     }
-    out
+    let seq = match key {
+        Enter => Some("\r".to_string()),
+        Tab => Some("\t".to_string()),
+        Backspace => Some("\x7f".to_string()),
+        Escape => Some("\x1b".to_string()),
+        Delete => Some("\x1b[3~".into()),
+        Insert => Some("\x1b[2~".into()),
+        ArrowUp => Some("\x1b[A".into()),
+        ArrowDown => Some("\x1b[B".into()),
+        ArrowRight => Some("\x1b[C".into()),
+        ArrowLeft => Some("\x1b[D".into()),
+        Home => Some("\x1b[H".into()),
+        End => Some("\x1b[F".into()),
+        PageUp => Some("\x1b[5~".into()),
+        PageDown => Some("\x1b[6~".into()),
+        F1 => Some("\x1bOP".into()),
+        F2 => Some("\x1bOQ".into()),
+        F3 => Some("\x1bOR".into()),
+        F4 => Some("\x1bOS".into()),
+        F5 => Some("\x1b[15~".into()),
+        F6 => Some("\x1b[17~".into()),
+        F7 => Some("\x1b[18~".into()),
+        F8 => Some("\x1b[19~".into()),
+        F9 => Some("\x1b[20~".into()),
+        F10 => Some("\x1b[21~".into()),
+        F11 => Some("\x1b[23~".into()),
+        F12 => Some("\x1b[24~".into()),
+        _ => None,
+    };
+    let mut bytes = seq?.into_bytes();
+    if modifiers.alt {
+        let mut out = vec![0x1b];
+        out.append(&mut bytes);
+        bytes = out;
+    }
+    Some(bytes)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::strip_ansi;
+    use super::key_to_terminal_bytes;
+    use eframe::egui;
 
     #[test]
-    fn quita_secuencias_y_normaliza_crlf() {
-        assert_eq!(strip_ansi("\x1b[31mhola\x1b[0m\r\nmundo"), "hola\nmundo");
-        assert_eq!(strip_ansi("abc\x1b]0;titulo\x07def"), "abcdef");
+    fn traduce_teclas_de_control_y_navegacion() {
+        assert_eq!(
+            key_to_terminal_bytes(egui::Key::C, egui::Modifiers::CTRL),
+            Some(vec![0x03])
+        );
+        assert_eq!(
+            key_to_terminal_bytes(egui::Key::ArrowUp, egui::Modifiers::NONE),
+            Some(b"\x1b[A".to_vec())
+        );
+        assert_eq!(
+            key_to_terminal_bytes(egui::Key::Enter, egui::Modifiers::ALT),
+            Some(b"\x1b\r".to_vec())
+        );
+        assert_eq!(
+            key_to_terminal_bytes(egui::Key::A, egui::Modifiers::NONE),
+            None
+        );
     }
 }

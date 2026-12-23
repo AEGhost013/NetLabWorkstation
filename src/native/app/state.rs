@@ -1,0 +1,406 @@
+//! Estado local, tipos de mensajes y formularios del frontend nativo.
+
+use crate::native::api::*;
+use crate::protocol::*;
+use eframe::egui;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::native) enum View {
+    Topology,
+    Hood,
+    Machines,
+    Network,
+    Terminal,
+    Audit,
+    Plugins,
+    Settings,
+}
+
+impl View {
+    pub(in crate::native) fn label(self) -> &'static str {
+        match self {
+            View::Topology => "Topología",
+            View::Hood => "Bajo el capó",
+            View::Machines => "Máquinas",
+            View::Network => "Red",
+            View::Terminal => "Terminal",
+            View::Audit => "Auditoría",
+            View::Plugins => "Plugins",
+            View::Settings => "Ajustes",
+        }
+    }
+
+    pub(in crate::native) const ALL: [View; 8] = [
+        View::Topology,
+        View::Hood,
+        View::Machines,
+        View::Network,
+        View::Terminal,
+        View::Audit,
+        View::Plugins,
+        View::Settings,
+    ];
+}
+
+pub(in crate::native) enum Msg {
+    Labs(Result<Vec<LabSummary>, String>),
+    State {
+        lab_id: String,
+        result: Result<Box<LabState>, String>,
+    },
+    Action {
+        label: String,
+        result: Result<String, String>,
+    },
+    Settings(Result<SettingsResponse, String>),
+    Isos(Result<crate::settings::IsoListing, String>),
+    Preflight(Result<PreflightResponse, String>),
+    TopoSnaps(Result<Vec<crate::manager::TopologySnapshotSummary>, String>),
+    Plugins(Result<PluginsResponse, String>),
+    Jobs(Result<Vec<crate::plugins::PluginJob>, String>),
+    Snapshots {
+        vm: String,
+        result: Result<Vec<String>, String>,
+    },
+    Export(Result<String, String>),
+    Import(Result<String, String>),
+}
+
+pub(in crate::native) struct Toast {
+    pub(in crate::native) text: String,
+    pub(in crate::native) error: bool,
+    pub(in crate::native) at: Instant,
+}
+
+#[derive(Clone)]
+pub(in crate::native) struct VmForm {
+    pub(in crate::native) name: String,
+    pub(in crate::native) memory_mb: u32,
+    pub(in crate::native) cpus: u32,
+    pub(in crate::native) disk_gb: u32,
+    pub(in crate::native) iso: String,
+    pub(in crate::native) disk_image: String,
+    pub(in crate::native) offline: bool,
+    pub(in crate::native) nics: Vec<(String, String)>,
+    pub(in crate::native) cloud_init: bool,
+    pub(in crate::native) ci_profile: String,
+    pub(in crate::native) ci_user: String,
+    pub(in crate::native) ci_password: String,
+    pub(in crate::native) ci_ssh_key: String,
+}
+
+impl VmForm {
+    pub(in crate::native) fn new(default_bridge: &str) -> Self {
+        Self {
+            name: String::new(),
+            memory_mb: 512,
+            cpus: 1,
+            disk_gb: 8,
+            iso: String::new(),
+            disk_image: String::new(),
+            offline: false,
+            nics: vec![(default_bridge.to_string(), String::new())],
+            cloud_init: false,
+            ci_profile: "cloud-init".into(),
+            ci_user: "root".into(),
+            ci_password: String::new(),
+            ci_ssh_key: String::new(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(in crate::native) struct NodeForm {
+    pub(in crate::native) kind: String,
+    pub(in crate::native) backend: String,
+    pub(in crate::native) subtype: String,
+    pub(in crate::native) name: String,
+    pub(in crate::native) ports: u32,
+    pub(in crate::native) memory_mb: u32,
+    pub(in crate::native) cpus: u32,
+    pub(in crate::native) disk_gb: u32,
+    pub(in crate::native) iso: String,
+    pub(in crate::native) disk_image: String,
+    pub(in crate::native) ci_user: String,
+    pub(in crate::native) ci_password: String,
+    pub(in crate::native) ci_ssh_key: String,
+}
+
+impl Default for NodeForm {
+    fn default() -> Self {
+        Self {
+            kind: "equipment".into(),
+            backend: "vm".into(),
+            subtype: "pc".into(),
+            name: String::new(),
+            ports: 1,
+            memory_mb: 512,
+            cpus: 1,
+            disk_gb: 8,
+            iso: String::new(),
+            disk_image: String::new(),
+            ci_user: "root".into(),
+            ci_password: String::new(),
+            ci_ssh_key: String::new(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(in crate::native) struct RouterForm {
+    pub(in crate::native) node_ref: String,
+    pub(in crate::native) forwarding: bool,
+    pub(in crate::native) nat: bool,
+    pub(in crate::native) default_gateway: String,
+    pub(in crate::native) wan_port: String,
+    pub(in crate::native) ports: Vec<(String, String)>,
+}
+
+#[derive(Clone)]
+pub(in crate::native) struct UplinkForm {
+    pub(in crate::native) nat: bool,
+    pub(in crate::native) l2: bool,
+    pub(in crate::native) host_if: String,
+}
+
+pub(in crate::native) enum ConfirmAction {
+    DeleteLab {
+        id: String,
+    },
+    DeleteVm {
+        lab: String,
+        name: String,
+    },
+    DeleteNode {
+        lab: String,
+        node: String,
+        name: String,
+    },
+    DeleteBridge {
+        lab: String,
+        name: String,
+    },
+    DeleteLink {
+        lab: String,
+        name: String,
+    },
+    DisconnectCable {
+        lab: String,
+        cable: String,
+    },
+    RestoreSnapshot {
+        lab: String,
+        vm: String,
+        snap: String,
+    },
+    DeleteSnapshot {
+        lab: String,
+        vm: String,
+        snap: String,
+    },
+}
+
+pub(in crate::native) struct ConfirmDialog {
+    pub(in crate::native) title: String,
+    pub(in crate::native) text: String,
+    pub(in crate::native) action: ConfirmAction,
+    pub(in crate::native) keep_disk: bool,
+    pub(in crate::native) ask_keep_disk: bool,
+}
+
+pub(in crate::native) enum TermCmd {
+    Data(String),
+    Close,
+}
+
+pub(in crate::native) struct TerminalSession {
+    pub(in crate::native) title: String,
+    pub(in crate::native) screen: Arc<Mutex<crate::native::term_emu::TermEmu>>,
+    pub(in crate::native) input: Sender<TermCmd>,
+    pub(in crate::native) alive: Arc<AtomicBool>,
+}
+
+pub(in crate::native) struct NativeApp {
+    pub(in crate::native) client: ApiClient,
+    pub(in crate::native) home: PathBuf,
+    pub(in crate::native) tx: Sender<Msg>,
+    pub(in crate::native) rx: Receiver<Msg>,
+    pub(in crate::native) labs: Vec<LabSummary>,
+    pub(in crate::native) current_lab: Option<String>,
+    pub(in crate::native) lab_state: Option<LabState>,
+    pub(in crate::native) view: View,
+    pub(in crate::native) selected_node: Option<String>,
+    pub(in crate::native) selected_cable: Option<String>,
+    pub(in crate::native) port_pick: Option<CableEndpoint>,
+    pub(in crate::native) toasts: Vec<Toast>,
+    pub(in crate::native) connection_error: Option<String>,
+    pub(in crate::native) labs_inflight: bool,
+    pub(in crate::native) state_inflight: bool,
+    pub(in crate::native) jobs_inflight: bool,
+    pub(in crate::native) last_labs_poll: Instant,
+    pub(in crate::native) last_state_poll: Instant,
+    pub(in crate::native) last_jobs_poll: Instant,
+    pub(in crate::native) last_plugins_poll: Instant,
+    // topología
+    pub(in crate::native) topo_zoom: f32,
+    pub(in crate::native) topo_pan: egui::Vec2,
+    pub(in crate::native) drag_node: Option<(String, egui::Vec2)>,
+    pub(in crate::native) drag_moved: bool,
+    // vista «Bajo el capó»
+    pub(in crate::native) hood_positions: HashMap<String, Position>,
+    pub(in crate::native) hood_zoom: f32,
+    pub(in crate::native) hood_pan: egui::Vec2,
+    pub(in crate::native) hood_drag: Option<(String, egui::Vec2)>,
+    pub(in crate::native) hood_drag_moved: bool,
+    pub(in crate::native) hood_selected: Option<(String, String)>,
+    // vistas / ajustes
+    pub(in crate::native) settings: Option<SettingsResponse>,
+    pub(in crate::native) isos: Option<crate::settings::IsoListing>,
+    pub(in crate::native) preflight: Option<PreflightResponse>,
+    pub(in crate::native) topo_snaps: Vec<crate::manager::TopologySnapshotSummary>,
+    pub(in crate::native) plugins: Option<PluginsResponse>,
+    pub(in crate::native) jobs: Vec<crate::plugins::PluginJob>,
+    pub(in crate::native) plugin_targets: HashMap<String, (String, String)>,
+    pub(in crate::native) iso_dir_edit: String,
+    pub(in crate::native) iso_upload_path: String,
+    pub(in crate::native) iso_upload_overwrite: bool,
+    pub(in crate::native) disk_upload_paths: HashMap<String, String>,
+    pub(in crate::native) disk_download_paths: HashMap<String, String>,
+    pub(in crate::native) export_path: String,
+    pub(in crate::native) import_path: String,
+    pub(in crate::native) import_name: String,
+    pub(in crate::native) topo_snap_name: String,
+    pub(in crate::native) host_confirm: bool,
+    pub(in crate::native) vm_attach_bridge: HashMap<String, String>,
+    pub(in crate::native) master_edit: HashMap<String, String>,
+    // terminal y VNC
+    pub(in crate::native) vnc: Option<crate::native::vnc::VncSession>,
+    pub(in crate::native) terminal: Option<TerminalSession>,
+    // diálogos
+    pub(in crate::native) show_new_lab: bool,
+    pub(in crate::native) new_lab_name: String,
+    pub(in crate::native) show_vm_form: bool,
+    pub(in crate::native) vm_form: VmForm,
+    pub(in crate::native) vm_form_error: Option<String>,
+    pub(in crate::native) show_node_form: bool,
+    pub(in crate::native) node_form: NodeForm,
+    pub(in crate::native) node_form_error: Option<String>,
+    pub(in crate::native) router_form: Option<RouterForm>,
+    pub(in crate::native) show_uplink: bool,
+    pub(in crate::native) uplink_form: UplinkForm,
+    pub(in crate::native) show_new_bridge: bool,
+    pub(in crate::native) bridge_name: String,
+    pub(in crate::native) show_new_link: bool,
+    pub(in crate::native) link_name: String,
+    pub(in crate::native) link_peer: String,
+    pub(in crate::native) show_new_vlan: bool,
+    pub(in crate::native) vlan_parent: String,
+    pub(in crate::native) vlan_id: u32,
+    pub(in crate::native) snapshot_vm: Option<String>,
+    pub(in crate::native) snapshot_list: Option<Vec<String>>,
+    pub(in crate::native) snapshot_new: String,
+    pub(in crate::native) iso_edit_vm: Option<String>,
+    pub(in crate::native) iso_edit_value: String,
+    pub(in crate::native) confirm: Option<ConfirmDialog>,
+}
+
+impl NativeApp {
+    pub(in crate::native) fn new(
+        cc: &eframe::CreationContext<'_>,
+        client: ApiClient,
+        home: PathBuf,
+    ) -> Self {
+        super::ui::install_style(&cc.egui_ctx);
+        let (tx, rx) = channel();
+        let mut app = Self {
+            client,
+            home,
+            tx,
+            rx,
+            labs: Vec::new(),
+            current_lab: None,
+            lab_state: None,
+            view: View::Topology,
+            selected_node: None,
+            selected_cable: None,
+            port_pick: None,
+            toasts: Vec::new(),
+            connection_error: None,
+            labs_inflight: false,
+            state_inflight: false,
+            jobs_inflight: false,
+            last_labs_poll: Instant::now(),
+            last_state_poll: Instant::now(),
+            last_jobs_poll: Instant::now(),
+            last_plugins_poll: Instant::now(),
+            topo_zoom: 1.0,
+            topo_pan: egui::Vec2::ZERO,
+            drag_node: None,
+            drag_moved: false,
+            hood_positions: HashMap::new(),
+            hood_zoom: 1.0,
+            hood_pan: egui::Vec2::ZERO,
+            hood_drag: None,
+            hood_drag_moved: false,
+            hood_selected: None,
+            settings: None,
+            isos: None,
+            preflight: None,
+            topo_snaps: Vec::new(),
+            plugins: None,
+            jobs: Vec::new(),
+            plugin_targets: HashMap::new(),
+            iso_dir_edit: String::new(),
+            iso_upload_path: String::new(),
+            iso_upload_overwrite: false,
+            disk_upload_paths: HashMap::new(),
+            disk_download_paths: HashMap::new(),
+            export_path: String::new(),
+            import_path: String::new(),
+            import_name: String::new(),
+            topo_snap_name: String::new(),
+            host_confirm: false,
+            vm_attach_bridge: HashMap::new(),
+            master_edit: HashMap::new(),
+            vnc: None,
+            terminal: None,
+            show_new_lab: false,
+            new_lab_name: String::new(),
+            show_vm_form: false,
+            vm_form: VmForm::new("lab0"),
+            vm_form_error: None,
+            show_node_form: false,
+            node_form: NodeForm::default(),
+            node_form_error: None,
+            router_form: None,
+            show_uplink: false,
+            uplink_form: UplinkForm {
+                nat: false,
+                l2: false,
+                host_if: String::new(),
+            },
+            show_new_bridge: false,
+            bridge_name: String::new(),
+            show_new_link: false,
+            link_name: String::new(),
+            link_peer: String::new(),
+            show_new_vlan: false,
+            vlan_parent: String::new(),
+            vlan_id: 10,
+            snapshot_vm: None,
+            snapshot_list: None,
+            snapshot_new: String::new(),
+            iso_edit_vm: None,
+            iso_edit_value: String::new(),
+            confirm: None,
+        };
+        app.refresh_labs();
+        app
+    }
+}

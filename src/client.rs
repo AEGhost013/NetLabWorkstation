@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -584,6 +585,147 @@ impl ApiClient {
         )
     }
 
+    /// Sube un archivo local al directorio de ISOs configurado (`POST /api/isos/upload`).
+    /// El cuerpo se envía en streaming desde disco para no cargar la imagen en memoria.
+    pub fn upload_iso_file(&self, source: &Path, overwrite: bool) -> Result<Value, String> {
+        let name = source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| format!("ruta de archivo inválida: {}", source.display()))?;
+        let path = format!(
+            "/api/isos/upload?name={}{}",
+            enc(name),
+            if overwrite { "&overwrite=true" } else { "" }
+        );
+        self.upload_file("POST", &path, source)
+    }
+
+    /// Restaura el disco qcow2 de una VM detenida subiendo un archivo local
+    /// (`PUT /api/labs/{id}/vms/{name}/disk`).
+    pub fn upload_disk_file(&self, lab: &str, vm: &str, source: &Path) -> Result<Value, String> {
+        let path = format!("/api/labs/{}/vms/{}/disk", enc(lab), enc(vm));
+        self.upload_file("PUT", &path, source)
+    }
+
+    /// Descarga el disco qcow2 de una VM a `target` (`GET .../disk?token=`).
+    /// Escribe en un temporal contiguo y lo renombra atómicamente al terminar.
+    pub fn download_disk_file(&self, lab: &str, vm: &str, target: &Path) -> Result<u64, String> {
+        enum Attempt {
+            Ok(Box<ureq::Response>),
+            Unauthorized,
+            Failed(String),
+        }
+        let attempt = |token: &str| -> Attempt {
+            let url = format!(
+                "{}/api/labs/{}/vms/{}/disk?token={}",
+                self.base,
+                enc(lab),
+                enc(vm),
+                enc(token)
+            );
+            match self.agent.get(&url).set("x-netlab-token", token).call() {
+                Ok(resp) => Attempt::Ok(Box::new(resp)),
+                Err(ureq::Error::Status(401, _)) => Attempt::Unauthorized,
+                Err(ureq::Error::Status(status, resp)) => {
+                    let text = resp.into_string().unwrap_or_default();
+                    let msg = serde_json::from_str::<Value>(&text)
+                        .ok()
+                        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+                        .unwrap_or_else(|| format!("HTTP {status}"));
+                    Attempt::Failed(msg)
+                }
+                Err(ureq::Error::Transport(err)) => {
+                    Attempt::Failed(format!("descargando disco: {err}"))
+                }
+            }
+        };
+        let token = self.ensure_token()?;
+        let resp = match attempt(&token) {
+            Attempt::Ok(resp) => resp,
+            Attempt::Unauthorized => {
+                let fresh = self.reload_token()?;
+                match attempt(&fresh) {
+                    Attempt::Ok(resp) => resp,
+                    Attempt::Unauthorized => return Err("sesión caducada (HTTP 401)".into()),
+                    Attempt::Failed(err) => return Err(err),
+                }
+            }
+            Attempt::Failed(err) => return Err(err),
+        };
+        let tmp = PathBuf::from(format!("{}.download", target.display()));
+        let mut out =
+            fs::File::create(&tmp).map_err(|e| format!("creando {}: {e}", tmp.display()))?;
+        let copied = std::io::copy(&mut (*resp).into_reader(), &mut out)
+            .map_err(|e| format!("descargando disco a {}: {e}", target.display()));
+        if let Err(err) = copied {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+        if let Err(e) = out.flush() {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("escribiendo {}: {e}", target.display()));
+        }
+        drop(out);
+        if let Err(e) = fs::rename(&tmp, target) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("renombrando {}: {e}", target.display()));
+        }
+        Ok(copied.unwrap_or(0))
+    }
+
+    /// Envía un archivo en streaming con autenticación y reintento tras 401.
+    fn upload_file(&self, method: &str, path: &str, source: &Path) -> Result<Value, String> {
+        let meta =
+            fs::metadata(source).map_err(|e| format!("leyendo {}: {e}", source.display()))?;
+        if !meta.is_file() {
+            return Err(format!("no es un archivo regular: {}", source.display()));
+        }
+        let token = self.ensure_token()?;
+        let attempt = |token: &str| -> Result<(u16, Value), String> {
+            let file =
+                fs::File::open(source).map_err(|e| format!("leyendo {}: {e}", source.display()))?;
+            let url = format!("{}{}", self.base, path);
+            let req = self
+                .agent
+                .request(method, &url)
+                .set("x-netlab-token", token)
+                .set("content-type", "application/octet-stream")
+                .set("content-length", &meta.len().to_string());
+            let result = req.send(file);
+            let (status, resp) = match result {
+                Ok(resp) => (resp.status(), resp),
+                Err(ureq::Error::Status(code, resp)) => (code, resp),
+                Err(ureq::Error::Transport(err)) => {
+                    return Err(format!("no se pudo subir el archivo: {err}"));
+                }
+            };
+            let text = resp.into_string().unwrap_or_default();
+            let value = if text.trim().is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_str(&text).unwrap_or(Value::String(text))
+            };
+            Ok((status, value))
+        };
+        let (mut status, mut value) = attempt(&token)?;
+        if status == 401 {
+            let fresh = self.reload_token()?;
+            if fresh != token {
+                (status, value) = attempt(&fresh)?;
+            }
+        }
+        if (200..300).contains(&status) {
+            Ok(value)
+        } else {
+            let msg = value
+                .get("error")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("HTTP {status}"));
+            Err(msg)
+        }
+    }
+
     /// URL de WebSocket con token para `/ws/...` en `127.0.0.1`.
     pub fn ws_url(&self, path_and_query: &str) -> String {
         let base = self.base.strip_prefix("http://").unwrap_or(&self.base);
@@ -642,6 +784,159 @@ fn clean_error(err: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    /// Servidor HTTP mínimo local que responde `responses` en orden (una
+    /// conexión por respuesta) y entrega por canal la petición recibida:
+    /// `(línea inicial, token, cuerpo)`.
+    type RequestRecord = (String, String, Vec<u8>);
+
+    fn stub_http(responses: Vec<(u16, Vec<u8>)>) -> (String, mpsc::Receiver<RequestRecord>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("puerto libre");
+        let addr = listener.local_addr().expect("dirección local");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for (status, body) in responses {
+                let (mut stream, _) = listener.accept().expect("conexión de prueba");
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let header_end = loop {
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos;
+                    }
+                    let n = stream.read(&mut tmp).expect("leer petición");
+                    assert!(n > 0, "conexión cerrada antes de cabeceras");
+                    buf.extend_from_slice(&tmp[..n]);
+                };
+                let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                let mut req_body = buf[header_end + 4..].to_vec();
+                let len = head
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        if k.eq_ignore_ascii_case("content-length") {
+                            v.trim().parse::<usize>().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                while req_body.len() < len {
+                    let n = stream.read(&mut tmp).expect("leer cuerpo");
+                    assert!(n > 0, "cuerpo incompleto");
+                    req_body.extend_from_slice(&tmp[..n]);
+                }
+                req_body.truncate(len);
+                let line = head.lines().next().unwrap_or_default().to_string();
+                let token = head
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        if k.eq_ignore_ascii_case("x-netlab-token") {
+                            Some(v.trim().to_string())
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or_default();
+                tx.send((line, token, req_body)).unwrap();
+                let reason = if (200..300).contains(&status) {
+                    "OK"
+                } else {
+                    "Error"
+                };
+                let response_head = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(response_head.as_bytes()).unwrap();
+                stream.write_all(&body).unwrap();
+                stream.flush().unwrap();
+            }
+        });
+        (format!("http://{addr}"), rx)
+    }
+
+    fn setup_client(name: &str) -> (ApiClient, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("netlab-client-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let token = dir.join("session.token");
+        fs::write(&token, "tok-1\n").unwrap();
+        let client = ApiClient::new("http://127.0.0.1:1", token).unwrap();
+        (client, dir)
+    }
+
+    fn with_base(client: ApiClient, base: String) -> ApiClient {
+        let token = client.token_path.clone();
+        ApiClient::new(base, token).unwrap()
+    }
+
+    #[test]
+    fn sube_iso_y_disco_en_streaming() {
+        let (client, dir) = setup_client("subidas");
+        let source = dir.join("imagen.iso");
+        fs::write(&source, b"contenido ISO").unwrap();
+        let (base, rx) = stub_http(vec![
+            (200, br#"{"ok":true}"#.to_vec()),
+            (200, br#"{"restored":true}"#.to_vec()),
+        ]);
+        let client = with_base(client, base);
+        let value = client.upload_iso_file(&source, true).unwrap();
+        assert_eq!(value["ok"], true);
+        let (line, token, body) = rx.recv().unwrap();
+        assert_eq!(
+            line,
+            "POST /api/isos/upload?name=imagen.iso&overwrite=true HTTP/1.1"
+        );
+        assert_eq!(token, "tok-1");
+        assert_eq!(body, b"contenido ISO");
+
+        let value = client.upload_disk_file("lab1", "vm1", &source).unwrap();
+        assert_eq!(value["restored"], true);
+        let (line, token, body) = rx.recv().unwrap();
+        assert_eq!(line, "PUT /api/labs/lab1/vms/vm1/disk HTTP/1.1");
+        assert_eq!(token, "tok-1");
+        assert_eq!(body, b"contenido ISO");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn descarga_disco_en_temporal_y_renombra() {
+        let (client, dir) = setup_client("descarga");
+        let payload = b"QFI\xfb resto del disco".to_vec();
+        let (base, rx) = stub_http(vec![(200, payload.clone())]);
+        let client = with_base(client, base);
+        let target = dir.join("backup.qcow2");
+        let bytes = client.download_disk_file("lab1", "vm1", &target).unwrap();
+        assert_eq!(bytes, payload.len() as u64);
+        assert_eq!(fs::read(&target).unwrap(), payload);
+        assert!(!dir.join("backup.qcow2.download").exists());
+        let (line, token, _) = rx.recv().unwrap();
+        assert_eq!(line, "GET /api/labs/lab1/vms/vm1/disk?token=tok-1 HTTP/1.1");
+        assert_eq!(token, "tok-1");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn descarga_fallida_no_deja_archivos() {
+        let (client, dir) = setup_client("descarga-error");
+        let (base, _rx) = stub_http(vec![(404, br#"{"error":"disco no encontrado"}"#.to_vec())]);
+        let client = with_base(client, base);
+        let target = dir.join("backup.qcow2");
+        let err = client
+            .download_disk_file("lab1", "vm1", &target)
+            .unwrap_err();
+        assert_eq!(err, "disco no encontrado");
+        assert!(!target.exists());
+        assert!(!dir.join("backup.qcow2.download").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn enc_respeta_encode_uri_component() {
