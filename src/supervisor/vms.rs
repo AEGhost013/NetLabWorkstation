@@ -4,6 +4,7 @@ use super::netns::*;
 use super::qemu::*;
 use super::*;
 use crate::protocol::*;
+use crate::validate::*;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashSet;

@@ -32,23 +32,6 @@ pub(super) fn link_exists(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Valida un nombre de nodo lógico (1–24 chars, seguro como ruta y sin `..`).
-pub(super) fn validate_logical_name(name: &str) -> Result<()> {
-    if name.is_empty() || name.len() > 24 {
-        bail!("el nombre del nodo debe tener entre 1 y 24 caracteres");
-    }
-    if !name
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-    {
-        bail!("nombre de nodo inválido: {name}");
-    }
-    if name.starts_with('.') || name.starts_with('-') || name.contains("..") {
-        bail!("nombre de nodo inválido: {name}");
-    }
-    Ok(())
-}
-
 /// Ejecuta una orden dentro del netns de `pid` y devuelve su stdout.
 pub(super) fn nsenter_ip(pid: u32, args: &[&str]) -> Result<String> {
     let pid_s = pid.to_string();
@@ -226,61 +209,6 @@ pub(super) fn parse_ifaces(
     let mut list: Vec<Iface> = by_name.into_values().collect();
     list.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(list)
-}
-
-/// Valida un nombre de interfaz Linux dentro del laboratorio (1–15 chars).
-pub(super) fn validate_ifname(name: &str) -> Result<()> {
-    if name.is_empty() || name.len() > 15 {
-        bail!("el nombre de interfaz debe tener entre 1 y 15 caracteres");
-    }
-    if name == "lo" {
-        bail!("no puedes usar 'lo'");
-    }
-    if !name
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-    {
-        bail!("nombre de interfaz inválido: {name}");
-    }
-    if name.starts_with('-') || name.starts_with('.') {
-        bail!("nombre de interfaz inválido: {name}");
-    }
-    Ok(())
-}
-
-/// Valida el nombre de una VM (seguro como componente de ruta).
-pub(super) fn validate_vm_name(name: &str) -> Result<()> {
-    let name = name.trim();
-    if name.is_empty() || name.len() > 24 {
-        bail!("el nombre de la VM debe tener entre 1 y 24 caracteres");
-    }
-    if !name
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-    {
-        bail!("nombre de VM inválido (usa letras, números, -, _ o .)");
-    }
-    if name.starts_with('.') || name.starts_with('-') || name.contains("..") {
-        bail!("nombre de VM inválido: {name}");
-    }
-    Ok(())
-}
-
-/// Valida el nombre de una instantánea de VM (`[A-Za-z0-9_-]`, 1–32 chars).
-pub(super) fn validate_snapshot_name(name: &str) -> Result<()> {
-    if name.is_empty() || name.len() > 32 {
-        bail!("el nombre de la instantánea debe tener entre 1 y 32 caracteres");
-    }
-    if !name
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-    {
-        bail!("nombre de instantánea inválido (letras, números, -, _ o .)");
-    }
-    if name.starts_with('-') || name.starts_with('.') {
-        bail!("nombre de instantánea inválido: {name}");
-    }
-    Ok(())
 }
 
 /// Devuelve la MAC manual normalizada o una MAC local determinista para la

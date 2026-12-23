@@ -7,6 +7,7 @@
 //! subred /30 asignada al laboratorio. También limpia esos recursos al borrar
 //! el laboratorio o al desinstalar.
 
+use crate::validate::{validate_id, validate_ifname};
 use anyhow::{anyhow, bail, Context, Result};
 use std::fs;
 use std::path::Path;
@@ -326,34 +327,6 @@ fn verify_supervisor_pid(pid: u32, lab_id: &str) -> Result<()> {
                 bail!("el supervisor del laboratorio pertenece a otro usuario");
             }
         }
-    }
-    Ok(())
-}
-
-/// Valida el id de laboratorio recibido por el helper (sin rutas ni `..`).
-fn validate_id(value: &str) -> Result<()> {
-    if value.is_empty()
-        || value.len() > 64
-        || !value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        bail!("id de laboratorio inválido");
-    }
-    Ok(())
-}
-
-/// Valida un nombre de interfaz Linux (máx. 15 caracteres, sin `-` inicial).
-fn validate_ifname(name: &str) -> Result<()> {
-    if name.is_empty()
-        || name.len() > 15
-        || name.starts_with('-')
-        || name == "lo"
-        || !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-    {
-        bail!("nombre de interfaz inválido: {name}");
     }
     Ok(())
 }

@@ -6,6 +6,7 @@ use super::qemu::*;
 use super::terminal::*;
 use super::*;
 use crate::protocol::*;
+use crate::validate::*;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 use std::fs::{self, OpenOptions};

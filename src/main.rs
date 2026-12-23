@@ -26,6 +26,7 @@ mod server;
 mod settings;
 mod supervisor;
 mod uplink;
+mod validate;
 
 use auth::Auth;
 use clap::{Parser, Subcommand};

@@ -19,7 +19,7 @@ use crate::auth::Auth;
 use crate::manager::LabManager;
 use crate::plugins::{JobContext, PluginManager};
 use crate::protocol::*;
-use anyhow::bail;
+use crate::validate::{iso_upload_name, safe_component, valid_id, valid_vm_name};
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request as HttpRequest, State};
@@ -463,7 +463,6 @@ async fn get_isos(State(app): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
 }
 
 /// Extensiones admitidas al subir imágenes al directorio de ISOs.
-const ISO_UPLOAD_EXTS: [&str; 3] = ["iso", "img", "qcow2"];
 /// Límite de tamaño por subida (64 GiB), aplicado mientras se escribe a disco.
 const ISO_UPLOAD_MAX: u64 = 64 * 1024 * 1024 * 1024;
 
@@ -472,29 +471,6 @@ struct IsoUploadQuery {
     name: String,
     #[serde(default)]
     overwrite: bool,
-}
-
-/// Valida el nombre de archivo de una subida: un único componente sin rutas,
-/// sin punto inicial y con extensión de ISO o imagen qcow2.
-fn iso_upload_name(raw: &str) -> anyhow::Result<String> {
-    let name = raw.trim();
-    if name.is_empty() {
-        bail!("indica un nombre de archivo");
-    }
-    if name.len() > 160 {
-        bail!("nombre de archivo demasiado largo");
-    }
-    if name.starts_with('.') || name.contains('/') || name.contains('\\') || name.contains('\0') {
-        bail!("nombre de archivo inválido: {raw}");
-    }
-    let ext = std::path::Path::new(name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("");
-    if !ISO_UPLOAD_EXTS.iter().any(|x| x.eq_ignore_ascii_case(ext)) {
-        bail!("extensión no admitida (usa .iso, .img o .qcow2)");
-    }
-    Ok(name.to_string())
 }
 
 /// Sube una ISO o imagen qcow2 al directorio de ISOs configurado.
@@ -690,8 +666,7 @@ async fn list_plugin_jobs(
 
 /// Valida que el id de ejecución solo tenga caracteres alfanuméricos.
 fn require_job_id(job_id: &str) -> Result<(), ApiError> {
-    if job_id.is_empty() || job_id.len() > 64 || !job_id.chars().all(|c| c.is_ascii_alphanumeric())
-    {
+    if !valid_id(job_id) {
         return Err(anyhow::anyhow!("id de ejecución inválido").into());
     }
     Ok(())
@@ -805,7 +780,7 @@ async fn import_lab(
 
 /// Valida el id de laboratorio recibido por la API (alfanumérico, máx. 64).
 fn require_id(id: &str) -> Result<(), ApiError> {
-    if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+    if !valid_id(id) {
         return Err(anyhow::anyhow!("id de laboratorio inválido").into());
     }
     Ok(())
@@ -1418,32 +1393,8 @@ async fn delete_snapshot(
 
 /* ---------------- backup de disco (qcow2) ---------------- */
 
-/// `true` si el nombre es seguro como componente de ruta (sin `/` ni `..`).
-fn safe_component(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 32
-        && !name.contains('/')
-        && !name.contains("..")
-        && name != "."
-        && !name.starts_with('-')
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-}
-
-fn safe_vm(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 24
-        && !name.contains('/')
-        && !name.contains("..")
-        && !name.starts_with('.')
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-}
-
 async fn disk_of(app: &AppState, id: &str, name: &str) -> Result<PathBuf, ApiError> {
-    if !safe_vm(name) {
+    if !valid_vm_name(name) {
         return Err(anyhow::anyhow!("nombre de VM inválido").into());
     }
     let dir = app.manager.lab_dir(id).await?;
@@ -1492,7 +1443,7 @@ async fn upload_disk(
 ) -> ApiResult<Json<Value>> {
     app.auth.touch();
     require_id(&id)?;
-    if !safe_vm(&name) {
+    if !valid_vm_name(&name) {
         return Err(anyhow::anyhow!("nombre de VM inválido").into());
     }
     let state = app.manager.state(&id).await?;
@@ -1594,7 +1545,7 @@ async fn ws_vm_serial(
     State(app): State<Arc<AppState>>,
     Path((id, name)): Path<(String, String)>,
 ) -> Response {
-    if require_id(&id).is_err() || !safe_vm(&name) {
+    if require_id(&id).is_err() || !valid_vm_name(&name) {
         return (StatusCode::BAD_REQUEST, "parámetros inválidos").into_response();
     }
     app.auth.touch();
@@ -1621,7 +1572,7 @@ async fn ws_vm_vnc(
     State(app): State<Arc<AppState>>,
     Path((id, name)): Path<(String, String)>,
 ) -> Response {
-    if require_id(&id).is_err() || !safe_vm(&name) {
+    if require_id(&id).is_err() || !valid_vm_name(&name) {
         return (StatusCode::BAD_REQUEST, "parámetros inválidos").into_response();
     }
     app.auth.touch();
@@ -1824,22 +1775,4 @@ async fn host_shell_session(mut ws: WebSocket, app: Arc<AppState>) {
         }
     })
     .await;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::iso_upload_name;
-
-    #[test]
-    fn valida_nombres_de_subida() {
-        assert_eq!(iso_upload_name("debian.iso").unwrap(), "debian.iso");
-        assert_eq!(iso_upload_name(" alpine.iso ").unwrap(), "alpine.iso");
-        assert_eq!(iso_upload_name("base.QCOW2").unwrap(), "base.QCOW2");
-        assert!(iso_upload_name("").is_err());
-        assert!(iso_upload_name("../fuera.iso").is_err());
-        assert!(iso_upload_name("sub/dir.iso").is_err());
-        assert!(iso_upload_name("sub\\dir.iso").is_err());
-        assert!(iso_upload_name(".oculta.iso").is_err());
-        assert!(iso_upload_name("script.sh").is_err());
-    }
 }
