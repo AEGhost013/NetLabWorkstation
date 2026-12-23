@@ -743,7 +743,17 @@ src/
   auth.rs        # token de sesión y caducidad por inactividad
   manager.rs     # ciclo de vida de labs, ajustes/ISOs, topología, uplink
   plugins.rs     # plugins de integración: manifiestos, ejecución, jobs, cancelación
-  supervisor.rs  # netns, L2, QEMU, serial, VNC, snapshots, shell
+  supervisor/    # netns, L2, VMs/QEMU, serial/VNC, snapshots, shell, lógica, routers
+    mod.rs       # Sup, arranque, despacho RPC, auditoría y estado
+    l2.rs        # bridges, veth, VLAN, master y enlaces L2
+    vms.rs       # alta, arranque, parada, NICs, ISO y snapshots de VM
+    qemu.rs      # QEMU, QMP/HMP, cloud-init y hub serial
+    logical.rs   # nodos lógicos, puertos, cables, layout y estado lógico
+    routers.rs   # routers netns, puertos, forwarding y NAT
+    uplink.rs    # extremo del uplink dentro del netns
+    netns.rs     # helpers ip/nsenter, interfaces y validaciones
+    terminal.rs  # shell del laboratorio y de routers por PTY
+    tests.rs     # tests unitarios de helpers puros
   uplink.rs      # helper root de uplink y NAT
   settings.rs    # ajustes persistentes (iso_dir, ISOs recientes)
   pty.rs         # shell PTY del laboratorio / host

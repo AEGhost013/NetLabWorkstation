@@ -1,7 +1,6 @@
 # Modelo de datos y persistencia
 
-Tipos definidos en `src/protocol.rs` y persistidos por `src/manager.rs` y
-`src/supervisor.rs`.
+Tipos definidos en `src/protocol.rs` y persistidos por `src/manager.rs` y `src/supervisor/`.
 
 ## Protocolo backend ↔ supervisor
 

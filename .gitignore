@@ -9,6 +9,10 @@
 *.pcapng
 plugin-output/
 
+# Claves SSH locales: nunca deben versionarse
+/github
+/github.pub
+
 # Logs y ficheros temporales
 *.log
 *.tmp
