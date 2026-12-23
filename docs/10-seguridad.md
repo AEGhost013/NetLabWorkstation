@@ -41,8 +41,9 @@
 - `X-Content-Type-Options: nosniff`.
 - `Referrer-Policy: no-referrer`.
 - `Cache-Control: no-store`.
-- Assets servidos con tipo MIME calculado; el frontend escapa todo dato
-  dinámico con `NL.esc()` y codifica URLs.
+- Assets servidos con tipo MIME calculado. La UI web legacy escapa todo dato
+  dinámico con `NL.esc()` y codifica URLs; el frontend nativo dibuja con egui
+  sin HTML ni evaluar scripts del laboratorio.
 
 ## Aislamiento de laboratorios
 
@@ -116,7 +117,7 @@
   al estado, `PrivateTmp`, `ProtectKernel*`, `ProtectControlGroups`,
   `ProtectClock`, `ProtectHostname`.
 - `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`.
-- `RestrictNamespaces=~user net mount`.
+- `RestrictNamespaces=user net mnt`.
 - `RestrictSUIDSGID`, `RestrictRealtime`, `LockPersonality`, `UMask=0077`.
 - `NoNewPrivileges=no` únicamente para permitir `sudo -n` al helper de uplink;
   el resto de la operación corre sin privilegios.

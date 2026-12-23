@@ -56,13 +56,17 @@ cargo build --release
 cargo run --release -- preflight
 ```
 
-La UI queda en `http://127.0.0.1:8787`; `serve` inyecta el token en
+La UI web legacy queda en `http://127.0.0.1:8787`; `serve` inyecta el token en
 `index.html` y, salvo `--no-open`, intenta abrir el navegador con `xdg-open`
-tras ~450 ms (mejor esfuerzo).
+tras ~450 ms (mejor esfuerzo). El cliente principal es el frontend nativo:
 
-> No hay build de frontend: se editan `assets/*.js` y hay que recompilar el
-> binario para que los cambios se sirvan. Para verlos hay que reiniciar el
-> backend.
+```bash
+NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- gui --port 8787
+```
+
+> El frontend nativo se recompila con el binario (`src/native/`). La UI web
+> legacy no tiene build de JS; si se edita `assets/*.js` por seguridad o
+> compatibilidad, hay que recompilar el binario y reiniciar el backend.
 
 ## Instalación con `install.sh`
 
@@ -116,7 +120,7 @@ sudo PORT=8790 BIN_SRC=./netlab-workstation ./install.sh
 estado, `PrivateTmp`, `ProtectKernelTunables`, `ProtectKernelModules`,
 `ProtectKernelLogs`, `ProtectControlGroups`, `ProtectClock`,
 `ProtectHostname`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-AF_NETLINK`, `RestrictNamespaces=~user net mount`, `RestrictSUIDSGID`,
+AF_NETLINK`, `RestrictNamespaces=user net mnt`, `RestrictSUIDSGID`,
 `RestrictRealtime`, `LockPersonality`, `UMask=0077`, `NoNewPrivileges=no`
 (necesario para que `sudo -n` ejecute el helper de uplink; el resto corre sin
 privilegios).

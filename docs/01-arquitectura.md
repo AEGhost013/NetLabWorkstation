@@ -93,8 +93,10 @@ framework:
 ### Extensiones y pruebas
 
 - `plugins/wireshark/`: plugin de referencia (`plugin.json` + `run`).
-- `tests/integration.rs`: pruebas E2E contra el binario real con `NETLAB_HOME`
-  temporal y puerto libre.
+- `tests/common/mod.rs`: helpers compartidos de las pruebas E2E (servidor real
+  con `NETLAB_HOME` temporal, puerto libre, HTTP crudo y token de sesión).
+- `tests/{auth,topology,vms,uplink,plugins,mcp}.rs`: pruebas de integración por
+  dominio; cada una es una crate independiente que declara `mod common;`.
 - `install.sh`: instalador/desinstalador (binario o servicio systemd).
 
 ## Comunicación entre procesos
@@ -219,6 +221,25 @@ El estado vive en `<home>` (por defecto `~/.netlab-workstation` en desarrollo,
         ├── vnc.sock
         └── cloud-init/{user-data,meta-data,seed.iso}
 ```
+
+## Mantenimiento de la estructura
+
+La guía operativa para agentes está en `AGENTS.md`; en resumen:
+
+- Un único crate/binario con assets embebidos y sin pasos de build de frontend.
+- Cada dominio del backend vive en su módulo (`supervisor/`, `mcp/tools/`,
+  `validate.rs`, `client.rs`, `logical_model.rs`); no dupliques validadores,
+  cliente HTTP ni lógica pura.
+- `server.rs`, `manager.rs` y `plugins.rs` siguen como módulos únicos
+  cohesivos por decisión actual; si crecen, se extraen submódulos con
+  responsabilidad clara sin cambiar contratos.
+- El frontend nativo se amplía en `src/native/` (una vista por archivo en
+  `views/`, diálogos en `dialogs/`, estado/mensajes en `app/` y red en
+  `client.rs`/`api.rs`); la UI web `assets/` está congelada.
+- Los tests unitarios viven con su módulo y los E2E en `tests/<dominio>.rs`
+  sobre `tests/common/mod.rs`.
+- Al añadir o mover archivos, actualiza `AGENTS.md`, este documento y la
+  documentación del subsistema afectado.
 
 ## Decisiones de diseño clave
 

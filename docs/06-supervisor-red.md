@@ -82,7 +82,7 @@ su laboratorio.
   clientes conectados a `term.sock` (WebSocket `/ws/.../serial`). Expone el log
   vía `GET .../serial?tail=`.
 - **VNC**: QEMU escucha en `vnc.sock`; el backend hace de proxy WebSocket ↔
-  socket Unix para noVNC.
+  socket Unix para el cliente VNC nativo o noVNC legacy.
 
 ### Snapshots
 

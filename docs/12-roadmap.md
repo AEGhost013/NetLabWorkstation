@@ -18,11 +18,11 @@ Estación de trabajo para prácticas de redes con:
 | Comunicación | Backend ⇄ supervisor por socket Unix con JSON por línea |
 | Red | `ip` (netlink), `sysfs` remontado para no filtrar nombres del host |
 | Hipervisor | `qemu-system-x86_64` con `-accel kvm:tcg`, tap por NIC, serial multiplexado, QMP y VNC por sockets Unix |
-| Frontend | Un binario con assets embebidos; xterm.js y noVNC vendorizados |
+| Frontend | Un binario: cliente nativo principal egui/eframe (`gui`) y UI web legacy congelada con assets embebidos (`rust-embed`, xterm.js/noVNC vendorizados) |
 | Persistencia | `lab.json` por lab con restauración al arrancar + discos, ajustes, ISOs recientes y snapshots de topología en `<home>` |
 | Privilegios | Root solo en instalación y helper de uplink (`sudo -n` acotado por sudoers) |
 | Auth | Loopback + token rotativo, CSRF, CSP estricta, idle-expiry |
-| Consolas | Paneles flotantes con xterm.js sobre PTY/WebSocket y noVNC sobre proxy WebSocket→VNC |
+| Consolas | Terminal nativo VT/ANSI y VNC/RFB sobre PTY/WebSocket; en la UI web legacy, paneles flotantes con xterm.js/noVNC |
 | Plugins | Directorios locales con `plugin.json` + ejecutable; sin shell, timeout/cancelación por grupo, nunca desde la red |
 | Contenedores | Podman rootless **no incluido** (Fase 3 «si se aprueba», no aprobado) |
 
@@ -99,7 +99,7 @@ Pendiente (extras):
 - Vista Bajo el capó editable y sincronizada; master L2.
 - Layout en servidor, export/import e instantáneas con topología lógica.
 
-### Fase 3.7 — Frontend nativo (implementado; cliente activo desde la Fase 3 del plan de reorganización)
+### Fase 3.7 — Frontend nativo principal (implementado)
 
 - Subcomando `gui` con egui/eframe que consume la misma API local y token de sesión.
 - Backend embebido con apagado ordenado o conexión a un `serve` existente
@@ -107,6 +107,19 @@ Pendiente (extras):
 - Vistas nativas para labs, topología lógica interactiva, «Bajo el capó», VMs/snapshots,
   red L2, terminales WebSocket con emulador VT/ANSI, pantalla VNC nativa (RFB), subida de
   ISOs y discos, auditoría, plugins y ajustes/preflight.
+- La UI web embebida queda como legacy congelada de respaldo.
+
+### Fase 3.8 — Reorganización modular, tests y documentación (implementada)
+
+- Supervisor, validadores, cliente HTTP, MCP y cálculos puros del supervisor separados
+  en módulos de dominio sin cambiar contrato ni comportamiento.
+- Frontend nativo modularizado en `app/`, `views/` y `dialogs/`, con pruebas unitarias
+  propias.
+- Tests de integración divididos en `tests/common/mod.rs` y archivos por dominio
+  (`auth`, `topology`, `vms`, `uplink`, `plugins`, `mcp`).
+- README reorganizado como guía rápida con el detalle en `docs/`; documentación e
+  instrucciones de agentes alineadas con el frontend nativo principal y la UI web legacy.
+- Plan detallado: `docs/plan-reorganizacion.md`.
 
 ## No objetivos
 
@@ -134,9 +147,12 @@ Pendiente (extras):
 - ISO sin consola serial → usar VNC.
 - Posiciones de paneles flotantes en `localStorage`; posiciones de nodos en el
   servidor.
-- El frontend nativo es el cliente activo y mantenido y cubre la paridad funcional
-  (VNC, «Bajo el capó», ISOs/discos y terminal VT/ANSI). La UI web embebida queda como
-  **legacy congelada** y sigue disponible como respaldo contra el mismo backend.
+- El frontend nativo es el cliente activo y mantenido con paridad funcional (VNC,
+  «Bajo el capó», ISOs/discos y terminal VT/ANSI). La UI web embebida queda como
+  **legacy congelada** (solo seguridad, compatibilidad o fallos bloqueantes) y sigue
+  disponible como respaldo contra el mismo backend. Sus límites: emulador de terminal
+  mínimo sin scrollback completo/bracketed paste y VNC `Raw` sin compresión ni
+  portapapeles bidireccional.
 - Jobs de plugins en memoria, salida truncada a 64 KiB por flujo, no
   persistentes; la captura de prueba queda como `.pcap` en el lab.
 - «Abrir en Wireshark» requiere sesión gráfica en el backend; el servicio
