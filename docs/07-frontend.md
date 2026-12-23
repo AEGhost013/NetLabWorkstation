@@ -178,25 +178,35 @@ netlab-workstation gui --connect-only --port 8787
 
 ### Estructura
 
-- `api.rs`: cliente HTTP bloqueante con `ureq` (solo loopback, JSON) y `enc` para
-  componentes de ruta; helpers tipados para labs, VMs, snapshots, red, nodos/cables,
-  router, layout, plugins, ajustes, preflight, export/import y `ws_url`.
-- `app.rs`: `NativeApp`, canal `mpsc` para resultados de tareas en hilos, polling del
-  estado cada 2 s, labs cada 5 s, jobs de plugins cada 1,2 s en la vista Plugins,
-  toasts, barra lateral de labs y diálogo de confirmación común.
+- `api.rs`: reexportación fina de `crate::client`; helpers tipados bloqueantes para
+  labs, VMs, snapshots, red, nodos/cables, router, layout, plugins, ajustes, preflight,
+  export/import y `ws_url`.
+- `app/`:
+  - `mod.rs`: reexporta los tipos y helpers de estado/formato.
+  - `state.rs`: `NativeApp`, `View`, `Msg`, formularios, confirmaciones y sesión de
+    terminal; canal `mpsc` para resultados de tareas en hilos.
+  - `tasks.rs`: lanzamiento de tareas en segundo plano y polling del estado cada 2 s,
+    labs cada 5 s, jobs de plugins cada 1,2 s en la vista Plugins.
+  - `update.rs`: manejo de mensajes, selección de laboratorio, toasts, confirmaciones y
+    ejecución de acciones destructivas.
+  - `format.rs`: etiquetas de estado/tipo/backend, tamaños, rutas, horas y colores.
+  - `ui.rs`: bucle `eframe::App`, barra superior/sidebar, toasts y apertura de
+    formularios.
 - `topology.rs`: lienzo lógico interactivo con `egui::Painter` (nodos, puertos, cables,
   zoom con rueda, paneo con botón central), arrastre de nodos con persistencia vía
   `POST /layout` (`view: "logical"`), clic en dos puertos para cablear y botón ⟲ para
   restablecer la disposición. El inspector muestra puertos, MAC/IP/direcciones, acciones
   de VM (iniciar/detener/serial), configuración/shell del router netns, uplink y borrado.
-- `views.rs`: Máquinas (VM, snapshots, ISO, adjuntar NIC, borrado con confirmación y
-  opción de conservar disco), Red (bridges, veth, VLAN, master L2, uplink autorizado),
-  Terminal (shell del lab/host con casilla de confirmación, routers y serial de VMs),
-  Auditoría, Plugins (objetivos, acciones, ejecuciones y cancelar) y Ajustes (preflight,
-  ISO dir, export/import a archivo, instantáneas de topología y zona peligrosa).
-- `dialogs.rs`: altas de laboratorio, VM, nodo lógico (equipo, router VM/netns, switch
-  bridge/VM e Internet/uplink), configuración de router, uplink, bridges/veth/VLAN,
-  snapshots de VM, cambio de ISO y confirmación de acciones destructivas.
+- `views/`: un archivo por vista — `machines.rs` (VM, snapshots, ISO, adjuntar NIC,
+  borrado con confirmación y opción de conservar disco), `network.rs` (bridges, veth,
+  VLAN, master L2, uplink autorizado), `terminal.rs` (shell del lab/host con casilla de
+  confirmación, routers y serial de VMs), `audit.rs`, `plugins.rs` (objetivos, acciones,
+  ejecuciones y cancelar) y `settings.rs` (preflight, ISO dir, export/import a archivo,
+  instantáneas de topología y zona peligrosa).
+- `dialogs/`: `lab.rs` (alta de laboratorio), `vm.rs` (VM, instantáneas e ISO),
+  `node.rs` (nodo lógico y router netns), `network.rs` (uplink y primitivas L2),
+  `confirm.rs` (confirmación de acciones destructivas) y `forms.rs` (builders puros de
+  `VmSpec`/`NodeCreateRequest` con tests unitarios).
 - `terminal.rs`: WebSocket cliente con `tungstenite`, tiempo de lectura corto y hilo
   dedicado; limpia secuencias ANSI/OSC y normaliza CRLF. La entrada es por línea (Enter),
   con botones `Ctrl+C` y `Tab`; no es un emulador completo (sin control de cursor ni

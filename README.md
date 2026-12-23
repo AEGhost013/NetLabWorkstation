@@ -744,7 +744,14 @@ src/
     tools/       # catálogo y despacho por dominio (labs, l2, vms, logical, plugins, system)
   client.rs      # cliente HTTP local con token y reintento 401 (MCP y frontend nativo)
   validate.rs    # validadores compartidos de ids, nombres y rutas
-  native/        # frontend principal egui/eframe: api, app, topology, views, dialogs, terminal
+  native/        # frontend principal egui/eframe (subcomando gui)
+    mod.rs       # arranque del backend embebido o conexión a un serve existente
+    api.rs       # reexportación fina del cliente HTTP compartido
+    app/         # estado, tareas, actualización, formato y bucle eframe
+    views/       # una vista por archivo (máquinas, red, terminal, auditoría, plugins, ajustes)
+    dialogs/     # diálogos por familia y helpers puros de formularios
+    topology.rs  # vista de topología lógica interactiva
+    terminal.rs  # terminal WebSocket del cliente nativo
   auth.rs        # token de sesión y caducidad por inactividad
   manager.rs     # ciclo de vida de labs, ajustes/ISOs, topología, uplink
   plugins.rs     # plugins de integración: manifiestos, ejecución, jobs, cancelación
