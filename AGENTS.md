@@ -53,10 +53,13 @@ Estructura del frontend nativo (`src/native/`):
 - `app/`: `mod.rs` (reexportaciones), `state.rs` (`NativeApp`, `View`, `Msg`, formularios y sesión),
   `tasks.rs` (hilos y polling), `update.rs` (mensajes, selección de lab y acciones),
   `format.rs` (etiquetas/tamaños/rutas/colores) y `ui.rs` (bucle `eframe::App`, navegación y toasts).
-- `views/`: un archivo por vista registrado en `mod.rs` — `hood.rs` («Bajo el capó»),
+- `views/`: un archivo por vista registrado en `mod.rs` — `overview.rs` («Resumen» de alto nivel),
+  `details.rs` (panel lateral derecho de la VM seleccionada), `hood.rs` («Bajo el capó»),
   `machines.rs`, `network.rs`, `resources.rs` («Recursos»: directorio de ISOs/imágenes,
   listado y subida en streaming de `.iso`/`.img`/`.qcow2`), `terminal.rs`, `audit.rs`,
-  `plugins.rs` y `settings.rs`.
+  `plugins.rs` y `settings.rs` (ajustes por categorías).
+  El área de trabajo usa pestañas (`tabs`) y barra de menús estándar; al arrancar no se
+  abre ningún laboratorio y se muestra la bienvenida con proyectos recientes.
 - `dialogs/`: un archivo por familia (`lab.rs`, `vm.rs`, `node.rs`, `network.rs`,
   `confirm.rs`), orquestación y modal de atajos en `mod.rs`, y `forms.rs` con builders
   puros y sus tests.

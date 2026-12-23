@@ -119,15 +119,25 @@ impl NativeApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for vm in &vms {
-                    theme::card(ui, |ui| {
-                        // Cabecera: nombre, estado y recursos.
+                    let mut pick_vm = false;
+                    theme::selectable_card(ui, self.selected_vm.as_deref() == Some(vm.name.as_str()), |ui| {
+                        // Cabecera: nombre (clic para seleccionar), estado y recursos.
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                egui::RichText::new(&vm.name)
-                                    .size(17.0)
-                                    .strong()
-                                    .color(TEXT),
+                            let name_resp = ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&vm.name)
+                                        .size(17.0)
+                                        .strong()
+                                        .color(TEXT),
+                                )
+                                .sense(egui::Sense::click()),
                             );
+                            if name_resp
+                                .on_hover_text("Ver detalles de esta VM en el panel derecho")
+                                .clicked()
+                            {
+                                pick_vm = true;
+                            }
                             theme::state_badge(ui, &vm.state);
                             theme::badge(
                                 ui,
@@ -197,6 +207,21 @@ impl NativeApp {
 
                         // Botonera principal de la VM.
                         ui.horizontal_wrapped(|ui| {
+                            if theme::secondary_button(
+                                ui,
+                                if self.selected_vm.as_deref() == Some(vm.name.as_str()) {
+                                    "● Detalles"
+                                } else {
+                                    "Detalles"
+                                },
+                                true,
+                            )
+                            .on_hover_text("Mostrar detalles en el panel lateral derecho")
+                            .clicked()
+                            {
+                                pick_vm = true;
+                            }
+                            ui.separator();
                             if vm.state == "running" {
                                 if theme::primary_button(ui, "■ Detener", true).clicked() {
                                     if let Some(lab_id) = self.current_lab.clone() {
@@ -299,6 +324,10 @@ impl NativeApp {
                             });
                         }
                     });
+                    if pick_vm {
+                        self.selected_vm = Some(vm.name.clone());
+                        self.show_details_panel = true;
+                    }
                     ui.add_space(8.0);
                 }
             });

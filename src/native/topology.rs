@@ -205,26 +205,8 @@ impl NativeApp {
         let Some(lab) = self.lab_state.clone() else {
             return;
         };
-        // El inspector se muestra primero a la derecha; egui reserva ese panel
-        // y el lienzo ocupa el espacio restante.
-        egui::Panel::right("topology-inspector")
-            .resizable(true)
-            .default_size(330.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::PANEL)
-                    .stroke(egui::Stroke::new(1.0, theme::BORDER_SOFT))
-                    .inner_margin(egui::Margin::symmetric(12, 10)),
-            )
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("topology-inspector-scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        self.topology_inspector(ui, &lab);
-                    });
-            });
-
+        // El inspector contextual se dibuja en el panel lateral derecho global
+        // (`details_panel` en `app/ui.rs`), junto al resto de la aplicación.
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new("Topología lógica")
@@ -445,6 +427,7 @@ impl NativeApp {
                         if let Some(cable_id) = hit_cable {
                             self.selected_cable = Some(cable_id);
                             self.selected_node = None;
+                            self.selected_vm = None;
                             self.drag_node = None;
                         } else {
                             // Los nodos se recorren en orden inverso para que
@@ -461,6 +444,13 @@ impl NativeApp {
                             if let Some(node) = hit_node {
                                 self.selected_node = Some(node.id.clone());
                                 self.selected_cable = None;
+                                // Si el nodo es una VM, se selecciona también
+                                // para mostrar sus detalles en el panel derecho.
+                                self.selected_vm = if node.backend == NodeBackend::Vm {
+                                    Some(node.ref_name.clone())
+                                } else {
+                                    None
+                                };
                                 if let Some(world) = worlds.get(&node.id) {
                                     // Guardar el desplazamiento entre el
                                     // puntero y el centro del nodo para que
@@ -474,6 +464,7 @@ impl NativeApp {
                                 // Clic en vacío: limpiar selección.
                                 self.selected_node = None;
                                 self.selected_cable = None;
+                                self.selected_vm = None;
                             }
                         }
                     }
@@ -718,7 +709,7 @@ impl NativeApp {
     /// Panel lateral de detalles: muestra primero el cable seleccionado (si
     /// hay), luego el nodo seleccionado (puertos y acciones según su backend)
     /// y, si no hay selección, las listas de nodos y cables del laboratorio.
-    fn topology_inspector(&mut self, ui: &mut egui::Ui, lab: &LabState) {
+    pub(in crate::native) fn topology_inspector(&mut self, ui: &mut egui::Ui, lab: &LabState) {
         ui.label(
             egui::RichText::new("Inspector")
                 .size(15.0)
@@ -939,7 +930,7 @@ impl NativeApp {
                                     self.open_iso_editor(&vm.name, vm.iso.as_deref());
                                 }
                                 if theme::secondary_button(ui, "Máquinas", true).clicked() {
-                                    self.view = View::Machines;
+                                    self.open_tab(View::Machines);
                                 }
                             });
                         }

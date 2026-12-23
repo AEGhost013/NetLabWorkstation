@@ -320,6 +320,32 @@ pub(in crate::native) fn card<R>(
     card_frame().show(ui, add_contents).inner
 }
 
+/// Tarjeta seleccionable: igual que [`card`] pero con borde y fondo teñidos
+/// del acento cuando `selected` es `true`. Se usa para VMs y filas de proyecto.
+pub(in crate::native) fn selectable_card<R>(
+    ui: &mut egui::Ui,
+    selected: bool,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let frame = egui::Frame::new()
+        .fill(if selected {
+            mix(SURFACE, accent_color(), 0.10)
+        } else {
+            SURFACE
+        })
+        .stroke(egui::Stroke::new(
+            if selected { 1.5 } else { 1.0 },
+            if selected {
+                mix(BORDER, accent_color(), 0.65)
+            } else {
+                BORDER_SOFT
+            },
+        ))
+        .corner_radius(egui::CornerRadius::same(12))
+        .inner_margin(egui::Margin::same(14));
+    frame.show(ui, add_contents).inner
+}
+
 /// Cabecera estándar de vista: título grande, subtítulo opcional y acciones a
 /// la derecha dentro del closure `actions`.
 pub(in crate::native) fn page_header(

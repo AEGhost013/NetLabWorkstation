@@ -17,9 +17,11 @@
 // Se declaran los submódulos (privados al módulo `views`); cada uno implementa
 // su propia vista extendiendo `NativeApp`.
 mod audit;
+mod details;
 mod hood;
 mod machines;
 mod network;
+mod overview;
 mod plugins;
 mod resources;
 mod settings;

@@ -268,25 +268,8 @@ impl NativeApp {
         let Some(lab) = self.lab_state.clone() else {
             return;
         };
-        // Panel derecho con el inspector del nodo seleccionado.
-        egui::Panel::right("hood-inspector")
-            .resizable(true)
-            .default_size(330.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::PANEL)
-                    .stroke(egui::Stroke::new(1.0, theme::BORDER_SOFT))
-                    .inner_margin(egui::Margin::symmetric(12, 10)),
-            )
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("hood-inspector-scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        self.hood_inspector(ui, &lab);
-                    });
-            });
-
+        // El inspector del nodo seleccionado se dibuja en el panel lateral
+        // derecho global (`details_panel` en `app/ui.rs`).
         // Barra superior: alta rápida (bridge/veth/VLAN) y controles de cámara.
         ui.horizontal_wrapped(|ui| {
             ui.label(
@@ -485,6 +468,14 @@ impl NativeApp {
                         // centro del cursor al empezar a moverlo.
                         let key = format!("{}:{}", hit.kind, hit.name);
                         self.hood_selected = Some((hit.kind.to_string(), hit.name.clone()));
+                        self.selected_vm = if hit.kind == "vm" {
+                            Some(hit.name.clone())
+                        } else {
+                            None
+                        };
+                        if hit.kind == "vm" {
+                            self.show_details_panel = true;
+                        }
                         if let Some(pos) = worlds.get(&key).copied() {
                             self.hood_drag = Some((key, world - pos));
                             self.hood_drag_pos = Some(pos);
@@ -493,6 +484,7 @@ impl NativeApp {
                         ui.ctx().request_repaint();
                     } else if self.hood_selected.take().is_some() {
                         // Clic en vacío: deselecciona (si había algo).
+                        self.selected_vm = None;
                         ui.ctx().request_repaint();
                     }
                 }
@@ -864,7 +856,7 @@ impl NativeApp {
     /// Panel derecho: muestra el inspector del nodo seleccionado o una ayuda
     /// si no hay selección. El tipo guardado en `hood_selected` es un texto
     /// (`"vm"`, `"bridge"`, `"iface"`) que decide qué sub-inspector abrir.
-    fn hood_inspector(&mut self, ui: &mut egui::Ui, lab: &LabState) {
+    pub(in crate::native) fn hood_inspector(&mut self, ui: &mut egui::Ui, lab: &LabState) {
         ui.label(
             egui::RichText::new("Inspector")
                 .size(15.0)
@@ -897,7 +889,12 @@ impl NativeApp {
 
     /// Inspector de una VM: recursos, discos/ISO, red, consolas, acciones de
     /// ciclo de vida y gestión de NICs (mover una NIC a otro bridge).
-    fn hood_inspect_vm(&mut self, ui: &mut egui::Ui, lab: &LabState, name: &str) {
+    pub(in crate::native) fn hood_inspect_vm(
+        &mut self,
+        ui: &mut egui::Ui,
+        lab: &LabState,
+        name: &str,
+    ) {
         // Buscamos la VM y la clonamos: así liberamos el préstamo de `lab`
         // antes de llamar a métodos `&mut self` (acciones) más abajo.
         let Some(vm) = lab.vms.iter().find(|v| v.name == name).cloned() else {

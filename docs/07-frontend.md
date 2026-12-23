@@ -169,13 +169,32 @@ laboratorios, topología y auditoría.
 - Tema oscuro único y refinado (sin variante clara): superficies azul-grisáceas con
   contraste legible, bordes sutiles, tarjetas con esquinas redondeadas y estados
   semánticos (correcto, aviso, error, información).
+- Barra de menús estándar (**Archivo, Editar, Ver, Laboratorio, Ayuda**) con
+  atajos visibles: nuevo/abrir/cerrar laboratorio, importar/exportar, nueva VM/nodo,
+  refrescar, ajustes, salir, nivel de detalle, pestañas abiertas, panel de detalles y
+  ayuda (`F1`).
+- Área de trabajo con **pestañas** (`View`: Resumen, Topología, Bajo el capó, Máquinas,
+  Red, Terminal, Recursos, Auditoría, Plugins y Ajustes). Se abren desde el menú «Ver»,
+  el submenú «Laboratorio», el botón `＋` de la barra de pestañas o los atajos
+  `Ctrl+1…0`; `Ctrl+W` cierra la pestaña activa y las pestañas se pueden cerrar con `×`.
+- **Panel lateral derecho** global con los detalles de la VM seleccionada (recursos,
+  red, consolas, acciones de ciclo de vida, NICs y backup), reutilizando el inspector de
+  VM. También aloja el inspector contextual de Topología y Bajo el capó. Se alterna en
+  «Ver → Panel de detalles de VM» (`Ctrl+Alt+D`).
+- **Menú «Ver»** con conmutador intuitivo entre **Vista de alto nivel** (Resumen,
+  Máquinas, Red, Recursos y Ajustes; `Ctrl+Alt+1`) y **Vista detallada** (añade
+  Topología, Bajo el capó, Terminal, Auditoría y Plugins; `Ctrl+Alt+2`).
+- **Arranque sin laboratorio abierto**: el área de trabajo aparece vacía con una vista
+  de bienvenida y **proyectos recientes** ordenados por fecha; al abrir uno se crea la
+  pestaña «Resumen». No se selecciona automáticamente ningún laboratorio.
+- **Ajustes categorizados** (Apariencia, Entorno, Importar/exportar, Instantáneas y
+  Zona peligrosa) con navegación lateral propia en lugar de un único panel largo.
 - Acento visual configurable en **Ajustes → Apariencia** (neutro por defecto, azul,
   cian, verde, violeta o ámbar). Se persiste en `<home>/settings.json` como
   `ui_accent` y se aplica a botones, selección, barra activa y elementos de los lienzos.
-- Navegación por secciones (Laboratorio, Catálogo, Sistema), búsqueda/filtros en
-  laboratorios, VMs, interfaces, recursos, auditoría, plugins y ejecuciones, estados
-  vacíos y de carga, tooltips, confirmaciones antes de acciones destructivas y modal de
-  atajos con `F1`.
+- Búsqueda/filtros en VMs, interfaces, recursos, auditoría, plugins y ejecuciones,
+  estados vacíos y de carga, tooltips, confirmaciones antes de acciones destructivas y
+  modal de atajos con `F1`.
 
 ### Arranque
 
@@ -214,18 +233,22 @@ netlab-workstation gui --connect-only --port 8787
   - `update.rs`: manejo de mensajes, selección de laboratorio, toasts, confirmaciones y
     ejecución de acciones destructivas.
   - `format.rs`: etiquetas de estado/tipo/backend, tamaños, rutas, horas y colores.
-  - `ui.rs`: bucle `eframe::App`, barra superior (marca, laboratorio activo y vista,
-    acciones rápidas), sidebar con filtro de laboratorios y navegación agrupada
-    (`View::groups`), barra de estado, panel central, bienvenida, toasts estilizados,
-    atajos globales (`Ctrl+1…9` vistas, `Ctrl+R` refrescar, `Ctrl+N` nuevo laboratorio,
-    `F1` ayuda) y apertura de formularios.
+  - `ui.rs`: bucle `eframe::App`, barra de menús estándar (Archivo, Editar, Ver,
+    Laboratorio, Ayuda), barra de pestañas del área de trabajo, panel lateral derecho de
+    detalles (VM seleccionada o inspector contextual), barra de estado, panel central,
+    bienvenida con proyectos recientes, toasts estilizados, atajos globales (`Ctrl+1…0`
+    vistas, `Ctrl+Alt+1/2` nivel de detalle, `Ctrl+W` cerrar pestaña, `Ctrl+Alt+D` panel
+    de detalles, `Ctrl+R`, `Ctrl+N`, `Ctrl+,`, `F1`) y apertura de formularios.
 - `topology.rs`: lienzo lógico interactivo con `egui::Painter` (nodos, puertos, cables,
   zoom con rueda, paneo con botón central), arrastre libre de nodos (sigue al puntero
   aunque salga del lienzo) con persistencia vía `POST /layout` (`view: "logical"`), clic
   en dos puertos para cablear y botón ⟲ para restablecer la disposición. El inspector
   muestra puertos, MAC/IP/direcciones, acciones
   de VM (iniciar/detener/serial), configuración/shell del router netns, uplink y borrado.
-- `views/`: un archivo por vista — `hood.rs` (vista «Bajo el capó»: bridges, VMs, taps,
+- `views/`: un archivo por vista — `overview.rs` (vista «Resumen» de alto nivel con
+  métricas, VMs seleccionables, red, accesos rápidos y actividad reciente),
+  `details.rs` (panel lateral derecho de la VM seleccionada, que reutiliza el inspector
+  de `hood.rs`), `hood.rs` (vista «Bajo el capó»: bridges, VMs, taps,
   veth/VLAN, disposición automática o `hood_positions` con arrastre, zoom/paneo, guardado
   `POST /layout` `view: "hood"`, inspector con acciones de VM, NIC, master L2, backup de
   disco y borrado), `machines.rs` (VM, snapshots, ISO, adjuntar NIC, VNC, subida/descarga
@@ -235,10 +258,11 @@ netlab-workstation gui --connect-only --port 8787
   `plugins.rs` (objetivos, acciones, ejecuciones y cancelar), `resources.rs` (vista
   «Recursos»: directorio de ISOs/imágenes, listado de `*.iso`/`*.qcow2`, recientes y
   subida en streaming de `.iso`/`.img`/`.qcow2`, con botón «Examinar…» que abre el
-  selector nativo de archivos vía portal XDG (`rfd`), accesible sin laboratorio activo) y
-  `settings.rs` (selector de acento visual con guardado inmediato vía
-  `POST /api/settings`, preflight, export/import a archivo, instantáneas de topología y
-  zona peligrosa).
+  selector nativo de archivos vía portal XDG (`rfd`), disponible como pestaña sin
+  depender de que el estado del laboratorio haya cargado) y
+  `settings.rs` (ajustes categorizados: selector de acento visual con guardado inmediato
+  vía `POST /api/settings`, preflight, export/import a archivo, instantáneas de
+  topología y zona peligrosa).
 - `dialogs/`: `lab.rs` (alta de laboratorio), `vm.rs` (VM, instantáneas e ISO),
   `node.rs` (nodo lógico y router netns), `network.rs` (uplink y primitivas L2),
   `confirm.rs` (confirmación de acciones destructivas), `mod.rs` (orquestación y modal de

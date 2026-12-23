@@ -644,7 +644,7 @@ impl NativeApp {
             mods: egui::Modifiers::NONE,
             drawn_version: 0,
         });
-        self.view = View::Terminal;
+        self.open_tab(View::Terminal);
     }
 
     /// Cierra la sesión VNC activa si existe.

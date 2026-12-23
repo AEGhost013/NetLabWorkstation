@@ -22,12 +22,85 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-/// Vistas principales que se pueden mostrar en el panel central.
+/// Nivel de detalle de la interfaz.
+///
+/// En **alto nivel** solo se ofrecen las vistas esenciales (resumen, máquinas,
+/// red, recursos y ajustes); en **detallado** se añaden las herramientas
+/// técnicas de diagnóstico (topología, «Bajo el capó», terminal, auditoría y
+/// plugins). Se conmuta desde el menú «Ver» o con `Ctrl+Alt+1/2`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::native) enum DetailLevel {
+    HighLevel,
+    Detailed,
+}
+
+impl DetailLevel {
+    pub(in crate::native) fn label(self) -> &'static str {
+        match self {
+            DetailLevel::HighLevel => "Alto nivel",
+            DetailLevel::Detailed => "Detallado",
+        }
+    }
+}
+
+/// Categorías de la vista de ajustes. Evita un único panel largo separando
+/// apariencia, entorno, transferencia, instantáneas y acciones peligrosas.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::native) enum SettingsCategory {
+    Appearance,
+    Environment,
+    Transfer,
+    Snapshots,
+    Danger,
+}
+
+impl SettingsCategory {
+    pub(in crate::native) const ALL: [SettingsCategory; 5] = [
+        SettingsCategory::Appearance,
+        SettingsCategory::Environment,
+        SettingsCategory::Transfer,
+        SettingsCategory::Snapshots,
+        SettingsCategory::Danger,
+    ];
+
+    pub(in crate::native) fn label(self) -> &'static str {
+        match self {
+            SettingsCategory::Appearance => "Apariencia",
+            SettingsCategory::Environment => "Entorno",
+            SettingsCategory::Transfer => "Importar / exportar",
+            SettingsCategory::Snapshots => "Instantáneas",
+            SettingsCategory::Danger => "Zona peligrosa",
+        }
+    }
+
+    pub(in crate::native) fn icon(self) -> &'static str {
+        match self {
+            SettingsCategory::Appearance => "◐",
+            SettingsCategory::Environment => "⚙",
+            SettingsCategory::Transfer => "⇅",
+            SettingsCategory::Snapshots => "◷",
+            SettingsCategory::Danger => "⚠",
+        }
+    }
+
+    pub(in crate::native) fn description(self) -> &'static str {
+        match self {
+            SettingsCategory::Appearance => "Color de acento y vista previa del tema",
+            SettingsCategory::Environment => "Preflight de unshare, KVM, QEMU y permisos",
+            SettingsCategory::Transfer => "Exportar o importar la configuración del laboratorio",
+            SettingsCategory::Snapshots => "Copias guardadas de la topología del laboratorio",
+            SettingsCategory::Danger => "Eliminar el laboratorio activo y sus datos",
+        }
+    }
+}
+
+/// Vistas principales que se pueden mostrar como pestañas del área de trabajo.
 ///
 /// `Copy` permite pasarlas por valor sin mover ni clonar; `PartialEq` se usa
-/// para resaltar la vista activa en la barra lateral.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// para resaltar la vista activa en la barra de pestañas y el menú «Ver».
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::native) enum View {
+    Overview,
     Topology,
     Hood,
     Machines,
@@ -40,9 +113,10 @@ pub(in crate::native) enum View {
 }
 
 impl View {
-    /// Texto en español que se muestra en la barra lateral para esta vista.
+    /// Texto en español que se muestra en pestañas y menús para esta vista.
     pub(in crate::native) fn label(self) -> &'static str {
         match self {
+            View::Overview => "Resumen",
             View::Topology => "Topología",
             View::Hood => "Bajo el capó",
             View::Machines => "Máquinas",
@@ -55,9 +129,10 @@ impl View {
         }
     }
 
-    /// Glifo del icono mostrado junto al nombre en la barra lateral.
+    /// Glifo del icono mostrado junto al nombre en pestañas y menús.
     pub(in crate::native) fn icon(self) -> &'static str {
         match self {
+            View::Overview => "⌂",
             View::Topology => "◈",
             View::Hood => "▤",
             View::Machines => "▣",
@@ -70,24 +145,26 @@ impl View {
         }
     }
 
-    /// Número de atajo `Ctrl+<n>` que activa la vista.
+    /// Número de atajo `Ctrl+<n>` que activa la vista (`Ctrl+0` para Ajustes).
     pub(in crate::native) fn shortcut(self) -> &'static str {
         match self {
-            View::Topology => "1",
-            View::Hood => "2",
-            View::Machines => "3",
-            View::Network => "4",
-            View::Resources => "5",
+            View::Overview => "1",
+            View::Topology => "2",
+            View::Hood => "3",
+            View::Machines => "4",
+            View::Network => "5",
             View::Terminal => "6",
-            View::Audit => "7",
-            View::Plugins => "8",
-            View::Settings => "9",
+            View::Resources => "7",
+            View::Audit => "8",
+            View::Plugins => "9",
+            View::Settings => "0",
         }
     }
 
-    /// Descripción corta usada en el diálogo de atajos.
+    /// Descripción corta usada en el diálogo de atajos y el menú «Ver».
     pub(in crate::native) fn description(self) -> &'static str {
         match self {
+            View::Overview => "Panel de alto nivel del laboratorio y accesos rápidos",
             View::Topology => "Lienzo lógico: nodos, puertos y cables",
             View::Hood => "Recursos reales dentro del netns",
             View::Machines => "Máquinas virtuales QEMU/KVM",
@@ -96,36 +173,28 @@ impl View {
             View::Terminal => "Shell del lab, routers y consolas",
             View::Audit => "Registro de eventos del laboratorio",
             View::Plugins => "Plugins de integración y ejecuciones",
-            View::Settings => "Preflight, import/export y tema",
+            View::Settings => "Apariencia, preflight, import/export y mantenimiento",
         }
     }
 
-    /// Vistas agrupadas por área para la navegación lateral.
-    pub(in crate::native) fn groups() -> [(&'static str, &'static [View]); 3] {
-        const LAB: [View; 5] = [
-            View::Topology,
-            View::Hood,
-            View::Machines,
-            View::Network,
-            View::Terminal,
-        ];
-        const CATALOG: [View; 2] = [View::Resources, View::Plugins];
-        const SYSTEM: [View; 2] = [View::Audit, View::Settings];
-        [
-            ("Laboratorio", &LAB),
-            ("Catálogo", &CATALOG),
-            ("Sistema", &SYSTEM),
-        ]
+    /// Indica si la vista está disponible en el nivel de detalle indicado.
+    pub(in crate::native) fn available_in(self, level: DetailLevel) -> bool {
+        level == DetailLevel::Detailed
+            || matches!(
+                self,
+                View::Overview | View::Machines | View::Network | View::Resources | View::Settings
+            )
     }
 
     /// Lista ordenada de todas las vistas, usada para atajos y diálogos.
-    pub(in crate::native) const ALL: [View; 9] = [
+    pub(in crate::native) const ALL: [View; 10] = [
+        View::Overview,
         View::Topology,
         View::Hood,
         View::Machines,
         View::Network,
-        View::Resources,
         View::Terminal,
+        View::Resources,
         View::Audit,
         View::Plugins,
         View::Settings,
@@ -365,7 +434,18 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) labs: Vec<LabSummary>,
     pub(in crate::native) current_lab: Option<String>,
     pub(in crate::native) lab_state: Option<LabState>,
+    /// Vista activa (debe estar en `tabs` cuando el laboratorio está abierto).
     pub(in crate::native) view: View,
+    /// Pestañas abiertas en el área de trabajo del laboratorio actual.
+    pub(in crate::native) tabs: Vec<View>,
+    /// Nivel de detalle global (alto nivel o detallado), conmutable en «Ver».
+    pub(in crate::native) detail_level: DetailLevel,
+    /// VM seleccionada para el panel lateral derecho de detalles.
+    pub(in crate::native) selected_vm: Option<String>,
+    /// Si está activo, el panel lateral derecho puede mostrarse.
+    pub(in crate::native) show_details_panel: bool,
+    /// Categoría activa dentro de la vista de ajustes.
+    pub(in crate::native) settings_category: SettingsCategory,
     pub(in crate::native) selected_node: Option<String>,
     pub(in crate::native) selected_cable: Option<String>,
     pub(in crate::native) port_pick: Option<CableEndpoint>,
@@ -378,7 +458,6 @@ pub(in crate::native) struct NativeApp {
     /// Si está activo, se muestra el diálogo de atajos de teclado.
     pub(in crate::native) show_shortcuts: bool,
     // Filtros de búsqueda locales de cada vista (no se persisten).
-    pub(in crate::native) lab_filter: String,
     pub(in crate::native) vm_filter: String,
     pub(in crate::native) iface_filter: String,
     pub(in crate::native) resource_filter: String,
@@ -493,7 +572,12 @@ impl NativeApp {
             labs: Vec::new(),
             current_lab: None,
             lab_state: None,
-            view: View::Topology,
+            view: View::Overview,
+            tabs: Vec::new(),
+            detail_level: DetailLevel::HighLevel,
+            selected_vm: None,
+            show_details_panel: true,
+            settings_category: SettingsCategory::Appearance,
             selected_node: None,
             selected_cable: None,
             port_pick: None,
@@ -502,7 +586,6 @@ impl NativeApp {
             accent: Accent::Neutral,
             accent_dirty: false,
             show_shortcuts: false,
-            lab_filter: String::new(),
             vm_filter: String::new(),
             iface_filter: String::new(),
             resource_filter: String::new(),
@@ -580,6 +663,86 @@ impl NativeApp {
             confirm: None,
             #[cfg(test)]
             last_canvas_rect: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_app() -> NativeApp {
+        let client = ApiClient::new_lazy(
+            "http://127.0.0.1:1",
+            PathBuf::from("/tmp/opencode/netlab-test-token-inexistente"),
+        );
+        NativeApp::from_client(client, PathBuf::from("/tmp/opencode/netlab-test-home"))
+    }
+
+    #[test]
+    fn vistas_disponibles_segun_nivel_de_detalle() {
+        for view in View::ALL {
+            assert!(view.available_in(DetailLevel::Detailed));
+        }
+        assert!(View::Overview.available_in(DetailLevel::HighLevel));
+        assert!(View::Machines.available_in(DetailLevel::HighLevel));
+        assert!(!View::Topology.available_in(DetailLevel::HighLevel));
+        assert!(!View::Hood.available_in(DetailLevel::HighLevel));
+        assert!(!View::Terminal.available_in(DetailLevel::HighLevel));
+    }
+
+    #[test]
+    fn atajos_de_vista_son_unicos_y_completos() {
+        let shortcuts: Vec<&str> = View::ALL.iter().map(|v| v.shortcut()).collect();
+        for n in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"] {
+            assert_eq!(shortcuts.iter().filter(|s| **s == n).count(), 1);
+        }
+    }
+
+    #[test]
+    fn al_arrancar_el_area_de_trabajo_esta_vacia() {
+        let app = test_app();
+        assert!(app.current_lab.is_none());
+        assert!(app.tabs.is_empty());
+        assert!(app.lab_state.is_none());
+        assert_eq!(app.view, View::Overview);
+        assert_eq!(app.detail_level, DetailLevel::HighLevel);
+        assert!(app.show_details_panel);
+    }
+
+    #[test]
+    fn pestanas_se_abren_cierran_y_respetan_el_nivel() {
+        let mut app = test_app();
+        app.tabs.push(View::Overview);
+        app.view = View::Overview;
+        app.open_tab(View::Topology);
+        assert!(app.detail_level == DetailLevel::Detailed);
+        assert_eq!(app.tabs, vec![View::Overview, View::Topology]);
+        assert_eq!(app.view, View::Topology);
+
+        app.open_tab(View::Machines);
+        app.open_tab(View::Topology);
+        assert_eq!(app.tabs.len(), 3);
+        assert_eq!(app.view, View::Topology);
+
+        app.close_tab(View::Topology);
+        assert_eq!(app.view, View::Machines);
+        assert!(!app.tabs.contains(&View::Topology));
+
+        app.set_detail_level(DetailLevel::HighLevel);
+        assert!(app
+            .tabs
+            .iter()
+            .all(|v| v.available_in(DetailLevel::HighLevel)));
+        assert!(app.tabs.contains(&View::Overview));
+    }
+
+    #[test]
+    fn categorias_de_ajustes_no_se_repiten() {
+        let labels: Vec<&str> = SettingsCategory::ALL.iter().map(|c| c.label()).collect();
+        for (i, label) in labels.iter().enumerate() {
+            assert!(!label.is_empty());
+            assert_eq!(labels.iter().skip(i + 1).filter(|l| *l == label).count(), 0);
         }
     }
 }

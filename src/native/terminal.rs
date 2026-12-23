@@ -166,7 +166,7 @@ impl NativeApp {
         };
         let path = format!("/ws/labs/{}/shell", enc(&id));
         self.open_terminal(ctx, path, format!("Shell del laboratorio · {id}"));
-        self.view = crate::native::app::View::Terminal;
+        self.open_tab(crate::native::app::View::Terminal);
     }
 
     /// Abre el shell de un router netns del laboratorio actual.
@@ -176,7 +176,7 @@ impl NativeApp {
         };
         let path = format!("/ws/labs/{}/routers/{}/shell", enc(&id), enc(router));
         self.open_terminal(ctx, path, format!("Shell del router · {router}"));
-        self.view = crate::native::app::View::Terminal;
+        self.open_tab(crate::native::app::View::Terminal);
     }
 
     /// Abre el shell del host (requiere confirmación explícita en la UI).
@@ -186,7 +186,7 @@ impl NativeApp {
             "/ws/host/shell?confirm=host".into(),
             "Shell del host".into(),
         );
-        self.view = crate::native::app::View::Terminal;
+        self.open_tab(crate::native::app::View::Terminal);
     }
 
     /// Abre la consola serial WebSocket de una VM en marcha.
@@ -196,7 +196,7 @@ impl NativeApp {
         };
         let path = format!("/ws/labs/{}/vms/{}/serial", enc(&id), enc(vm));
         self.open_terminal(ctx, path, format!("Consola serial · {vm}"));
-        self.view = crate::native::app::View::Terminal;
+        self.open_tab(crate::native::app::View::Terminal);
     }
 }
 

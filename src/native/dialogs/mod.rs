@@ -54,9 +54,13 @@ impl NativeApp {
                 );
                 ui.add_space(4.0);
                 for (keys, desc) in [
-                    ("Ctrl+1…9", "Cambiar de vista"),
+                    ("Ctrl+1…0", "Abrir o enfocar una vista en pestaña"),
+                    ("Ctrl+Alt+1/2", "Alternar vista de alto nivel / detallada"),
+                    ("Ctrl+W", "Cerrar la pestaña activa"),
+                    ("Ctrl+Alt+D", "Mostrar u ocultar el panel de detalles"),
                     ("Ctrl+R", "Refrescar laboratorios y estado"),
                     ("Ctrl+N", "Nuevo laboratorio"),
+                    ("Ctrl+,", "Abrir Ajustes"),
                     ("F1", "Mostrar u ocultar esta ayuda"),
                     ("Esc", "Cerrar diálogos"),
                 ] {

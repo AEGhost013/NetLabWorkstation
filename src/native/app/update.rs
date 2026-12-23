@@ -19,16 +19,13 @@ impl NativeApp {
         });
     }
 
-    /// Cambia el laboratorio activo y limpia todo el estado dependiente de él
-    /// (selecciones, zoom, arrastres, terminal, VNC, jobs y snapshots).
-    pub(in crate::native) fn select_lab(&mut self, id: String) {
-        if self.current_lab.as_deref() == Some(&id) {
-            return;
-        }
-        self.current_lab = Some(id);
+    /// Limpia el estado dependiente del laboratorio activo (selecciones, zoom,
+    /// arrastres, pestañas, terminal, VNC, jobs y snapshots).
+    fn reset_lab_scoped_state(&mut self) {
         self.lab_state = None;
         self.selected_node = None;
         self.selected_cable = None;
+        self.selected_vm = None;
         self.port_pick = None;
         self.topo_zoom = 1.0;
         self.topo_pan = egui::Vec2::ZERO;
@@ -43,7 +40,78 @@ impl NativeApp {
         self.close_vnc();
         self.jobs.clear();
         self.topo_snaps.clear();
+        self.tabs.clear();
+        self.view = View::Overview;
+    }
+
+    /// Cambia el laboratorio activo y limpia todo el estado dependiente de él.
+    /// Abre el área de trabajo con la pestaña «Resumen».
+    pub(in crate::native) fn select_lab(&mut self, id: String) {
+        if self.current_lab.as_deref() == Some(&id) {
+            return;
+        }
+        self.current_lab = Some(id);
+        self.reset_lab_scoped_state();
+        self.tabs.push(View::Overview);
+        self.view = View::Overview;
         self.refresh_state();
+    }
+
+    /// Cierra el laboratorio activo y vuelve a la pantalla de bienvenida.
+    pub(in crate::native) fn close_current_lab(&mut self) {
+        self.current_lab = None;
+        self.reset_lab_scoped_state();
+    }
+
+    /// Abre una vista como pestaña (si no lo estaba) y la activa. Si la vista
+    /// pertenece al modo detallado, conmuta el nivel de detalle.
+    pub(in crate::native) fn open_tab(&mut self, view: View) {
+        if !view.available_in(self.detail_level) {
+            self.detail_level = DetailLevel::Detailed;
+        }
+        if !self.tabs.contains(&view) {
+            self.tabs.push(view);
+        }
+        self.view = view;
+    }
+
+    /// Cierra una pestaña; si era la activa, activa la vecina o deja el área
+    /// de trabajo vacía.
+    pub(in crate::native) fn close_tab(&mut self, view: View) {
+        let Some(idx) = self.tabs.iter().position(|v| *v == view) else {
+            return;
+        };
+        self.tabs.remove(idx);
+        if self.view == view {
+            self.view = self
+                .tabs
+                .get(idx.min(self.tabs.len().saturating_sub(1)))
+                .copied()
+                .unwrap_or(View::Overview);
+        }
+    }
+
+    /// Cambia entre vista de alto nivel y detallada. Al volver a alto nivel se
+    /// cierran las pestañas técnicas y se asegura la pestaña «Resumen».
+    pub(in crate::native) fn set_detail_level(&mut self, level: DetailLevel) {
+        self.detail_level = level;
+        if level == DetailLevel::HighLevel {
+            self.tabs.retain(|v| v.available_in(level));
+            if !self.tabs.contains(&self.view) {
+                self.view = View::Overview;
+                if !self.tabs.is_empty() && !self.tabs.contains(&View::Overview) {
+                    self.tabs.insert(0, View::Overview);
+                } else if self.tabs.is_empty() && self.current_lab.is_some() {
+                    self.tabs.push(View::Overview);
+                }
+            }
+        }
+    }
+
+    /// Abre la vista de ajustes en una categoría concreta.
+    pub(in crate::native) fn open_settings(&mut self, category: SettingsCategory) {
+        self.settings_category = category;
+        self.open_tab(View::Settings);
     }
 
     /// Aplica a `NativeApp` un mensaje recibido de un hilo de fondo.
@@ -60,20 +128,16 @@ impl NativeApp {
                 self.labs_inflight = false;
                 self.connection_error = None;
                 self.labs = labs;
-                // Si el laboratorio seleccionado ya no está en la lista (se
-                // borró), se deselecciona y se elige el primero disponible.
+                // Si el laboratorio activo ya no existe (se borró), se cierra
+                // y se vuelve a la bienvenida. No se abre ninguno solo: al
+                // arrancar el área de trabajo debe quedar vacía.
                 let still_there = self
                     .current_lab
                     .as_ref()
                     .map(|id| self.labs.iter().any(|l| &l.id == id))
                     .unwrap_or(false);
-                if !still_there {
-                    self.current_lab = None;
-                    self.lab_state = None;
-                    if let Some(first) = self.labs.first() {
-                        let id = first.id.clone();
-                        self.select_lab(id);
-                    }
+                if !still_there && self.current_lab.is_some() {
+                    self.close_current_lab();
                 }
             }
             Msg::Labs(Err(err)) => {
@@ -107,6 +171,11 @@ impl NativeApp {
                         }
                         if self.hood_drag.is_none() {
                             self.hood_positions = state.logical.hood_positions.clone();
+                        }
+                        if let Some(vm) = &self.selected_vm {
+                            if !state.vms.iter().any(|v| &v.name == vm) {
+                                self.selected_vm = None;
+                            }
                         }
                         if let Some((kind, name)) = &self.hood_selected {
                             let exists = match kind.as_str() {
@@ -219,6 +288,9 @@ impl NativeApp {
     /// ajustes) cuando falta información o ha pasado suficiente tiempo desde
     /// el último sondeo. Se llama en cada fotograma desde `ui`.
     pub(in crate::native) fn ensure_view_data(&mut self) {
+        if self.tabs.is_empty() {
+            return;
+        }
         match self.view {
             View::Plugins => {
                 if self.plugins.is_none() {

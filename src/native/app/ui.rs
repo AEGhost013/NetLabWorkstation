@@ -1,4 +1,5 @@
-//! Bucle de dibujo eframe, navegación, barra de estado, toasts y atajos.
+//! Bucle de dibujo eframe, barra de menús, pestañas, panel de detalles, barra
+//! de estado, toasts y atajos.
 //!
 //! `eframe::App::ui` se ejecuta en cada fotograma del hilo principal. Dentro
 //! se atienden los mensajes de los hilos de fondo, se programa el polling y se
@@ -7,13 +8,15 @@
 //! la misma llamada). Los clics devuelven `true` en `.clicked()` y ahí se
 //! cambia el estado o se lanza la acción.
 //!
-//! La disposición general es: barra superior (marca, laboratorio activo y
-//! acciones rápidas), barra lateral (laboratorios + navegación agrupada +
-//! resumen), panel central con la vista activa, barra de estado inferior y
-//! capas flotantes para diálogos y toasts. Los colores y widgets salen de
-//! [`crate::native::theme`].
+//! La disposición general es: barra de menús estándar (Archivo, Editar, Ver,
+//! Laboratorio, Ayuda), barra de pestañas del área de trabajo, panel lateral
+//! derecho de detalles, panel central con la pestaña activa (o la bienvenida
+//! con proyectos recientes si no hay laboratorio abierto), barra de estado
+//! inferior y capas flotantes para diálogos y toasts. Los colores y widgets
+//! salen de [`crate::native::theme`].
 
 use super::*;
+use crate::protocol::LabSummary;
 use eframe::egui;
 use std::time::{Duration, Instant};
 
@@ -27,70 +30,107 @@ fn bar_frame(fill: egui::Color32) -> egui::Frame {
     egui::Frame::new()
         .fill(fill)
         .stroke(egui::Stroke::new(1.0, BORDER_SOFT))
-        .inner_margin(egui::Margin::symmetric(14, 8))
+        .inner_margin(egui::Margin::symmetric(12, 6))
 }
 
-/// Botón de navegación lateral con icono, etiqueta y atajo, resaltado si está
-/// seleccionado o bajo el puntero. Devuelve `true` si se hizo clic.
-fn nav_item(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool, shortcut: &str) -> bool {
-    let width = ui.available_width();
+/// Entrada de menú estándar con atajo opcional a la derecha.
+fn menu_action(ui: &mut egui::Ui, label: &str, shortcut: Option<&str>, enabled: bool) -> bool {
+    let mut button = egui::Button::new(label);
+    if let Some(shortcut) = shortcut {
+        button = button.shortcut_text(shortcut);
+    }
+    ui.add_enabled(enabled, button).clicked()
+}
+
+/// Entrada de menú con marca de selección (radio o casilla).
+fn menu_check(ui: &mut egui::Ui, label: &str, selected: bool, shortcut: Option<&str>) -> bool {
+    let mut button = egui::Button::new(label).selected(selected);
+    if let Some(shortcut) = shortcut {
+        button = button.shortcut_text(shortcut);
+    }
+    ui.add(button).clicked()
+}
+
+/// Dibuja una pestaña del área de trabajo. Devuelve `(activar, cerrar)`.
+///
+/// Se pinta a mano para controlar el resaltado activo, la barra de acento
+/// inferior y la zona de cierre «×» sin depender del estilo de botones.
+fn tab_item(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    selected: bool,
+    closable: bool,
+) -> (bool, bool) {
+    let text_width = (label.chars().count() as f32 * 7.2).clamp(40.0, 190.0);
+    let width = 12.0 + 14.0 + 6.0 + text_width + if closable { 24.0 } else { 6.0 } + 10.0;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::click());
-    if !ui.is_rect_visible(rect) {
-        return false;
-    }
-    let painter = ui.painter();
-    let accent = accent_color();
-    let bg = if selected {
-        accent_soft()
-    } else if response.hovered() {
-        SURFACE_2
-    } else {
-        egui::Color32::TRANSPARENT
-    };
-    painter.rect_filled(rect, egui::CornerRadius::same(7), bg);
-    if selected {
-        let bar = egui::Rect::from_min_size(
-            rect.min + egui::vec2(0.0, 6.0),
-            egui::vec2(3.0, rect.height() - 12.0),
+    let close_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.max.x - 14.0, rect.center().y),
+        egui::vec2(18.0, 18.0),
+    );
+    let pointer = ui.input(|i| i.pointer.interact_pos());
+    let hover_close = closable && pointer.map(|p| close_rect.contains(p)).unwrap_or(false);
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let accent = accent_color();
+        let bg = if selected {
+            SURFACE
+        } else if response.hovered() {
+            SURFACE_2
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        painter.rect_filled(rect, egui::CornerRadius::same(7), bg);
+        if selected {
+            painter.rect_stroke(
+                rect,
+                egui::CornerRadius::same(7),
+                egui::Stroke::new(1.0, BORDER_SOFT),
+                egui::StrokeKind::Inside,
+            );
+            let underline = egui::Rect::from_min_max(
+                egui::pos2(rect.min.x + 7.0, rect.max.y - 2.0),
+                egui::pos2(rect.max.x - 7.0, rect.max.y),
+            );
+            painter.rect_filled(underline, egui::CornerRadius::same(1), accent);
+        }
+        painter.text(
+            egui::pos2(rect.min.x + 12.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            icon,
+            egui::FontId::proportional(12.5),
+            if selected { accent } else { FAINT },
         );
-        painter.rect_filled(bar, egui::CornerRadius::same(2), accent);
+        painter.text(
+            egui::pos2(rect.min.x + 32.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(13.0),
+            if selected { TEXT } else { MUTED },
+        );
+        if closable {
+            if hover_close {
+                painter.circle_filled(close_rect.center(), 8.5, SURFACE_2);
+            }
+            painter.text(
+                close_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "×",
+                egui::FontId::proportional(13.0),
+                if hover_close { TEXT } else { FAINT },
+            );
+        }
     }
-    painter.text(
-        egui::pos2(rect.min.x + 14.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        icon,
-        egui::FontId::proportional(13.5),
-        if selected { accent } else { MUTED },
-    );
-    painter.text(
-        egui::pos2(rect.min.x + 36.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::FontId::proportional(13.5),
-        TEXT,
-    );
-    painter.text(
-        egui::pos2(rect.max.x - 10.0, rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        shortcut,
-        egui::FontId::monospace(10.5),
-        FAINT,
-    );
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    response.clicked()
-}
-
-/// Cabecera pequeña en mayúsculas para secciones de la barra lateral.
-fn sidebar_caption(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(2.0);
-    ui.label(
-        egui::RichText::new(text.to_uppercase())
-            .size(10.5)
-            .strong()
-            .color(FAINT),
-    );
+    if response.clicked() {
+        (!hover_close, hover_close)
+    } else {
+        (false, false)
+    }
 }
 
 impl eframe::App for NativeApp {
@@ -123,9 +163,10 @@ impl eframe::App for NativeApp {
         self.toasts
             .retain(|t| t.at.elapsed() < Duration::from_secs(5));
 
-        self.top_bar(root_ui);
-        self.sidebar(root_ui);
+        self.menu_bar(root_ui);
+        self.tab_bar(root_ui);
         self.status_bar(root_ui);
+        self.details_panel(root_ui);
         self.central(root_ui);
 
         self.show_dialogs(&ctx);
@@ -138,6 +179,9 @@ impl eframe::App for NativeApp {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         if self.view == View::Topology || self.view == View::Hood || self.view == View::Plugins {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        if self.view == View::Overview && !self.tabs.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
         if let Some(term) = &self.terminal {
@@ -165,8 +209,10 @@ impl NativeApp {
             || self.show_shortcuts
     }
 
-    /// Atiende los atajos globales: `Ctrl+1…9` cambia de vista, `Ctrl+R`
-    /// refresca, `Ctrl+N` abre nuevo laboratorio y `F1` muestra la ayuda.
+    /// Atiende los atajos globales: `Ctrl+1…0` abre/enfoca una vista,
+    /// `Ctrl+Alt+1/2` cambia el nivel de detalle, `Ctrl+W` cierra la pestaña
+    /// activa, `Ctrl+Alt+D` alterna el panel de detalles, `Ctrl+R` refresca,
+    /// `Ctrl+N` abre nuevo laboratorio, `Ctrl+,` abre Ajustes y `F1` la ayuda.
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         let keys = [
             egui::Key::Num1,
@@ -178,12 +224,18 @@ impl NativeApp {
             egui::Key::Num7,
             egui::Key::Num8,
             egui::Key::Num9,
+            egui::Key::Num0,
         ];
         let mut pick: Option<View> = None;
         let mut refresh = false;
         let mut new_lab = false;
         let mut help = false;
+        let mut level: Option<DetailLevel> = None;
+        let mut close_tab = false;
+        let mut toggle_details = false;
+        let mut open_settings = false;
         let modal = self.has_modal();
+        let alt_ctrl = egui::Modifiers::COMMAND.plus(egui::Modifiers::ALT);
         ctx.input_mut(|i| {
             for (idx, key) in keys.iter().enumerate() {
                 if i.consume_key(egui::Modifiers::COMMAND, *key) {
@@ -195,6 +247,21 @@ impl NativeApp {
             }
             if i.consume_key(egui::Modifiers::COMMAND, egui::Key::N) {
                 new_lab = true;
+            }
+            if i.consume_key(egui::Modifiers::COMMAND, egui::Key::W) {
+                close_tab = true;
+            }
+            if i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma) {
+                open_settings = true;
+            }
+            if i.consume_key(alt_ctrl, egui::Key::Num1) {
+                level = Some(DetailLevel::HighLevel);
+            }
+            if i.consume_key(alt_ctrl, egui::Key::Num2) {
+                level = Some(DetailLevel::Detailed);
+            }
+            if i.consume_key(alt_ctrl, egui::Key::D) {
+                toggle_details = true;
             }
             if i.consume_key(egui::Modifiers::NONE, egui::Key::F1) {
                 help = true;
@@ -209,8 +276,23 @@ impl NativeApp {
         if modal {
             return;
         }
+        if let Some(level) = level {
+            self.set_detail_level(level);
+        }
         if let Some(view) = pick {
-            self.view = view;
+            if self.current_lab.is_some() {
+                self.open_tab(view);
+            }
+        }
+        if close_tab {
+            let active = self.view;
+            self.close_tab(active);
+        }
+        if toggle_details {
+            self.show_details_panel = !self.show_details_panel;
+        }
+        if open_settings && self.current_lab.is_some() {
+            self.open_settings(SettingsCategory::Appearance);
         }
         if refresh {
             self.refresh_labs();
@@ -222,106 +304,365 @@ impl NativeApp {
         }
     }
 
-    /// Barra superior: marca, laboratorio activo y acciones rápidas.
-    fn top_bar(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::top("topbar")
+    /// Barra de menús estándar: Archivo, Editar, Ver, Laboratorio y Ayuda.
+    fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("menubar")
             .frame(bar_frame(PANEL))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    // Marca: cuadrado redondeado con la inicial y nombre.
-                    let (mark, _) = ui.allocate_exact_size(
-                        egui::vec2(28.0, 28.0),
-                        egui::Sense::hover(),
-                    );
-                    ui.painter().rect_filled(mark, egui::CornerRadius::same(8), accent_color());
-                    let fg = if accent_color().r() as u32
-                        + accent_color().g() as u32
-                        + accent_color().b() as u32
-                        > 460
-                    {
-                        egui::Color32::from_rgb(12, 16, 22)
-                    } else {
-                        egui::Color32::from_rgb(245, 248, 252)
-                    };
-                    ui.painter().text(
-                        mark.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "N",
-                        egui::FontId::proportional(16.0),
-                        fg,
-                    );
-                    ui.label(egui::RichText::new("NetLab Workstation").strong().size(16.0).color(TEXT));
-                    ui.label(egui::RichText::new("v").color(FAINT).small());
-                    ui.label(egui::RichText::new(env!("CARGO_PKG_VERSION")).color(FAINT).small());
-                    ui.add_space(4.0);
-                    ui.separator();
-                    // Laboratorio activo y vista actual.
-                    if let Some(lab_id) = &self.current_lab {
-                        let lab_name = self
-                            .labs
-                            .iter()
-                            .find(|l| &l.id == lab_id)
-                            .map(|l| l.name.clone())
-                            .unwrap_or_else(|| lab_id.clone());
-                        let alive = self.labs.iter().any(|l| &l.id == lab_id && l.alive);
-                        theme::status_dot(
-                            ui,
-                            if alive { OK_COLOR } else { MUTED },
-                            &lab_name,
-                        );
-                    } else {
-                        ui.label(egui::RichText::new("Sin laboratorio activo").color(MUTED));
-                    }
-                    ui.label(egui::RichText::new("›").color(FAINT));
-                    ui.label(
-                        egui::RichText::new(self.view.label())
-                            .strong()
-                            .color(TEXT),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .button("?")
-                            .on_hover_text("Atajos de teclado (F1)")
-                            .clicked()
-                        {
-                            self.show_shortcuts = !self.show_shortcuts;
+                egui::MenuBar::new().ui(ui, |ui| {
+                    // --- Archivo ---
+                    ui.menu_button("Archivo", |ui| {
+                        ui.set_min_width(250.0);
+                        if menu_action(ui, "Nuevo laboratorio…", Some("Ctrl+N"), true) {
+                            ui.close();
+                            self.new_lab_name.clear();
+                            self.show_new_lab = true;
                         }
-                        if self.current_lab.is_some()
-                            && self.view != View::Resources
-                            && self.view != View::Settings
-                        {
-                            if theme::primary_button(ui, "+ Nueva VM", true)
-                                .on_hover_text("Crear una máquina virtual en el laboratorio activo (Ctrl+Alt+N)")
-                                .clicked()
-                            {
-                                self.open_vm_form();
-                            }
-                            if theme::secondary_button(ui, "+ Nuevo nodo", true)
-                                .on_hover_text("Añadir un nodo a la topología lógica")
-                                .clicked()
-                            {
-                                self.open_node_form();
-                            }
+                        ui.add_enabled_ui(!self.labs.is_empty(), |ui| {
+                            ui.menu_button("Abrir laboratorio", |ui| {
+                                ui.set_min_width(220.0);
+                                let labs = self.labs.clone();
+                                for lab in labs {
+                                    let current =
+                                        self.current_lab.as_deref() == Some(lab.id.as_str());
+                                    let label = format!(
+                                        "{} {}  ·  {}",
+                                        if current { "●" } else { "○" },
+                                        lab.name,
+                                        if lab.alive { "en marcha" } else { "detenido" }
+                                    );
+                                    if ui.add(egui::Button::new(label).selected(current)).clicked()
+                                    {
+                                        ui.close();
+                                        self.select_lab(lab.id);
+                                    }
+                                }
+                            });
+                        });
+                        let has_lab = self.current_lab.is_some();
+                        if menu_action(ui, "Cerrar laboratorio", None, has_lab) {
+                            ui.close();
+                            self.close_current_lab();
                         }
-                        if ui
-                            .button("⟳ Refrescar")
-                            .on_hover_text("Recargar laboratorios y estado (Ctrl+R)")
-                            .clicked()
-                        {
+                        ui.separator();
+                        if menu_action(ui, "Importar laboratorio…", None, has_lab) {
+                            ui.close();
+                            self.open_settings(SettingsCategory::Transfer);
+                        }
+                        if menu_action(ui, "Exportar laboratorio…", None, has_lab) {
+                            ui.close();
+                            self.open_settings(SettingsCategory::Transfer);
+                        }
+                        ui.separator();
+                        if menu_action(ui, "Salir", None, true) {
+                            ui.close();
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    });
+
+                    // --- Editar ---
+                    ui.menu_button("Editar", |ui| {
+                        ui.set_min_width(250.0);
+                        let has_lab = self.current_lab.is_some();
+                        if menu_action(ui, "Nueva máquina virtual…", None, has_lab) {
+                            ui.close();
+                            self.open_vm_form();
+                        }
+                        if menu_action(ui, "Nuevo nodo lógico…", None, has_lab) {
+                            ui.close();
+                            self.open_node_form();
+                        }
+                        ui.separator();
+                        if menu_action(ui, "Refrescar", Some("Ctrl+R"), true) {
+                            ui.close();
                             self.refresh_labs();
                             self.refresh_state();
                         }
+                        if menu_action(ui, "Ajustes…", Some("Ctrl+,"), has_lab) {
+                            ui.close();
+                            self.open_settings(SettingsCategory::Appearance);
+                        }
+                    });
+
+                    // --- Ver ---
+                    ui.menu_button("Ver", |ui| {
+                        ui.set_min_width(280.0);
+                        let level = self.detail_level;
+                        if menu_check(
+                            ui,
+                            "Vista de alto nivel",
+                            level == DetailLevel::HighLevel,
+                            Some("Ctrl+Alt+1"),
+                        ) {
+                            ui.close();
+                            self.set_detail_level(DetailLevel::HighLevel);
+                        }
+                        if menu_check(
+                            ui,
+                            "Vista detallada",
+                            level == DetailLevel::Detailed,
+                            Some("Ctrl+Alt+2"),
+                        ) {
+                            ui.close();
+                            self.set_detail_level(DetailLevel::Detailed);
+                        }
+                        ui.separator();
+                        if !self.current_lab.is_some() {
+                            ui.add_enabled(
+                                false,
+                                egui::Button::new("Abre un laboratorio para ver pestañas"),
+                            );
+                        } else {
+                            for view in View::ALL.iter().copied().filter(|v| v.available_in(level))
+                            {
+                                let opened = self.tabs.contains(&view);
+                                let active = opened && self.view == view;
+                                let label = format!(
+                                    "{} {}  {}",
+                                    if opened { "✓" } else { " " },
+                                    view.icon(),
+                                    view.label()
+                                );
+                                if ui
+                                    .add(
+                                        egui::Button::new(label)
+                                            .selected(active)
+                                            .shortcut_text(format!("Ctrl+{}", view.shortcut())),
+                                    )
+                                    .clicked()
+                                {
+                                    ui.close();
+                                    self.open_tab(view);
+                                }
+                            }
+                            if level == DetailLevel::HighLevel {
+                                ui.separator();
+                                ui.label(
+                                    egui::RichText::new("VISTAS DETALLADAS")
+                                        .size(10.0)
+                                        .strong()
+                                        .color(FAINT),
+                                );
+                                for view in
+                                    View::ALL.iter().copied().filter(|v| !v.available_in(level))
+                                {
+                                    let opened = self.tabs.contains(&view);
+                                    let label = format!(
+                                        "{} {}  {}",
+                                        if opened { "✓" } else { " " },
+                                        view.icon(),
+                                        view.label()
+                                    );
+                                    if ui
+                                        .add(
+                                            egui::Button::new(label)
+                                                .selected(opened && self.view == view)
+                                                .shortcut_text(format!("Ctrl+{}", view.shortcut())),
+                                        )
+                                        .clicked()
+                                    {
+                                        ui.close();
+                                        self.set_detail_level(DetailLevel::Detailed);
+                                        self.open_tab(view);
+                                    }
+                                }
+                            }
+                            ui.separator();
+                            if menu_action(
+                                ui,
+                                "Cerrar pestaña activa",
+                                Some("Ctrl+W"),
+                                !self.tabs.is_empty(),
+                            ) {
+                                ui.close();
+                                let active = self.view;
+                                self.close_tab(active);
+                            }
+                        }
+                        ui.separator();
+                        if menu_check(
+                            ui,
+                            "Panel de detalles de VM",
+                            self.show_details_panel,
+                            Some("Ctrl+Alt+D"),
+                        ) {
+                            self.show_details_panel = !self.show_details_panel;
+                        }
+                    });
+
+                    // --- Laboratorio ---
+                    ui.menu_button("Laboratorio", |ui| {
+                        ui.set_min_width(230.0);
+                        let has_lab = self.current_lab.is_some();
+                        if menu_action(ui, "Resumen", Some("Ctrl+1"), has_lab) {
+                            ui.close();
+                            self.open_tab(View::Overview);
+                        }
+                        if menu_action(ui, "Máquinas", Some("Ctrl+4"), has_lab) {
+                            ui.close();
+                            self.open_tab(View::Machines);
+                        }
+                        if menu_action(ui, "Red", Some("Ctrl+5"), has_lab) {
+                            ui.close();
+                            self.open_tab(View::Network);
+                        }
+                        ui.separator();
+                        if menu_action(ui, "Topología", Some("Ctrl+2"), has_lab) {
+                            ui.close();
+                            self.open_tab(View::Topology);
+                        }
+                        if menu_action(ui, "Bajo el capó", Some("Ctrl+3"), has_lab) {
+                            ui.close();
+                            self.open_tab(View::Hood);
+                        }
+                        if menu_action(ui, "Terminal", Some("Ctrl+6"), has_lab) {
+                            ui.close();
+                            self.open_tab(View::Terminal);
+                        }
+                        ui.separator();
+                        if menu_action(ui, "Recursos", Some("Ctrl+7"), has_lab) {
+                            ui.close();
+                            self.open_tab(View::Resources);
+                        }
+                        if menu_action(ui, "Auditoría", Some("Ctrl+8"), has_lab) {
+                            ui.close();
+                            self.open_tab(View::Audit);
+                        }
+                        if menu_action(ui, "Plugins", Some("Ctrl+9"), has_lab) {
+                            ui.close();
+                            self.open_tab(View::Plugins);
+                        }
+                    });
+
+                    // --- Ayuda ---
+                    ui.menu_button("Ayuda", |ui| {
+                        ui.set_min_width(220.0);
+                        if menu_action(ui, "Atajos de teclado", Some("F1"), true) {
+                            ui.close();
+                            self.show_shortcuts = !self.show_shortcuts;
+                        }
+                    });
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "NetLab Workstation · v{}",
+                                env!("CARGO_PKG_VERSION")
+                            ))
+                            .color(FAINT)
+                            .size(11.0),
+                        );
                     });
                 });
             });
     }
 
-    /// Barra lateral: laboratorios con filtro, navegación agrupada y resumen.
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("sidebar")
+    /// Barra de pestañas del área de trabajo y selector del proyecto activo.
+    fn tab_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(lab_id) = self.current_lab.clone() else {
+            return;
+        };
+        egui::Panel::top("tabbar")
+            .frame(bar_frame(PANEL))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let lab = self.labs.iter().find(|l| l.id == lab_id).cloned();
+                    let (dot, color, name) = match &lab {
+                        Some(l) => (
+                            if l.alive { "●" } else { "○" },
+                            if l.alive { OK_COLOR } else { MUTED },
+                            l.name.clone(),
+                        ),
+                        None => ("○", MUTED, lab_id.clone()),
+                    };
+                    ui.label(egui::RichText::new(dot).color(color).size(11.0));
+                    ui.label(egui::RichText::new(name).strong().color(TEXT).size(13.0));
+                    ui.separator();
+
+                    let mut select: Option<View> = None;
+                    let mut close: Option<View> = None;
+                    let tabs = self.tabs.clone();
+                    for view in &tabs {
+                        let selected = self.view == *view && !self.tabs.is_empty();
+                        let (activate, closed) =
+                            tab_item(ui, view.icon(), view.label(), selected, true);
+                        if activate {
+                            select = Some(*view);
+                        }
+                        if closed {
+                            close = Some(*view);
+                        }
+                    }
+                    if let Some(view) = select {
+                        self.view = view;
+                    }
+                    if let Some(view) = close {
+                        self.close_tab(view);
+                    }
+
+                    ui.menu_button("＋", |ui| {
+                        ui.set_min_width(230.0);
+                        ui.label(
+                            egui::RichText::new("ABRIR PESTAÑA")
+                                .size(10.0)
+                                .strong()
+                                .color(FAINT),
+                        );
+                        let level = self.detail_level;
+                        for view in View::ALL.iter().copied().filter(|v| v.available_in(level)) {
+                            let opened = self.tabs.contains(&view);
+                            let label = format!(
+                                "{} {}  {}",
+                                if opened { "✓" } else { " " },
+                                view.icon(),
+                                view.label()
+                            );
+                            if ui
+                                .add(egui::Button::new(label).selected(opened && self.view == view))
+                                .clicked()
+                            {
+                                ui.close();
+                                self.open_tab(view);
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("Abrir otra vista como pestaña");
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(self.detail_level.label())
+                                .size(11.0)
+                                .color(FAINT),
+                        );
+                    });
+                });
+            });
+    }
+
+    /// Panel lateral derecho: detalles de la VM seleccionada o inspector
+    /// contextual de Topología / Bajo el capó.
+    fn details_panel(&mut self, ui: &mut egui::Ui) {
+        if !self.show_details_panel || self.current_lab.is_none() || self.tabs.is_empty() {
+            return;
+        }
+        let Some(lab) = self.lab_state.clone() else {
+            return;
+        };
+        let selected_vm = self
+            .selected_vm
+            .as_deref()
+            .filter(|name| lab.vms.iter().any(|v| v.name == *name))
+            .map(str::to_string);
+        let contextual = matches!(self.view, View::Topology | View::Hood);
+        if selected_vm.is_none() && !contextual {
+            return;
+        }
+        egui::Panel::right("details-panel")
             .resizable(true)
-            .default_size(252.0)
-            .min_size(216.0)
+            .default_size(340.0)
+            .min_size(280.0)
+            .max_size(520.0)
             .frame(
                 egui::Frame::new()
                     .fill(PANEL)
@@ -329,185 +670,44 @@ impl NativeApp {
                     .inner_margin(egui::Margin::symmetric(12, 10)),
             )
             .show(ui, |ui| {
-                // --- Laboratorios ---
-                ui.horizontal(|ui| {
-                    sidebar_caption(ui, "Laboratorios");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .small_button("+ Nuevo")
-                            .on_hover_text("Crear un laboratorio (Ctrl+N)")
-                            .clicked()
-                        {
-                            self.new_lab_name.clear();
-                            self.show_new_lab = true;
-                        }
-                    });
-                });
-                theme::search_box(
-                    ui,
-                    "lab-filter",
-                    &mut self.lab_filter,
-                    "laboratorios",
-                    200.0,
-                );
-                let filter = self.lab_filter.trim().to_lowercase();
-                let labs: Vec<_> = self
-                    .labs
-                    .iter()
-                    .filter(|l| {
-                        filter.is_empty()
-                            || l.name.to_lowercase().contains(&filter)
-                            || l.id.to_lowercase().contains(&filter)
-                    })
-                    .cloned()
-                    .collect();
                 egui::ScrollArea::vertical()
-                    .id_salt("labs-scroll")
-                    .max_height(168.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        if labs.is_empty() {
-                            ui.label(
-                                egui::RichText::new(if self.labs.is_empty() {
-                                    "Sin laboratorios todavía."
-                                } else {
-                                    "Ningún laboratorio coincide."
-                                })
-                                .color(MUTED)
-                                .small(),
-                            );
-                        }
-                        for lab in &labs {
-                            let selected = self.current_lab.as_deref() == Some(lab.id.as_str());
-                            let (fill, stroke) = if selected {
-                                (
-                                    accent_soft(),
-                                    egui::Stroke::new(1.0, mix(BORDER, accent_color(), 0.55)),
-                                )
-                            } else {
-                                (
-                                    egui::Color32::TRANSPARENT,
-                                    egui::Stroke::new(1.0, egui::Color32::TRANSPARENT),
-                                )
-                            };
-                            egui::Frame::new()
-                                .fill(fill)
-                                .stroke(stroke)
-                                .corner_radius(egui::CornerRadius::same(7))
-                                .inner_margin(egui::Margin::symmetric(6, 2))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let (dot, color) = if lab.alive {
-                                            ("●", OK_COLOR)
-                                        } else {
-                                            ("○", MUTED)
-                                        };
-                                        ui.label(egui::RichText::new(dot).color(color).size(11.0));
-                                        let text =
-                                            egui::RichText::new(&lab.name).color(TEXT).size(13.0);
-                                        if ui
-                                            .add(egui::Label::new(text).sense(egui::Sense::click()))
-                                            .on_hover_text(format!(
-                                                "{} · {}",
-                                                lab.name,
-                                                if lab.alive { "en marcha" } else { "detenido" }
-                                            ))
-                                            .clicked()
-                                        {
-                                            self.select_lab(lab.id.clone());
-                                        }
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if ui
-                                                    .small_button("✕")
-                                                    .on_hover_text("Eliminar laboratorio")
-                                                    .clicked()
-                                                {
-                                                    self.confirm_action(ConfirmAction::DeleteLab {
-                                                        id: lab.id.clone(),
-                                                    });
-                                                }
-                                            },
-                                        );
-                                    });
-                                });
-                        }
-                    });
-
-                ui.add_space(4.0);
-                ui.separator();
-                // --- Navegación agrupada ---
-                egui::ScrollArea::vertical()
-                    .id_salt("nav-scroll")
+                    .id_salt("details-panel-scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for (group, views) in View::groups() {
-                            sidebar_caption(ui, group);
-                            ui.spacing_mut().item_spacing.y = 3.0;
-                            for view in views {
-                                let selected = self.view == *view;
-                                if nav_item(
-                                    ui,
-                                    view.icon(),
-                                    view.label(),
-                                    selected,
-                                    view.shortcut(),
-                                ) {
-                                    self.view = *view;
-                                }
-                            }
-                            ui.spacing_mut().item_spacing.y = 8.0;
+                        if let Some(vm_name) = selected_vm {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Detalles de la VM")
+                                        .size(15.0)
+                                        .strong()
+                                        .color(TEXT),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .small_button("✕")
+                                            .on_hover_text("Cerrar detalles (deseleccionar VM)")
+                                            .clicked()
+                                        {
+                                            self.selected_vm = None;
+                                            self.hood_selected = None;
+                                        }
+                                    },
+                                );
+                            });
                             ui.add_space(2.0);
+                            ui.separator();
+                            ui.add_space(4.0);
+                            self.vm_details_panel(ui, &lab, &vm_name);
+                        } else {
+                            match self.view {
+                                View::Topology => self.topology_inspector(ui, &lab),
+                                View::Hood => self.hood_inspector(ui, &lab),
+                                _ => {}
+                            }
                         }
                     });
-
-                // --- Resumen fijo abajo ---
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "v{} · egui nativo · {}",
-                            env!("CARGO_PKG_VERSION"),
-                            self.home.display()
-                        ))
-                        .color(FAINT)
-                        .size(10.5),
-                    );
-                    if let Some(term) = &self.terminal {
-                        let alive = term.alive.load(std::sync::atomic::Ordering::Relaxed);
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Terminal").color(MUTED).size(11.5));
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{} {}",
-                                    term.title,
-                                    if alive { "· activa" } else { "· cerrada" }
-                                ))
-                                .color(if alive { OK_COLOR } else { MUTED })
-                                .size(11.5),
-                            );
-                        });
-                    }
-                    if let Some(lab) = &self.lab_state {
-                        let running = lab.vms.iter().filter(|v| v.state == "running").count();
-                        ui.horizontal_wrapped(|ui| {
-                            theme::badge(
-                                ui,
-                                &format!("{} VMs · {} en marcha", lab.vms.len(), running),
-                                if running > 0 { OK_COLOR } else { MUTED },
-                            );
-                            theme::badge(ui, &format!("{} bridges", lab.bridges.len()), INFO_COLOR);
-                            theme::badge(
-                                ui,
-                                &format!("{} interfaces", lab.interfaces.len()),
-                                MUTED,
-                            );
-                        });
-                    } else if self.current_lab.is_some() {
-                        ui.label(egui::RichText::new("Cargando estado…").color(MUTED).small());
-                    }
-                    ui.separator();
-                });
             });
     }
 
@@ -542,23 +742,45 @@ impl NativeApp {
                         );
                     }
                     ui.separator();
-                    ui.label(
-                        egui::RichText::new(format!("home: {}", self.home.display()))
-                            .color(FAINT)
+                    if let Some(lab) = &self.lab_state {
+                        let running = lab.vms.iter().filter(|v| v.state == "running").count();
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} VM(s) · {} en marcha · {} bridge(s)",
+                                lab.vms.len(),
+                                running,
+                                lab.bridges.len()
+                            ))
+                            .color(MUTED)
                             .size(11.5),
-                    );
+                        );
+                    } else if self.current_lab.is_some() {
+                        ui.label(
+                            egui::RichText::new("Cargando estado…")
+                                .color(MUTED)
+                                .size(11.5),
+                        );
+                    } else {
+                        ui.label(
+                            egui::RichText::new("Ningún proyecto abierto")
+                                .color(FAINT)
+                                .size(11.5),
+                        );
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
-                            egui::RichText::new("F1 atajos · Ctrl+1…9 vistas · Ctrl+R refrescar")
-                                .color(FAINT)
-                                .size(11.0),
+                            egui::RichText::new(
+                                "F1 atajos · Ctrl+Alt+1/2 nivel · Ctrl+W cerrar pestaña",
+                            )
+                            .color(FAINT)
+                            .size(11.0),
                         );
                     });
                 });
             });
     }
 
-    /// Panel central: recursos, bienvenida, carga o la vista activa.
+    /// Panel central: bienvenida, área de trabajo vacía, carga o pestaña activa.
     fn central(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default()
             .frame(
@@ -567,11 +789,19 @@ impl NativeApp {
                     .inner_margin(egui::Margin::symmetric(18, 14)),
             )
             .show(ui, |ui| {
+                if self.current_lab.is_none() {
+                    self.welcome(ui);
+                    return;
+                }
+                if self.tabs.is_empty() {
+                    self.workspace_empty(ui);
+                    return;
+                }
                 if self.view == View::Resources {
                     self.view_resources(ui);
-                } else if self.current_lab.is_none() {
-                    self.welcome(ui);
-                } else if self.lab_state.is_none() {
+                    return;
+                }
+                if self.lab_state.is_none() {
                     ui.centered_and_justified(|ui| {
                         ui.vertical_centered(|ui| {
                             ui.spinner();
@@ -579,86 +809,276 @@ impl NativeApp {
                             ui.label(egui::RichText::new("Cargando laboratorio…").color(MUTED));
                         });
                     });
-                } else {
-                    match self.view {
-                        View::Topology => self.view_topology(ui),
-                        View::Hood => self.view_hood(ui),
-                        View::Machines => self.view_machines(ui),
-                        View::Network => self.view_network(ui),
-                        View::Resources => {}
-                        View::Terminal => self.view_terminal(ui),
-                        View::Audit => self.view_audit(ui),
-                        View::Plugins => self.view_plugins(ui),
-                        View::Settings => self.view_settings(ui),
-                    }
+                    return;
+                }
+                match self.view {
+                    View::Overview => self.view_overview(ui),
+                    View::Topology => self.view_topology(ui),
+                    View::Hood => self.view_hood(ui),
+                    View::Machines => self.view_machines(ui),
+                    View::Network => self.view_network(ui),
+                    View::Resources => {}
+                    View::Terminal => self.view_terminal(ui),
+                    View::Audit => self.view_audit(ui),
+                    View::Plugins => self.view_plugins(ui),
+                    View::Settings => self.view_settings(ui),
                 }
             });
     }
 
-    /// Pantalla de bienvenida cuando no hay laboratorio activo.
-    fn welcome(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.add_space(48.0);
-            ui.vertical_centered(|ui| {
+    /// Área de trabajo vacía (laboratorio abierto pero sin pestañas).
+    fn workspace_empty(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(40.0);
+        ui.vertical_centered(|ui| {
+            ui.set_max_width(560.0);
+            theme::card(ui, |ui| {
+                ui.add_space(18.0);
+                ui.label(egui::RichText::new("◫").size(34.0).color(FAINT));
+                ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new("Tu laboratorio, completamente aislado")
-                        .size(28.0)
+                    egui::RichText::new("El área de trabajo está vacía")
+                        .size(19.0)
                         .strong()
                         .color(TEXT),
                 );
-                ui.add_space(6.0);
+                ui.add_space(4.0);
                 ui.label(
                     egui::RichText::new(
-                        "Cada laboratorio corre en su propio user+net namespace, con bridges, \
-                         VLAN y VMs QEMU/KVM directas sobre KVM.",
+                        "Abre una vista como pestaña desde el menú «Ver», con el botón ＋ de la barra de pestañas o empieza por el resumen del proyecto.",
                     )
-                    .size(14.5)
                     .color(MUTED),
                 );
+                ui.add_space(12.0);
+                let mut open_overview = false;
+                let mut open_machines = false;
+                ui.horizontal(|ui| {
+                    if theme::primary_button(ui, "⌂ Abrir resumen", true).clicked() {
+                        open_overview = true;
+                    }
+                    if theme::secondary_button(ui, "▣ Ir a máquinas", true).clicked() {
+                        open_machines = true;
+                    }
+                });
                 ui.add_space(18.0);
-                if theme::primary_button(ui, "＋ Crear mi primer laboratorio", true).clicked() {
-                    self.new_lab_name.clear();
-                    self.show_new_lab = true;
-                }
-                ui.add_space(32.0);
-            });
-            // Tres tarjetas explicativas del flujo de trabajo.
-            ui.columns(3, |cols| {
-                let cards = [
-                    (
-                        "◈",
-                        "Topología lógica",
-                        "Arrastra nodos, conecta puertos con cables y configura routers netns sin salir del lienzo.",
-                    ),
-                    (
-                        "▣",
-                        "Máquinas virtuales",
-                        "Arranca VMs QEMU/KVM con ISO, cloud-init, instantáneas y consola serial o VNC.",
-                    ),
-                    (
-                        "▤",
-                        "Bajo el capó",
-                        "Inspecciona bridges, veth, VLAN y taps reales dentro del netns del laboratorio.",
-                    ),
-                ];
-                for (col, (icon, title, text)) in cols.iter_mut().zip(cards) {
-                    col.allocate_ui_with_layout(
-                        egui::vec2(col.available_width(), 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            theme::card(ui, |ui| {
-                                ui.set_min_height(136.0);
-                                ui.label(egui::RichText::new(icon).size(22.0).color(accent_color()));
-                                ui.add_space(2.0);
-                                ui.label(egui::RichText::new(title).strong().size(15.0).color(TEXT));
-                                ui.add_space(2.0);
-                                ui.label(egui::RichText::new(text).color(MUTED).size(12.5));
-                            });
-                        },
-                    );
+                if open_overview {
+                    self.open_tab(View::Overview);
+                } else if open_machines {
+                    self.open_tab(View::Machines);
                 }
             });
         });
+    }
+
+    /// Pantalla de bienvenida cuando no hay laboratorio activo: acceso a crear
+    /// un proyecto y lista de proyectos recientes (ordenados por fecha).
+    fn welcome(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .id_salt("welcome-scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(26.0);
+                let max_w = 900.0;
+                let side = ((ui.available_width() - max_w) / 2.0).max(0.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(side);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(max_w);
+                        // Hero compacto.
+                        ui.horizontal(|ui| {
+                            let (mark, _) = ui.allocate_exact_size(
+                                egui::vec2(46.0, 46.0),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().rect_filled(
+                                mark,
+                                egui::CornerRadius::same(13),
+                                accent_color(),
+                            );
+                            ui.painter().text(
+                                mark.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "N",
+                                egui::FontId::proportional(24.0),
+                                egui::Color32::from_rgb(12, 16, 22),
+                            );
+                            ui.add_space(6.0);
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Tu laboratorio, completamente aislado",
+                                    )
+                                    .size(24.0)
+                                    .strong()
+                                    .color(TEXT),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Crea o retoma un proyecto: cada uno corre en su propio user+net namespace, con bridges, VLAN y VMs QEMU/KVM directas.",
+                                    )
+                                    .size(13.5)
+                                    .color(MUTED),
+                                );
+                            });
+                        });
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if theme::primary_button(ui, "＋ Nuevo proyecto", true).clicked() {
+                                self.new_lab_name.clear();
+                                self.show_new_lab = true;
+                            }
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} proyecto(s) guardado(s) · {}",
+                                    self.labs.len(),
+                                    self.home.display()
+                                ))
+                                .color(FAINT)
+                                .size(11.5),
+                            );
+                        });
+                        ui.add_space(20.0);
+
+                        // Proyectos recientes.
+                        theme::section_title(ui, "Proyectos recientes");
+                        ui.add_space(6.0);
+                        let mut recent = self.labs.clone();
+                        recent.sort_by_key(|a| std::cmp::Reverse(a.created_at));
+                        if recent.is_empty() {
+                            theme::card(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new("◇").size(22.0).color(FAINT));
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            egui::RichText::new("Aún no hay proyectos")
+                                                .strong()
+                                                .color(TEXT),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Crea tu primer laboratorio para empezar a añadir máquinas virtuales y conectar redes.",
+                                            )
+                                            .color(MUTED)
+                                            .size(12.5),
+                                        );
+                                    });
+                                });
+                            });
+                        } else {
+                            let list: Vec<LabSummary> = recent.into_iter().take(6).collect();
+                            let mut open: Option<String> = None;
+                            for lab in &list {
+                                theme::selectable_card(ui, false, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let (dot, color) = if lab.alive {
+                                            ("●", OK_COLOR)
+                                        } else {
+                                            ("○", MUTED)
+                                        };
+                                        ui.label(
+                                            egui::RichText::new(dot).color(color).size(12.0),
+                                        );
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(&lab.name)
+                                                    .strong()
+                                                    .size(14.5)
+                                                    .color(TEXT),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{} · {} · creado {}",
+                                                    lab.id,
+                                                    if lab.alive {
+                                                        "en marcha"
+                                                    } else {
+                                                        "detenido"
+                                                    },
+                                                    fmt_gps_time(lab.created_at)
+                                                ))
+                                                .color(FAINT)
+                                                .size(11.5),
+                                            );
+                                        });
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if theme::secondary_button(
+                                                    ui,
+                                                    "Abrir →",
+                                                    true,
+                                                )
+                                                .clicked()
+                                                {
+                                                    open = Some(lab.id.clone());
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+                                ui.add_space(6.0);
+                            }
+                            if let Some(id) = open {
+                                self.select_lab(id);
+                                return;
+                            }
+                        }
+                        ui.add_space(18.0);
+
+                        // Flujo de trabajo resumido.
+                        theme::section_title(ui, "Qué puedes hacer");
+                        ui.add_space(6.0);
+                        ui.columns(3, |cols| {
+                            let cards = [
+                                (
+                                    "◈",
+                                    "Diseñar la red",
+                                    "Nodos lógicos, cables, bridges, VLAN y routers netns en un lienzo interactivo.",
+                                ),
+                                (
+                                    "▣",
+                                    "Gestionar VMs",
+                                    "Arranca VMs QEMU/KVM con ISO, cloud-init, instantáneas, consola serial o VNC.",
+                                ),
+                                (
+                                    "⇄",
+                                    "Observar y depurar",
+                                    "Inspecciona interfaces, tráfico, auditoría y ejecuciones de plugins en tiempo real.",
+                                ),
+                            ];
+                            for (col, (icon, title, text)) in cols.iter_mut().zip(cards) {
+                                col.allocate_ui_with_layout(
+                                    egui::vec2(col.available_width(), 0.0),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        theme::card(ui, |ui| {
+                                            ui.set_min_height(120.0);
+                                            ui.label(
+                                                egui::RichText::new(icon)
+                                                    .size(20.0)
+                                                    .color(accent_color()),
+                                            );
+                                            ui.add_space(2.0);
+                                            ui.label(
+                                                egui::RichText::new(title)
+                                                    .strong()
+                                                    .size(14.5)
+                                                    .color(TEXT),
+                                            );
+                                            ui.add_space(2.0);
+                                            ui.label(
+                                                egui::RichText::new(text)
+                                                    .color(MUTED)
+                                                    .size(12.5),
+                                            );
+                                        });
+                                    },
+                                );
+                            }
+                        });
+                        ui.add_space(26.0);
+                    });
+                });
+            });
     }
 
     /// Dibuja los toasts en una capa flotante abajo a la derecha.
