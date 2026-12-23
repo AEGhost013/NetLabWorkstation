@@ -1,10 +1,16 @@
 //! Actualización de estado, mensajes recibidos y confirmaciones de acciones.
+//!
+//! Este módulo es el "cerebro" de la UI: recibe los [`Msg`] que llegan de los
+//! hilos de fondo y modifica el estado de `NativeApp`. También construye los
+//! diálogos de confirmación y, cuando el usuario acepta, lanza la acción real
+//! en segundo plano. No dibuja nada; eso lo hace `ui`.
 
 use super::*;
 use eframe::egui;
 use std::time::{Duration, Instant};
 
 impl NativeApp {
+    /// Encola un aviso temporal; `error` decide si se pinta como fallo.
     pub(in crate::native) fn toast(&mut self, text: impl Into<String>, error: bool) {
         self.toasts.push(Toast {
             text: text.into(),
@@ -13,6 +19,8 @@ impl NativeApp {
         });
     }
 
+    /// Cambia el laboratorio activo y limpia todo el estado dependiente de él
+    /// (selecciones, zoom, arrastres, terminal, VNC, jobs y snapshots).
     pub(in crate::native) fn select_lab(&mut self, id: String) {
         if self.current_lab.as_deref() == Some(&id) {
             return;
@@ -38,12 +46,22 @@ impl NativeApp {
         self.refresh_state();
     }
 
+    /// Aplica a `NativeApp` un mensaje recibido de un hilo de fondo.
+    ///
+    /// `match msg` agota todas las variantes de `Msg` (`Result` se abre en
+    /// `Ok`/`Err` con patrones como `Msg::Labs(Ok(labs))`), de modo que el
+    /// compilador avisa si se añade un mensaje sin tratar. Cada rama limpia
+    /// su bandera `*_inflight` y actualiza solo la parte de estado que
+    /// corresponde; los errores de red se suelen mostrar como toast o en
+    /// `connection_error`.
     pub(in crate::native) fn handle_msg(&mut self, msg: Msg) {
         match msg {
             Msg::Labs(Ok(labs)) => {
                 self.labs_inflight = false;
                 self.connection_error = None;
                 self.labs = labs;
+                // Si el laboratorio seleccionado ya no está en la lista (se
+                // borró), se deselecciona y se elige el primero disponible.
                 let still_there = self
                     .current_lab
                     .as_ref()
@@ -64,6 +82,8 @@ impl NativeApp {
             }
             Msg::State { lab_id, result } => {
                 self.state_inflight = false;
+                // Descarta respuestas de un laboratorio distinto al actual:
+                // pudo pedirse antes de cambiar de selección.
                 if self.current_lab.as_deref() != Some(&lab_id) {
                     return;
                 }
@@ -107,6 +127,8 @@ impl NativeApp {
                     }
                 }
             }
+            // Cada `Msg::Action` trae la etiqueta de la acción y su resultado;
+            // si tuvo éxito además refresca las vistas que podrían cambiar.
             Msg::Action { label, result } => match result {
                 Ok(detail) => {
                     if !label.is_empty() {
@@ -146,6 +168,9 @@ impl NativeApp {
             }
             Msg::Plugins(Ok(res)) => {
                 for plugin in &res.plugins {
+                    // `entry(...).or_insert_with(...)` inserta el valor por
+                    // defecto solo la primera vez que aparece ese plugin, sin
+                    // sobrescribir la selección previa del usuario.
                     self.plugin_targets
                         .entry(plugin.id.clone())
                         .or_insert_with(|| ("lab".to_string(), String::new()));
@@ -163,6 +188,7 @@ impl NativeApp {
                 self.connection_error = Some(err);
             }
             Msg::Snapshots { vm, result } => {
+                // Solo aplica la lista si el diálogo sigue abierto para esa VM.
                 if self.snapshot_vm.as_deref() == Some(&vm) {
                     match result {
                         Ok(list) => self.snapshot_list = Some(list),
@@ -183,6 +209,9 @@ impl NativeApp {
         }
     }
 
+    /// Carga bajo demanda los datos de la vista activa (plugins, recursos o
+    /// ajustes) cuando falta información o ha pasado suficiente tiempo desde
+    /// el último sondeo. Se llama en cada fotograma desde `ui`.
     pub(in crate::native) fn ensure_view_data(&mut self) {
         match self.view {
             View::Plugins => {
@@ -210,7 +239,11 @@ impl NativeApp {
         }
     }
 
+    /// Abre el diálogo de confirmación correspondiente a una acción
+    /// destructiva o sensible, con título y texto adaptados a la entidad.
     pub(in crate::native) fn confirm_action(&mut self, action: ConfirmAction) {
+        // Se usa `match &action` (préstamo) para leer los datos sin consumir
+        // la acción, que luego se guarda entera en el diálogo.
         let (title, text, ask_keep_disk) = match &action {
             ConfirmAction::DeleteLab { id } => (
                 "Eliminar laboratorio",
@@ -262,6 +295,13 @@ impl NativeApp {
         });
     }
 
+    /// Ejecuta la acción del diálogo de confirmación abierto y lo cierra.
+    ///
+    /// `take()` saca el `Option<ConfirmDialog>` dejando `None`, de modo que si
+    /// no había diálogo sale sin hacer nada y, si lo había, no puede
+    /// ejecutarse dos veces. Los datos se mueven a closures `move` que corren
+    /// en hilos; por eso se clonan los `String` que se necesitan en más de un
+    /// closure o después.
     pub(in crate::native) fn execute_confirm(&mut self) {
         let Some(dialog) = self.confirm.take() else {
             return;
@@ -311,6 +351,8 @@ impl NativeApp {
                 });
             }
             ConfirmAction::DeleteSnapshot { lab, vm, snap } => {
+                // Se clonan `vm` y `lab` porque el primer closure se los queda
+                // (`move`) y después se usan para refrescar la lista.
                 let vm2 = vm.clone();
                 let lab2 = lab.clone();
                 self.spawn_action("Borrar instantánea", move |c| {

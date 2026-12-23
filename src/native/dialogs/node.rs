@@ -1,4 +1,10 @@
 //! Diálogos de nodo lógico y configuración de router netns.
+//!
+//! - `dialog_new_node`: alta de nodo lógico (equipo, router, switch o
+//!   Internet). La lista de «implementaciones» (backend) y «subtipos» depende
+//!   del tipo elegido y se recalcula al vuelo.
+//! - `dialog_router`: edición de forwarding/NAT, gateway, puerto WAN e IPv4
+//!   por puerto de un router netns.
 
 use super::forms::*;
 use super::*;
@@ -6,10 +12,16 @@ use crate::protocol::*;
 use eframe::egui;
 
 impl NativeApp {
+    /// Pinta el diálogo «Nuevo nodo lógico» si `show_node_form` está activo.
+    ///
+    /// Los combos de backend y subtipo se recalculan con `subtype_options`
+    /// según el tipo elegido; si el valor actual ya no es válido se sustituye
+    /// por la primera opción. Al confirmar se valida con `build_node_request`.
     pub(super) fn dialog_new_node(&mut self, ctx: &egui::Context) {
         if !self.show_node_form {
             return;
         }
+        // Rutas de ISOs e imágenes para los combos cuando el backend es VM.
         let iso_paths: Vec<String> = self
             .isos
             .as_ref()
@@ -72,6 +84,8 @@ impl NativeApp {
                                 ui.label("Nombre");
                                 ui.text_edit_singleline(&mut form.name);
                                 ui.end_row();
+                                // Opciones de backend (implementación) según
+                                // el tipo de nodo elegido.
                                 let backends: Vec<(&str, &str)> = match form.kind.as_str() {
                                     "equipment" => vec![("vm", "VM QEMU/KVM")],
                                     "router" => vec![
@@ -87,6 +101,8 @@ impl NativeApp {
                                         ("vm", "Switch VM (ISO propia)"),
                                     ],
                                 };
+                                // Si al cambiar de tipo el backend previo ya
+                                // no es válido, se selecciona el primero.
                                 if !backends.iter().any(|(v, _)| *v == form.backend) {
                                     form.backend = backends
                                         .first()
@@ -114,6 +130,8 @@ impl NativeApp {
                                 ui.end_row();
                                 let subtypes: Vec<(&str, &str)> =
                                     subtype_options(&form.kind, &form.backend);
+                                // Igual que con el backend: corrige un subtipo
+                                // que ya no pertenezca a la combinación actual.
                                 if !subtypes.iter().any(|(v, _)| *v == form.subtype) {
                                     form.subtype = subtypes
                                         .first()
@@ -143,6 +161,7 @@ impl NativeApp {
                                 ui.add(egui::DragValue::new(&mut form.ports).range(1..=8));
                                 ui.end_row();
                             });
+                        // Recursos de VM y cloud-init solo aplican al backend VM.
                         if form.backend == "vm" {
                             ui.separator();
                             ui.strong("Recursos de la VM");
@@ -204,6 +223,7 @@ impl NativeApp {
                                     });
                                     ui.end_row();
                                 });
+                            // Cloud-init para equipos con subtipo cloud/alpine.
                             if form.kind == "equipment"
                                 && (form.subtype == "cloud" || form.subtype == "alpine")
                             {
@@ -242,6 +262,7 @@ impl NativeApp {
             });
         self.node_form = form.clone();
         if submit {
+            // Validación pura fuera de egui: devuelve error o la petición.
             match build_node_request(&form) {
                 Err(err) => {
                     error = Some(err);
@@ -261,10 +282,17 @@ impl NativeApp {
                 }
             }
         } else if !open {
+            // Cerrar la ventana (X) descarta el formulario.
             self.show_node_form = false;
         }
     }
 
+    /// Pinta el diálogo «Configurar router» si `router_form` está presente.
+    ///
+    /// Edita una copia local del formulario y la devuelve a `self.router_form`
+    /// mientras la ventana siga abierta. Al aplicar construye `RouterConfig`
+    /// y `Vec<RouterPortConfig>` (los vacíos se normalizan a `None` con
+    /// `non_empty`) y lanza `configure_router`.
     pub(super) fn dialog_router(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.router_form.clone() else {
             return;
@@ -290,6 +318,7 @@ impl NativeApp {
                         ui.text_edit_singleline(&mut form.wan_port);
                         ui.end_row();
                     });
+                // Un editor de texto por cada puerto del router.
                 ui.separator();
                 ui.strong("IPv4 por puerto (CIDR)");
                 for (port_id, ipv4) in &mut form.ports {
@@ -316,6 +345,8 @@ impl NativeApp {
                     default_gateway: non_empty(&form.default_gateway),
                     wan_port: non_empty(&form.wan_port),
                 };
+                // `collect` infiere el tipo de destino desde la anotación
+                // `Vec<RouterPortConfig>`.
                 let ports: Vec<RouterPortConfig> = form
                     .ports
                     .iter()
@@ -331,6 +362,8 @@ impl NativeApp {
             }
             self.router_form = None;
         } else if open {
+            // La ventana sigue abierta: guarda los cambios para el siguiente
+            // fotograma. Si se canceló o cerró, se descarta (None).
             self.router_form = Some(form);
         } else {
             self.router_form = None;

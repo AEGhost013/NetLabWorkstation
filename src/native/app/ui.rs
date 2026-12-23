@@ -1,9 +1,18 @@
 //! Bucle de dibujo eframe, barra lateral, toasts y acciones de apertura de formularios.
+//!
+//! `eframe::App::ui` se ejecuta en cada fotograma del hilo principal. Dentro
+//! se atienden los mensajes de los hilos de fondo, se programa el polling y se
+//! construyen los paneles de egui de forma inmediata (egui es un modo
+//! "inmediato": no se guardan widgets, se dibujan y se consulta su estado en
+//! la misma llamada). Los clics devuelven `true` en `.clicked()` y ahí se
+//! cambia el estado o se lanza la acción.
 
 use super::*;
 use eframe::egui;
 use std::time::{Duration, Instant};
 
+/// Aplica el tema oscuro base y ajusta espaciados de widgets una sola vez al
+/// arrancar la ventana.
 pub(super) fn install_style(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = egui::Color32::from_rgb(8, 13, 24);
@@ -19,11 +28,23 @@ pub(super) fn install_style(ctx: &egui::Context) {
 }
 
 impl eframe::App for NativeApp {
+    /// Un fotograma de la interfaz: procesa mensajes, programa el polling y
+    /// dibuja la ventana completa.
+    ///
+    /// `&mut self` da acceso de lectura/escritura al estado durante el
+    /// fotograma; `root_ui` es el contenedor raíz que ofrece egui.
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // `ctx` es un contenedor clonable (barato, comparte estado interno)
+        // que permite pedir repintados desde cualquier parte.
         let ctx = root_ui.ctx().clone();
+        // `try_recv` no bloquea: saca todos los mensajes ya disponibles sin
+        // esperar a los hilos de fondo.
         while let Ok(msg) = self.rx.try_recv() {
             self.handle_msg(msg);
         }
+        // Polling basado en tiempo: cada 5 s la lista de labs y cada 2 s el
+        // estado del lab actual (las funciones de refresco ignoran la llamada
+        // si ya hay una petición en curso).
         let now = Instant::now();
         if now.duration_since(self.last_labs_poll) > Duration::from_secs(5) {
             self.last_labs_poll = now;
@@ -36,6 +57,7 @@ impl eframe::App for NativeApp {
             self.refresh_state();
         }
         self.ensure_view_data();
+        // `retain` conserva solo los toasts de menos de 5 segundos.
         self.toasts
             .retain(|t| t.at.elapsed() < Duration::from_secs(5));
 
@@ -95,6 +117,9 @@ impl eframe::App for NativeApp {
                     .max_height(190.0)
                     .id_salt("labs-scroll")
                     .show(ui, |ui| {
+                        // Se clona la lista porque el closure de egui toma
+                        // prestaciones de `self` mientras se recorre; así se
+                        // evita el conflicto del préstamo (borrow checker).
                         let labs = self.labs.clone();
                         if labs.is_empty() {
                             ui.label(egui::RichText::new("Sin laboratorios todavía.").color(MUTED));
@@ -175,6 +200,7 @@ impl eframe::App for NativeApp {
             } else if self.current_lab.is_none() {
                 ui.centered_and_justified(|ui| {
                     ui.vertical_centered(|ui| {
+                        // Separador vertical para centrar el mensaje de bienvenida.
                         ui.add_space(80.0);
                         ui.heading("Tu laboratorio, completamente aislado");
                         ui.label("Cada laboratorio corre en su propio user+net namespace.");
@@ -202,9 +228,12 @@ impl eframe::App for NativeApp {
             }
         });
 
+        // Los diálogos y toasts se dibujan como capas flotantes encima.
         self.show_dialogs(&ctx);
         self.show_toasts(&ctx);
 
+        // egui solo repinta ante interacciones del usuario; si hay que
+        // animar o esperar resultados, se pide un repintado diferido.
         if !self.toasts.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
@@ -223,6 +252,10 @@ impl eframe::App for NativeApp {
 }
 
 impl NativeApp {
+    /// Dibuja los toasts en una capa flotante abajo a la derecha.
+    ///
+    /// Copia los textos a un `Vec` antes de entrar en el closure de egui para
+    /// no mantener prestado `self.toasts` mientras se dibuja.
     fn show_toasts(&mut self, ctx: &egui::Context) {
         let toasts: Vec<(String, bool)> = self
             .toasts
@@ -247,6 +280,8 @@ impl NativeApp {
             });
     }
 
+    /// Abre el formulario de nueva VM usando como bridge por defecto el
+    /// primero del laboratorio actual (o `lab0` si aún no se conoce).
     pub(in crate::native) fn open_vm_form(&mut self) {
         let bridge = self
             .lab_state
@@ -257,6 +292,8 @@ impl NativeApp {
         self.open_vm_form_on(&bridge);
     }
 
+    /// Abre el formulario de nueva VM precargado con el bridge indicado y
+    /// pide la lista de ISOs en segundo plano.
     pub(in crate::native) fn open_vm_form_on(&mut self, bridge: &str) {
         self.vm_form = VmForm::new(bridge);
         self.vm_form_error = None;
@@ -264,6 +301,8 @@ impl NativeApp {
         self.spawn_task(|c| Msg::Isos(c.isos()));
     }
 
+    /// Abre el formulario de nuevo nodo lógico con valores por defecto y
+    /// recarga las ISOs disponibles.
     pub(in crate::native) fn open_node_form(&mut self) {
         self.node_form = NodeForm::default();
         self.node_form_error = None;
@@ -271,11 +310,16 @@ impl NativeApp {
         self.spawn_task(|c| Msg::Isos(c.isos()));
     }
 
+    /// Abre el formulario de router de un nodo existente, cargando su
+    /// configuración actual. Los `let ... else` salen sin hacer nada si no
+    /// hay estado del lab o el nodo ya no existe.
     pub(in crate::native) fn open_router_form(&mut self, node_id: &str) {
         let Some(lab) = &self.lab_state else { return };
         let Some(node) = lab.logical.nodes.iter().find(|n| n.id == node_id) else {
             return;
         };
+        // Si el nodo no tiene configuración de router, se usan valores por
+        // defecto (`unwrap_or_default`).
         let cfg = node.router.clone().unwrap_or_default();
         self.router_form = Some(RouterForm {
             node_ref: node.ref_name.clone(),
@@ -291,12 +335,18 @@ impl NativeApp {
         });
     }
 
+    /// Abre el editor de ISO de una VM con el valor actual (si lo hay) y
+    /// recarga la lista de ISOs.
     pub(in crate::native) fn open_iso_editor(&mut self, vm_name: &str, current: Option<&str>) {
         self.iso_edit_vm = Some(vm_name.to_string());
         self.iso_edit_value = current.unwrap_or("").to_string();
         self.spawn_task(|c| Msg::Isos(c.isos()));
     }
 
+    /// Abre el diálogo de instantáneas de una VM y pide su lista al backend.
+    ///
+    /// Los `String` se clonan porque el closure del hilo se queda con una
+    /// copia (`move`) y además se necesita el nombre para etiquetar el `Msg`.
     pub(in crate::native) fn open_snapshots(&mut self, vm_name: &str) {
         let Some(lab_id) = self.current_lab.clone() else {
             return;

@@ -1,6 +1,19 @@
 //! Vista de ajustes: preflight, export/import, instantáneas de topología y
 //! acciones peligrosas. Los recursos (ISOs/imágenes y su subida) viven en la
 //! vista Recursos.
+//!
+//! Secciones de arriba a abajo:
+//! 1. **Preflight del entorno**: comprobaciones de `unshare`, KVM, QEMU… y su
+//!    resultado por fila.
+//! 2. **Exportar / importar laboratorio**: escritura/lectura de un JSON de
+//!    configuración usando rutas del sistema de archivos.
+//! 3. **Instantáneas de topología**: guardar, listar y restaurar copias de la
+//!    topología del laboratorio actual.
+//! 4. **Zona peligrosa**: eliminar el laboratorio (pide confirmación).
+//!
+//! Las operaciones de disco y API se ejecutan en hilos aparte (`spawn_task`/
+//! `spawn_action`); la vista solo lanza la tarea y muestra el resultado cuando
+//! llega como mensaje.
 
 use crate::native::app::*;
 use eframe::egui;
@@ -9,11 +22,19 @@ use std::fs;
 use std::path::PathBuf;
 
 impl NativeApp {
+    /// Dibuja la vista «Ajustes».
+    ///
+    /// Al inicio clona el estado necesario (`lab_state`, `current_lab`,
+    /// `preflight`, `topo_snaps`) para no mantener préstamos sobre `self`
+    /// durante el dibujo y las acciones. También calcula una ruta de exportación
+    /// por defecto basada en el directorio `home` y el id del laboratorio.
     pub(in crate::native) fn view_settings(&mut self, ui: &mut egui::Ui) {
         let lab = self.lab_state.clone();
         let current_lab = self.current_lab.clone();
         let preflight = self.preflight.clone();
         let topo_snaps = self.topo_snaps.clone();
+        // Ruta sugerida: `<home>/netlab-<id>.json`; si no hay laboratorio activo
+        // queda una cadena vacía (`unwrap_or_default`).
         let default_export = current_lab
             .as_ref()
             .map(|id| {
@@ -23,6 +44,8 @@ impl NativeApp {
                     .to_string()
             })
             .unwrap_or_default();
+        // El campo de exportación se inicializa una sola vez si está vacío,
+        // para no pisar una ruta que el usuario haya escrito.
         if self.export_path.is_empty() {
             self.export_path = default_export;
         }
@@ -44,6 +67,9 @@ impl NativeApp {
                         ERR_COLOR
                     }),
                 );
+                // Tabla de comprobaciones: estado (verde si pasa; rojo si falla
+                // una obligatoria, ámbar si falla una opcional), nombre,
+                // obligatoriedad y detalle técnico.
                 egui::Grid::new("preflight-grid")
                     .striped(true)
                     .num_columns(4)
@@ -85,6 +111,10 @@ impl NativeApp {
                     if let Some(lab_id) = current_lab.clone() {
                         let path = PathBuf::from(self.export_path.trim());
                         self.spawn_task(move |c| {
+                            // Closure inmediato que devuelve `Result<String, String>`:
+                            // permite usar `?` para encadenar los pasos (exportar,
+                            // serializar a JSON y escribir el archivo) y capturar
+                            // el primer error. Después se envuelve en `Msg::Export`.
                             let result = (|| -> Result<String, String> {
                                 let value = c.export_lab(&lab_id)?;
                                 let text = serde_json::to_string_pretty(&value)
@@ -114,13 +144,19 @@ impl NativeApp {
                         self.toast("Indica la ruta del archivo a importar", true);
                     } else {
                         self.spawn_task(move |c| {
+                            // Igual que en exportar: closure con `Result` para
+                            // leer el archivo, interpretar el JSON y llamar a la API.
                             let result = (|| -> Result<String, String> {
                                 let text = fs::read_to_string(&path)
                                     .map_err(|e| format!("leyendo {path}: {e}"))?;
                                 let config: Value = serde_json::from_str(&text)
                                     .map_err(|e| format!("JSON inválido: {e}"))?;
+                                // Acepta tanto un JSON con forma `{"config": {...}}`
+                                // como la configuración directamente en la raíz.
                                 let config = config.get("config").cloned().unwrap_or(config);
                                 let res = c.import_lab(&name, config)?;
+                                // Lectura defensiva del id devuelto: si falta
+                                // cualquier nivel se usa «(sin id)».
                                 let id = res
                                     .get("lab")
                                     .and_then(|l| l.get("id"))
@@ -165,6 +201,8 @@ impl NativeApp {
                         .color(MUTED),
                 );
             }
+            // Lista de instantáneas; cada una muestra nombre, fecha/hora y
+            // recuento de bridges/VMs, con botón para restaurarla como lab nuevo.
             for snap in &topo_snaps {
                 ui.horizontal(|ui| {
                     ui.strong(&snap.name);
@@ -190,6 +228,8 @@ impl NativeApp {
             }
             ui.separator();
             ui.heading("Zona peligrosa");
+            // Solo aparece si hay un laboratorio activo. El botón no borra
+            // directamente: abre el diálogo de confirmación (`ConfirmAction`).
             if let Some(lab_id) = current_lab.clone() {
                 let name = lab
                     .as_ref()

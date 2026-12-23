@@ -5,6 +5,22 @@
 //! hacer clic en dos puertos los conecta con `POST /cables`; el inspector
 //! lateral muestra detalles, permite añadir/quitar puertos, abrir el shell o
 //! configuración de routers netns y eliminar nodos/cables con confirmación.
+//!
+//! Para alguien que empieza con Rust y egui, conviene distinguir tres capas:
+//!
+//! - **Mundo lógico**: posiciones de los nodos en coordenadas fijas (las que se
+//!   persisten en el laboratorio). No dependen de la ventana ni del zoom.
+//! - **Pantalla**: píxeles dentro del rectángulo del lienzo. Se obtienen
+//!   aplicando `topo_pan` (desplazamiento) y `topo_zoom` (escala) al mundo.
+//! - **Dibujo inmediato**: cada fotograma egui reconstruye las geometrías,
+//!   atiende los eventos del puntero y vuelve a pintar todo; no hay widgets
+//!   persistentes por nodo, solo cálculos y llamadas a `painter`.
+//!
+//! El estado del arrastre y de la selección vive en `NativeApp` (campos
+//! `selected_node`, `selected_cable`, `port_pick`, `drag_node`, `drag_pos`,
+//! `drag_moved`, `topo_pan` y `topo_zoom`), de modo que sobrevive entre
+//! fotogramas. Las acciones que hablan con el backend se lanzan con
+//! `spawn_action` en un hilo aparte para no bloquear el repintado.
 
 use crate::native::api::enc;
 use crate::native::app::*;
@@ -12,10 +28,14 @@ use crate::protocol::*;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use std::collections::HashMap;
 
+/// Ancho fijo de un nodo en coordenadas de mundo (se multiplica por el zoom al dibujar).
 const NODE_W: f32 = 156.0;
+/// Alto fijo de un nodo en coordenadas de mundo.
 const NODE_H: f32 = 68.0;
+/// Mitad del alto: se usa para colocar los puertos en el borde inferior del nodo.
 const HALF_H: f32 = NODE_H / 2.0;
 
+/// Color de acento según el tipo de nodo lógico (equipo, router, switch o Internet).
 fn node_color(kind: NodeKind) -> Color32 {
     match kind {
         NodeKind::Equipment => Color32::from_rgb(52, 211, 153),
@@ -25,12 +45,16 @@ fn node_color(kind: NodeKind) -> Color32 {
     }
 }
 
+/// Posición de mundo por defecto cuando un nodo aún no tiene coordenadas
+/// guardadas (`x == 0` e `y == 0`): rejilla de tres columnas.
 fn fallback_pos(index: usize) -> Pos2 {
     let col = index % 3;
     let row = index / 3;
     Pos2::new(190.0 + col as f32 * 260.0, 130.0 + row as f32 * 190.0)
 }
 
+/// Desplazamiento horizontal (respecto al centro del nodo) del puerto `index`
+/// de `port_count` puertos, repartidos en una fila y con separación limitada.
 fn port_offset(port_count: usize, index: usize) -> f32 {
     let n = port_count.max(1);
     if n <= 1 {
@@ -40,6 +64,8 @@ fn port_offset(port_count: usize, index: usize) -> f32 {
     -span / 2.0 + span * (index.min(n - 1) as f32) / ((n - 1) as f32)
 }
 
+/// Convierte una posición de mundo a coordenadas de pantalla relativas a `rect`.
+/// `pan` está en píxeles y `zoom` escala solo las coordenadas de mundo.
 fn world_to_screen(rect: Rect, pan: Vec2, zoom: f32, world: Pos2) -> Pos2 {
     Pos2::new(
         rect.min.x + pan.x + world.x * zoom,
@@ -47,6 +73,8 @@ fn world_to_screen(rect: Rect, pan: Vec2, zoom: f32, world: Pos2) -> Pos2 {
     )
 }
 
+/// Operación inversa de [`world_to_screen`]: pasa un punto de pantalla a mundo.
+/// Se usa para hit-testing y para arrastrar nodos conservando el desfase inicial.
 fn screen_to_world(rect: Rect, pan: Vec2, zoom: f32, screen: Pos2) -> Pos2 {
     Pos2::new(
         (screen.x - rect.min.x - pan.x) / zoom,
@@ -54,6 +82,8 @@ fn screen_to_world(rect: Rect, pan: Vec2, zoom: f32, screen: Pos2) -> Pos2 {
     )
 }
 
+/// Distancia mínima del punto `p` al segmento `a`-`b`; sirve para detectar
+/// clics sobre un cable con un margen visual.
 fn point_segment_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     let ab = b - a;
     let len2 = ab.length_sq();
@@ -111,6 +141,8 @@ fn commit_node_drag(
         .collect()
 }
 
+/// Posiciones de mundo de todos los nodos del laboratorio, indexadas por id.
+/// Los nodos sin coordenadas guardadas reciben una posición en rejilla.
 fn world_positions(lab: &LabState) -> HashMap<String, Pos2> {
     lab.logical
         .nodes
@@ -127,11 +159,18 @@ fn world_positions(lab: &LabState) -> HashMap<String, Pos2> {
         .collect()
 }
 
+/// Geometría calculada de un nodo para un fotograma: su rectángulo en pantalla
+/// y la posición en pantalla de cada uno de sus puertos (id, posición).
+///
+/// Se recalcula cada vez que cambia el zoom, el desplazamiento o la posición de
+/// un nodo; no se guarda en el laboratorio.
 struct NodeGeom {
     rect: Rect,
     ports: Vec<(String, Pos2)>,
 }
 
+/// Calcula el rectángulo de pantalla del nodo y la posición de sus puertos a
+/// partir de su posición de mundo, aplicando `pan` y `zoom`.
 fn node_geom(node: &LogicalNode, world: Pos2, rect: Rect, pan: Vec2, zoom: f32) -> NodeGeom {
     let center = world_to_screen(rect, pan, zoom, world);
     let node_rect = Rect::from_center_size(center, Vec2::new(NODE_W * zoom, NODE_H * zoom));
@@ -152,10 +191,22 @@ fn node_geom(node: &LogicalNode, world: Pos2, rect: Rect, pan: Vec2, zoom: f32) 
 }
 
 impl NativeApp {
+    /// Dibuja la vista completa de topología: barra de herramientas, lienzo
+    /// interactivo y panel inspector lateral.
+    ///
+    /// Se ejecuta una vez por fotograma. Primero se atienden los eventos de
+    /// puntero/rueda sobre el lienzo (que pueden modificar el estado de
+    /// arrastre o lanzar acciones contra la API) y después se pinta el
+    /// resultado. `lab` es un clon del estado del laboratorio para poder leerlo
+    /// mientras `self` se modifica (por ejemplo, al seleccionar o arrastrar).
     pub(super) fn view_topology(&mut self, ui: &mut egui::Ui) {
+        // `let Some(...) = ... else` es un `Option`: si no hay laboratorio
+        // cargado, se sale sin dibujar nada.
         let Some(lab) = self.lab_state.clone() else {
             return;
         };
+        // El inspector se muestra primero a la derecha; egui reserva ese panel
+        // y el lienzo ocupa el espacio restante.
         egui::Panel::right("topology-inspector")
             .resizable(true)
             .default_size(330.0)
@@ -241,6 +292,8 @@ impl NativeApp {
         }
         ui.separator();
 
+        // `allocate_exact_size` reserva el área del lienzo y devuelve su rect
+        // (coordenadas de pantalla) junto con la respuesta de interacción.
         let size = egui::vec2(
             ui.available_width().max(200.0),
             ui.available_height().max(200.0),
@@ -251,6 +304,8 @@ impl NativeApp {
             // Expuesto solo a pruebas para conocer el rect del lienzo.
             self.last_canvas_rect = Some(rect);
         }
+        // Si el panel está oculto o fuera de pantalla, no hace falta procesar
+        // eventos ni pintar; ahorra trabajo en fotogramas no visibles.
         if !ui.is_rect_visible(rect) {
             return;
         }
@@ -263,6 +318,9 @@ impl NativeApp {
                     let old_zoom = self.topo_zoom;
                     let new_zoom = (old_zoom * (1.0 + scroll * 0.0015)).clamp(0.4, 2.4);
                     if (new_zoom - old_zoom).abs() > f32::EPSILON {
+                        // Guardar el punto de mundo bajo el cursor antes de
+                        // cambiar el zoom y recolocar el pan para que siga
+                        // cayendo en el mismo píxel (zoom "anclado al cursor").
                         let world = screen_to_world(rect, self.topo_pan, old_zoom, ptr);
                         self.topo_zoom = new_zoom;
                         self.topo_pan = Vec2::new(
@@ -278,6 +336,7 @@ impl NativeApp {
             self.topo_pan += response.drag_delta();
         }
 
+        // Copias locales del estado de cámara y del puntero para este fotograma.
         let pan = self.topo_pan;
         let zoom = self.topo_zoom;
         let mut worlds = world_positions(&lab);
@@ -287,15 +346,19 @@ impl NativeApp {
         let primary_released = ui.input(|i| i.pointer.primary_released());
 
         // Geometría previa para hit-testing (aplicando arrastre en curso).
+        // Se guarda por id de nodo para consultarla desde la selección y el
+        // dibujo sin recalcular cada vez.
         let mut geoms: HashMap<String, NodeGeom> = HashMap::new();
         for node in &lab.logical.nodes {
             let world = *worlds.get(&node.id).unwrap_or(&Pos2::ZERO);
             geoms.insert(node.id.clone(), node_geom(node, world, rect, pan, zoom));
         }
 
+        // --- Inicio de interacción: clic primario recién pulsado ---
         if primary_pressed {
             if let Some(ptr) = pointer {
                 if rect.contains(ptr) {
+                    // 1) ¿Se ha pulsado cerca de un puerto? (radio de 11 px)
                     let mut hit_port: Option<CableEndpoint> = None;
                     for node in &lab.logical.nodes {
                         if let Some(g) = geoms.get(&node.id) {
@@ -314,6 +377,9 @@ impl NativeApp {
                         }
                     }
                     if let Some(endpoint) = hit_port {
+                        // Máquina de estados del cableado: sin selección se
+                        // elige el origen; el mismo puerto cancela; otro nodo
+                        // distinto crea el cable; el mismo nodo avisa.
                         match self.port_pick.clone() {
                             None => {
                                 self.port_pick = Some(endpoint);
@@ -327,6 +393,8 @@ impl NativeApp {
                             Some(pick) => {
                                 self.port_pick = None;
                                 if let Some(lab_id) = self.current_lab.clone() {
+                                    // Clonar `a` y `b` porque el cierre `move`
+                                    // se queda con ellos y se envía al hilo.
                                     let a = pick.clone();
                                     let b = endpoint.clone();
                                     self.spawn_action("Conectar cable", move |c| {
@@ -337,11 +405,13 @@ impl NativeApp {
                             }
                         }
                     } else {
-                        // Clic en cable o en nodo.
+                        // 2) Clic en cable o en nodo.
                         let mut hit_cable = None;
                         for cable in &lab.logical.cables {
                             let pa = port_screen(&lab, &geoms, &cable.a);
                             let pb = port_screen(&lab, &geoms, &cable.b);
+                            // Solo se comprueba el cable si ambos extremos
+                            // tienen representación en pantalla.
                             if let (Some(a), Some(b)) = (pa, pb) {
                                 if point_segment_distance(ptr, a, b) <= 9.0 {
                                     hit_cable = Some(cable.id.clone());
@@ -354,6 +424,8 @@ impl NativeApp {
                             self.selected_node = None;
                             self.drag_node = None;
                         } else {
+                            // Los nodos se recorren en orden inverso para que
+                            // el último dibujado (el de encima) gane el clic.
                             let mut hit_node = None;
                             for node in lab.logical.nodes.iter().rev() {
                                 if let Some(g) = geoms.get(&node.id) {
@@ -367,12 +439,16 @@ impl NativeApp {
                                 self.selected_node = Some(node.id.clone());
                                 self.selected_cable = None;
                                 if let Some(world) = worlds.get(&node.id) {
+                                    // Guardar el desplazamiento entre el
+                                    // puntero y el centro del nodo para que
+                                    // el nodo no "salte" al empezar a arrastrar.
                                     let ptr_world = screen_to_world(rect, pan, zoom, ptr);
                                     self.drag_node = Some((node.id.clone(), ptr_world - *world));
                                     self.drag_pos = Some(*world);
                                     self.drag_moved = false;
                                 }
                             } else {
+                                // Clic en vacío: limpiar selección.
                                 self.selected_node = None;
                                 self.selected_cable = None;
                             }
@@ -391,6 +467,8 @@ impl NativeApp {
                 if let Some(new_world) =
                     dragged_world(rect, pan, zoom, pointer, offset, self.drag_pos)
                 {
+                    // Umbral de 1,5 px de mundo para distinguir un arrastre
+                    // real de un simple clic con micro-movimiento.
                     if let Some(old) = worlds.get(&node_id) {
                         if (*old - new_world).length() > 1.5 {
                             self.drag_moved = true;
@@ -402,6 +480,8 @@ impl NativeApp {
             }
         }
 
+        // Al soltar, si hubo arrastre real se confirma la posición localmente y
+        // se envía el mapa completo de posiciones al servidor.
         if primary_released {
             if let Some((node_id, _)) = self.drag_node.take() {
                 let final_pos = self.drag_pos.take();
@@ -427,9 +507,13 @@ impl NativeApp {
             geoms.insert(node.id.clone(), node_geom(node, world, rect, pan, zoom));
         }
 
+        // `painter_at` limita el dibujo al rectángulo del lienzo para que nada
+        // se salga por encima de los paneles vecinos.
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::from_rgb(5, 9, 18));
         // Cuadrícula.
+        // `rem_euclid` hace que las líneas se desplacen con el pan y se repitan
+        // cada `step` píxeles; si el zoom es muy pequeño se omite por densidad.
         let step = 40.0 * zoom;
         if step > 8.0 {
             let grid_color = Color32::from_rgba_unmultiplied(148, 163, 184, 22);
@@ -451,7 +535,7 @@ impl NativeApp {
             }
         }
 
-        // Cables.
+        // Cables: se dibujan antes que los nodos para quedar por debajo.
         for cable in &lab.logical.cables {
             let pa = port_screen(&lab, &geoms, &cable.a);
             let pb = port_screen(&lab, &geoms, &cable.b);
@@ -511,6 +595,7 @@ impl NativeApp {
                 FontId::proportional((10.5 * zoom).clamp(8.0, 14.0)),
                 MUTED,
             );
+            // Punto rojo en la esquina si el nodo está en error.
             if node.status == "error" || node.error.is_some() {
                 painter.circle_filled(
                     Pos2::new(g.rect.max.x - 10.0, g.rect.min.y + 12.0),
@@ -518,7 +603,8 @@ impl NativeApp {
                     ERR_COLOR,
                 );
             }
-            // Puertos.
+            // Puertos: círculo vacío si no tienen cable, verde si conectados y
+            // naranja si están siendo elegidos para cablear.
             for (i, (port_id, pos)) in g.ports.iter().enumerate() {
                 let cable = lab.logical.cables.iter().find(|c| {
                     (c.a.node == node.id && c.a.port == *port_id)
@@ -539,8 +625,11 @@ impl NativeApp {
                 painter.circle_filled(*pos, 6.0 * zoom.max(0.7), Color32::from_rgb(8, 13, 24));
                 painter.circle_stroke(*pos, 6.0 * zoom.max(0.7), Stroke::new(2.0, color));
                 if picking {
+                    // Aro extra para destacar el puerto de origen del cableado.
                     painter.circle_stroke(*pos, 10.0, Stroke::new(2.0, WARN_COLOR));
                 }
+                // Las etiquetas de puerto solo se muestran con zoom suficiente
+                // para no saturar el lienzo.
                 if zoom >= 1.05 {
                     let label = node
                         .ports
@@ -603,11 +692,16 @@ impl NativeApp {
         }
     }
 
+    /// Panel lateral de detalles: muestra primero el cable seleccionado (si
+    /// hay), luego el nodo seleccionado (puertos y acciones según su backend)
+    /// y, si no hay selección, las listas de nodos y cables del laboratorio.
     fn topology_inspector(&mut self, ui: &mut egui::Ui, lab: &LabState) {
         ui.heading("Inspector");
         ui.separator();
         if let Some(cable_id) = self.selected_cable.clone() {
             if let Some(cable) = lab.logical.cables.iter().find(|c| c.id == cable_id) {
+                // Resuelve el nombre visible de un nodo a partir de su id; si
+                // no existe, muestra el id tal cual.
                 let name_of = |id: &str| {
                     lab.logical
                         .nodes
@@ -663,6 +757,8 @@ impl NativeApp {
                 }
                 ui.separator();
                 ui.strong(format!("Puertos ({})", node.ports.len()));
+                // Clonar la lista de cables permite consultarla dentro de los
+                // cierres de egui sin conflictos de préstamo con `self`.
                 let cables = lab.logical.cables.clone();
                 for port in &node.ports {
                     let connected = cables.iter().find(|c| {
@@ -737,6 +833,7 @@ impl NativeApp {
                     }
                 }
                 ui.separator();
+                // Acciones disponibles según el tipo de backend del nodo.
                 match node.backend {
                     NodeBackend::Vm => {
                         if let Some(vm) = lab.vms.iter().find(|v| v.name == node.ref_name) {
@@ -863,6 +960,11 @@ impl NativeApp {
     }
 }
 
+/// Devuelve la posición en pantalla de un extremo de cable.
+///
+/// Si `endpoint.port` está vacío se usa el centro del nodo (útil para uplinks o
+/// conexiones sin puerto concreto). Devuelve `None` si el nodo o el puerto no
+/// están en la geometría calculada, y en ese caso el cable no se dibuja.
 fn port_screen(
     _lab: &LabState,
     geoms: &HashMap<String, NodeGeom>,

@@ -6,6 +6,24 @@
 //! VMs alrededor de su bridge primario y el resto de interfaces debajo. Las
 //! posiciones arrastradas se guardan en `logical.hood_positions` con claves
 //! `bridge:<nombre>`, `vm:<nombre>` e `iface:<nombre>`.
+//!
+//! Para leer este archivo con comodidad conviene tener presente:
+//!
+//! - **Dos sistemas de coordenadas**: el «mundo» (el lienzo lógico, con ancho
+//!   fijo [`WORLD_W`] y posiciones guardadas en [`Position`]) y la «pantalla»
+//!   (píxeles reales dentro del rectángulo que egui nos cede). Las funciones
+//!   [`world_to_screen`] y [`screen_to_world`] convierten entre ambos usando
+//!   el desplazamiento (`pan`) y el zoom.
+//! - **Un solo lienzo pintado a mano**: cada fotograma se calculan posiciones
+//!   ([`base_hood_positions`]), se aplican las personalizadas, se procesan
+//!   clics/arrastres/zoom y se dibuja con `egui::Painter` en
+//!   [`NativeApp::paint_hood`]. No hay widgets por nodo: el «hit-testing» se
+//!   hace comparando el puntero con rectángulos ([`Hit`]).
+//! - **El estado de la vista vive en `NativeApp`** (campos `hood_*`), mientras
+//!   que los datos del laboratorio llegan como `&LabState` en cada fotograma.
+//! - **Las acciones que hablan con el backend no bloquean la UI**: se lanzan
+//!   con `spawn_action`, que recibe un cierre (`move |c| ...`) y envía el
+//!   resultado de vuelta como mensaje.
 
 use crate::native::app::*;
 use crate::protocol::*;
@@ -13,14 +31,23 @@ use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
 
+/// Ancho total del «mundo» lógico sobre el que se colocan los nodos.
 const WORLD_W: f32 = 820.0;
+/// Tamaño (sin zoom) de una caja de bridge en el lienzo.
 const BRIDGE_W: f32 = 156.0;
 const BRIDGE_H: f32 = 56.0;
+/// Tamaño (sin zoom) de una caja de máquina virtual.
 const VM_W: f32 = 156.0;
 const VM_H: f32 = 60.0;
+/// Tamaño (sin zoom) de una caja de interfaz extra (veth, VLAN...).
 const IFACE_W: f32 = 120.0;
 const IFACE_H: f32 = 36.0;
 
+/// Acorta `text` a como máximo `max` caracteres; si recorta, el último
+/// carácter visible es un ellipsis `…`.
+///
+/// Se cuenta por caracteres Unicode (`chars()`), no por bytes, para no partir
+/// nombres con tildes o símbolos. Devuelve un `String` nuevo (copia).
 fn truncate(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
@@ -30,6 +57,8 @@ fn truncate(text: &str, max: usize) -> String {
     out
 }
 
+/// Pasa una posición del mundo lógico a coordenadas de pantalla dentro de
+/// `rect`, aplicando primero el zoom y luego el desplazamiento `pan`.
 fn world_to_screen(rect: Rect, pan: Vec2, zoom: f32, world: Pos2) -> Pos2 {
     Pos2::new(
         rect.min.x + pan.x + world.x * zoom,
@@ -37,6 +66,9 @@ fn world_to_screen(rect: Rect, pan: Vec2, zoom: f32, world: Pos2) -> Pos2 {
     )
 }
 
+/// Operación inversa de [`world_to_screen`]: convierte un punto de pantalla
+/// (por ejemplo el puntero del ratón) a coordenadas del mundo lógico.
+/// Se usa para saber qué nodo hay bajo el cursor y para colocar lo arrastrado.
 fn screen_to_world(rect: Rect, pan: Vec2, zoom: f32, screen: Pos2) -> Pos2 {
     Pos2::new(
         (screen.x - rect.min.x - pan.x) / zoom,
@@ -44,12 +76,17 @@ fn screen_to_world(rect: Rect, pan: Vec2, zoom: f32, screen: Pos2) -> Pos2 {
     )
 }
 
+/// Reúne en un `HashSet` todos los taps asociados a las VMs del laboratorio
+/// (tanto los de cada NIC como el tap «principal» de la VM). Sirve para no
+/// pintar esos taps además como interfaces sueltas: ya se dibujan como parte
+/// de su VM/bridge.
 fn tap_set(lab: &LabState) -> HashSet<String> {
     let mut taps = HashSet::new();
     for vm in &lab.vms {
         for nic in &vm.nics {
             taps.insert(nic.tap.clone());
         }
+        // El tap de nivel VM puede estar vacío; no lo añadimos como nombre válido.
         if !vm.tap.is_empty() {
             taps.insert(vm.tap.clone());
         }
@@ -68,23 +105,42 @@ fn extra_ifaces<'a>(lab: &'a LabState, taps: &HashSet<String>) -> Vec<&'a Iface>
 
 /// Calcula la disposición automática de todos los nodos del hood en
 /// coordenadas de mundo.
+///
+/// El resultado es un mapa `clave -> Pos2` donde la clave incluye el tipo
+/// (`bridge:nombre`, `vm:nombre`, `iface:nombre`). Las posiciones guardadas
+/// por el usuario se superponen después en [`NativeApp::view_hood`].
+///
+/// Esquema:
+/// 1. Los bridges se reparten en una fila horizontal a `y = 325`.
+/// 2. Cada VM se coloca en un arco por encima de su bridge «primario» (la
+///    primera NIC con bridge o, si no hay, `vm.bridge`).
+/// 3. Las VMs cuyo bridge no existe se agrupan en una fila inferior (`y = 500`).
+/// 4. Las interfaces extra (veth, VLAN, taps sueltos) van en la fila de abajo
+///    (`y = 592`).
 fn base_hood_positions(lab: &LabState, extra: &[&Iface]) -> HashMap<String, Pos2> {
     let mut pos: HashMap<String, Pos2> = HashMap::new();
+    // Número de «huecos» horizontales para bridges; margen lateral solo si hay
+    // más de uno, para que no queden pegados a los bordes del lienzo.
     let nb = lab.bridges.len().max(1) as f32;
     let margin = if lab.bridges.len() > 1 { 105.0 } else { 0.0 };
     let slot = (WORLD_W - margin * 2.0) / nb;
     let mut bridge_pos: HashMap<String, Pos2> = HashMap::new();
     for (i, bridge) in lab.bridges.iter().enumerate() {
+        // Centro de cada hueco: +0.5 desplaza del borde al centro del slot.
         let p = Pos2::new(margin + slot * (i as f32 + 0.5), 325.0);
         bridge_pos.insert(bridge.name.clone(), p);
         pos.insert(format!("bridge:{}", bridge.name), p);
     }
+    // Agrupamos referencias a VMs por nombre de bridge; `&str` evita clonar
+    // nombres. Las claves son prestadas de `lab`, por eso viven lo mismo.
     let mut attached: HashMap<&str, Vec<&VmInfo>> = HashMap::new();
     for bridge in &lab.bridges {
         attached.entry(bridge.name.as_str()).or_default();
     }
     let mut loose: Vec<&VmInfo> = Vec::new();
     for vm in &lab.vms {
+        // Bridge primario = primera NIC con bridge no vacío; si no hay, el
+        // campo `vm.bridge` clásico.
         let primary = vm
             .nics
             .first()
@@ -98,6 +154,7 @@ fn base_hood_positions(lab: &LabState, extra: &[&Iface]) -> HashMap<String, Pos2
         }
     }
     for (bridge, list) in attached {
+        // `copied()` convierte `Option<&Pos2>` en `Option<Pos2>` (Pos2 es Copy).
         let Some(bp) = bridge_pos.get(bridge).copied() else {
             continue;
         };
@@ -105,11 +162,18 @@ fn base_hood_positions(lab: &LabState, extra: &[&Iface]) -> HashMap<String, Pos2
         if n == 0 {
             continue;
         }
+        // Las VMs se abren en abanico sobre el bridge: ángulo total `spread`
+        // (limitado a 238°) y radio reducido si el bridge está cerca de un borde.
         let spread = 238.0f32.min(62.0 * n as f32);
         let half = (spread / 2.0) * PI / 180.0;
+        // Distancia horizontal disponible hasta el borde más cercano, con un
+        // mínimo de 58 para que el arco no se colapse.
         let max_x = 58.0f32.max(bp.x.min(WORLD_W - bp.x) - 86.0);
+        // `half.sin().max(0.24)` evita dividir por casi cero; radio máximo 188.
         let radius = 188.0f32.min(max_x / half.sin().max(0.24));
         for (k, vm) in list.iter().enumerate() {
+            // Con una sola VM se pone justo arriba (270°). Con varias se
+            // reparte el abanico de izquierda a derecha (270° ± spread/2).
             let deg = if n == 1 {
                 270.0
             } else {
@@ -124,12 +188,15 @@ fn base_hood_positions(lab: &LabState, extra: &[&Iface]) -> HashMap<String, Pos2
     }
     let nl = loose.len();
     for (k, vm) in loose.iter().enumerate() {
+        // Fila centrada de VMs sin bridge conocido.
         let spacing = 160.0f32.min(640.0 / nl.max(1) as f32);
         let x = WORLD_W / 2.0 + (k as f32 - (nl.saturating_sub(1)) as f32 / 2.0) * spacing;
         pos.insert(format!("vm:{}", vm.name), Pos2::new(x, 500.0));
     }
     let ni = extra.len().max(1) as f32;
     for (k, iface) in extra.iter().enumerate() {
+        // Una única interfaz va centrada; varias se reparten entre márgenes
+        // de 72 px a lo ancho del lienzo.
         let x = if extra.len() == 1 {
             WORLD_W / 2.0
         } else {
@@ -158,12 +225,16 @@ fn dragged_world(
 }
 
 /// Devuelve una copia de las posiciones guardadas con `key` actualizada.
+///
+/// No muta `base` (por eso clona el mapa): primero se prepara la copia y solo
+/// después se guarda el resultado en el estado y se envía al backend.
 fn with_hood_position(
     base: &HashMap<String, Position>,
     key: &str,
     pos: Pos2,
 ) -> HashMap<String, Position> {
     let mut custom = base.clone();
+    // `Position` usa `f64` (formato de la API); `Pos2` de egui usa `f32`.
     custom.insert(
         key.to_string(),
         Position {
@@ -174,6 +245,9 @@ fn with_hood_position(
     custom
 }
 
+/// Rectángulo invisible de un nodo para el «hit-testing» (saber qué se pulsó).
+/// Guarda el tipo (`"bridge"`, `"vm"` o `"iface"`), el nombre y las mitades
+/// de su ancho/alto en unidades de mundo (sin zoom).
 struct Hit {
     kind: &'static str,
     name: String,
@@ -182,10 +256,19 @@ struct Hit {
 }
 
 impl NativeApp {
+    /// Dibuja y gestiona toda la vista «Bajo el capó»: barra de herramientas,
+    /// lienzo de topología con zoom/pan/arrastre y panel inspector derecho.
+    ///
+    /// Se ejecuta en cada fotograma mientras la vista está activa: egui es un
+    /// modo inmediato, así que el estado persistente vive en `self` (`hood_*`)
+    /// y en `lab_state` (que se clona al principio para no tener préstamos
+    /// prestados de `self` durante las llamadas `&mut self` posteriores).
     pub(in crate::native) fn view_hood(&mut self, ui: &mut egui::Ui) {
+        // `Option` en vez de `unwrap`: si aún no hay laboratorio, salimos.
         let Some(lab) = self.lab_state.clone() else {
             return;
         };
+        // Panel derecho con el inspector del nodo seleccionado.
         egui::Panel::right("hood-inspector")
             .resizable(true)
             .default_size(330.0)
@@ -195,6 +278,7 @@ impl NativeApp {
                 });
             });
 
+        // Barra superior: alta rápida (bridge/veth/VLAN) y controles de cámara.
         ui.horizontal(|ui| {
             ui.heading("Bajo el capó");
             ui.separator();
@@ -231,6 +315,8 @@ impl NativeApp {
                 .on_hover_text("Restablecer disposición guardada")
                 .clicked()
             {
+                // Borrado local optimista: vaciamos mapa en memoria y, si hay
+                // lab, pedimos al backend que guarde un layout «hood» vacío.
                 self.hood_positions.clear();
                 self.hood_zoom = 1.0;
                 self.hood_pan = Vec2::ZERO;
@@ -255,14 +341,20 @@ impl NativeApp {
         });
         ui.separator();
 
+        // Rectángulo del lienzo: ocupa el espacio restante del panel central.
         let size = egui::vec2(
             ui.available_width().max(200.0),
             ui.available_height().max(200.0),
         );
+        // `allocate_exact_size` reserva el rectángulo y devuelve un `Response`
+        // que acumula la interacción de este fotograma (hover, arrastre...).
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         if !ui.is_rect_visible(rect) {
             return;
         }
+        // Zoom con la rueda manteniendo quieto el punto bajo el cursor: se
+        // calcula qué coordenada de mundo había bajo el puntero y se reajusta
+        // `pan` para que siga en el mismo sitio de la pantalla con el zoom nuevo.
         if response.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll.abs() > 0.1 {
@@ -280,14 +372,20 @@ impl NativeApp {
                 }
             }
         }
+        // Botón central del ratón: desplaza la cámara (pan) sin mover nodos.
         if response.dragged_by(egui::PointerButton::Middle) {
             self.hood_pan += response.drag_delta();
         }
 
+        // Copiamos pan/zoom a locales (`f32`/`Vec2` son Copy) para no pelear
+        // con préstamos de `self` durante el resto del cálculo.
         let pan = self.hood_pan;
         let zoom = self.hood_zoom;
         let taps = tap_set(&lab);
         let extra = extra_ifaces(&lab, &taps);
+        // Posiciones de este fotograma = base automática + personalizadas.
+        // Solo se aceptan personalizadas cuya clave siga existiendo (si se
+        // borró un nodo, su posición guardada se ignora).
         let mut worlds = base_hood_positions(&lab, &extra);
         for (key, p) in &self.hood_positions {
             if worlds.contains_key(key) {
@@ -295,6 +393,7 @@ impl NativeApp {
             }
         }
 
+        // Entrada cruda del puntero: se lee una vez y se reutiliza.
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let primary_pressed = ui.input(|i| i.pointer.primary_pressed());
         let primary_down = ui.input(|i| i.pointer.primary_down());
@@ -302,6 +401,7 @@ impl NativeApp {
 
         // Lista de elementos con tamaño para hit-testing (el último dibujado
         // queda encima: primero bridges, luego VMs y finalmente interfaces).
+        // Mismo orden que el pintado; por eso al buscar se recorre al revés.
         let mut hits: Vec<Hit> = Vec::new();
         for bridge in &lab.bridges {
             hits.push(Hit {
@@ -331,6 +431,9 @@ impl NativeApp {
         if primary_pressed {
             if let Some(ptr) = pointer {
                 if rect.contains(ptr) {
+                    // Clic dentro del lienzo: convertimos a mundo y probamos de
+                    // arriba abajo (`.rev()`) con un margen de 8 px de pantalla
+                    // (`pad` se divide por zoom para expresarlo en mundo).
                     let world = screen_to_world(rect, pan, zoom, ptr);
                     let pad = 8.0 / zoom;
                     let mut picked: Option<Hit> = None;
@@ -354,6 +457,10 @@ impl NativeApp {
                         }
                     }
                     if let Some(hit) = picked {
+                        // Seleccionar un nodo prepara también un posible
+                        // arrastre: se guarda la diferencia entre el puntero y
+                        // el centro (`offset`) para que el nodo no «salte» al
+                        // centro del cursor al empezar a moverlo.
                         let key = format!("{}:{}", hit.kind, hit.name);
                         self.hood_selected = Some((hit.kind.to_string(), hit.name.clone()));
                         if let Some(pos) = worlds.get(&key).copied() {
@@ -363,6 +470,7 @@ impl NativeApp {
                         }
                         ui.ctx().request_repaint();
                     } else if self.hood_selected.take().is_some() {
+                        // Clic en vacío: deselecciona (si había algo).
                         ui.ctx().request_repaint();
                     }
                 }
@@ -376,6 +484,8 @@ impl NativeApp {
                 if let Some(new_pos) =
                     dragged_world(rect, pan, zoom, pointer, offset, self.hood_drag_pos)
                 {
+                    // Solo cuenta como movimiento si se supera un umbral de
+                    // 1.5 unidades: así un simple clic no guarda posición nueva.
                     if let Some(old) = worlds.get(&key).copied() {
                         if (old - new_pos).length() > 1.5 {
                             self.hood_drag_moved = true;
@@ -388,6 +498,8 @@ impl NativeApp {
         }
 
         if primary_released {
+            // Al soltar: si hubo arrastre real, actualizamos estado local y
+            // lanzamos el guardado en el backend; si fue un clic, solo limpiamos.
             if let Some((key, _)) = self.hood_drag.take() {
                 let final_pos = self.hood_drag_pos.take();
                 if self.hood_drag_moved {
@@ -425,6 +537,12 @@ impl NativeApp {
         self.paint_hood(ui, rect, &lab, &extra, &draw_worlds, pan, zoom);
     }
 
+    /// Pinta el lienzo completo: fondo con rejilla, enlaces entre nodos y
+    /// cajas de bridges, VMs e interfaces extra. Recibe las posiciones ya
+    /// resueltas en `worlds` y no modifica el estado (por eso `&self`).
+    ///
+    /// `ui.painter_at(rect)` recorta el dibujo al rectángulo del lienzo para
+    /// que los nodos no se salgan por encima del resto de la interfaz.
     #[allow(clippy::too_many_arguments)]
     fn paint_hood(
         &self,
@@ -438,6 +556,9 @@ impl NativeApp {
     ) {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::from_rgb(5, 9, 18));
+        // Rejilla cada 40 unidades de mundo (escalada con el zoom); se omite si
+        // queda demasiado densa. `rem_euclid` mantiene las líneas alineadas al
+        // desplazar la cámara.
         let step = 40.0 * zoom;
         if step > 8.0 {
             let grid_color = Color32::from_rgba_unmultiplied(148, 163, 184, 22);
@@ -459,6 +580,9 @@ impl NativeApp {
             }
         }
 
+        // Pequeños ayudantes locales: posición de pantalla de un bridge por
+        // nombre, y comprobación de si un nodo está seleccionado.
+        // Devuelven `Option`/`bool` para no tener que usar `unwrap()`.
         let bridge_pos = |name: &str| -> Option<Pos2> {
             worlds
                 .get(&format!("bridge:{name}"))
@@ -476,6 +600,8 @@ impl NativeApp {
         let hot_line = Color32::from_rgb(251, 191, 36);
 
         // Enlaces VM -> bridge (uno por NIC) e interfaz -> master.
+        // Colores: verde si la VM está viva, gris si no, ámbar si el enlace
+        // toca el nodo seleccionado (para resaltar su vecindad).
         for vm in &lab.vms {
             let Some(vp) = worlds.get(&format!("vm:{}", vm.name)) else {
                 continue;
@@ -496,6 +622,9 @@ impl NativeApp {
                 let Some(mut bp) = bridge_pos(bridge) else {
                     continue;
                 };
+                // Separa ligeramente los extremos de cada NIC para que varios
+                // enlaces al mismo bridge no se solapen: offset simétrico
+                // alrededor del centro según el índice de la NIC.
                 bp.x += (i as f32 - (nics.len().saturating_sub(1)) as f32 / 2.0) * 14.0 * zoom;
                 let hot = selected("vm", &vm.name) || selected("bridge", bridge);
                 let live = vm.state == "running";
@@ -530,12 +659,15 @@ impl NativeApp {
             );
         }
 
+        // Cierre local para pintar texto centrado reutilizando el mismo painter.
         let paint_text =
             |pos: Pos2, anchor: egui::Align2, text: &str, size: f32, color: Color32| {
                 painter.text(pos, anchor, text, FontId::proportional(size), color);
             };
 
-        // Bridges.
+        // Bridges: caja redondeada con borde azul, nombre, número de puertos,
+        // estado y un punto verde/gris según si está «up».
+        // El borde cambia a `WARN_COLOR` y se engrosa cuando el nodo se selecciona.
         for bridge in &lab.bridges {
             let Some(world) = worlds.get(&format!("bridge:{}", bridge.name)) else {
                 continue;
@@ -587,7 +719,8 @@ impl NativeApp {
             );
         }
 
-        // VMs.
+        // VMs: caja con nombre, bridges únicos a los que está conectada y
+        // estado; el punto de esquina usa color según running/error/otro.
         for vm in &lab.vms {
             let Some(world) = worlds.get(&format!("vm:{}", vm.name)) else {
                 continue;
@@ -619,6 +752,8 @@ impl NativeApp {
             } else {
                 vm.nics.iter().map(|n| n.bridge.clone()).collect()
             };
+            // Deduplicar en orden (un `Vec` pequeño es más simple que un set y
+            // conserva el orden para mostrar el texto); se ignoran bridges vacíos.
             let mut b_unique: Vec<String> = Vec::new();
             for b in bridges.into_iter().filter(|b| !b.is_empty()) {
                 if !b_unique.contains(&b) {
@@ -685,6 +820,7 @@ impl NativeApp {
             );
         }
 
+        // Estado vacío: aparece cuando no hay nada que dibujar en el netns.
         if lab.vms.is_empty() && lab.bridges.len() <= 1 && extra.is_empty() {
             paint_text(
                 rect.center() - Vec2::new(0.0, 10.0),
@@ -703,6 +839,9 @@ impl NativeApp {
         }
     }
 
+    /// Panel derecho: muestra el inspector del nodo seleccionado o una ayuda
+    /// si no hay selección. El tipo guardado en `hood_selected` es un texto
+    /// (`"vm"`, `"bridge"`, `"iface"`) que decide qué sub-inspector abrir.
     fn hood_inspector(&mut self, ui: &mut egui::Ui, lab: &LabState) {
         ui.heading("Inspector · Bajo el capó");
         ui.separator();
@@ -723,7 +862,11 @@ impl NativeApp {
         }
     }
 
+    /// Inspector de una VM: recursos, discos/ISO, red, consolas, acciones de
+    /// ciclo de vida y gestión de NICs (mover una NIC a otro bridge).
     fn hood_inspect_vm(&mut self, ui: &mut egui::Ui, lab: &LabState, name: &str) {
+        // Buscamos la VM y la clonamos: así liberamos el préstamo de `lab`
+        // antes de llamar a métodos `&mut self` (acciones) más abajo.
         let Some(vm) = lab.vms.iter().find(|v| v.name == name).cloned() else {
             return;
         };
@@ -800,6 +943,9 @@ impl NativeApp {
         ui.separator();
         ui.strong("Acciones");
         ui.horizontal_wrapped(|ui| {
+            // Cada botón clona primero `lab_id` y el nombre en variables `move`
+            // para que el cierre enviado a `spawn_action` sea 'static (no
+            // presta nada de `self` ni de `lab`).
             if running {
                 if ui.button("Detener").clicked() {
                     if let Some(lab_id) = self.current_lab.clone() {
@@ -892,6 +1038,9 @@ impl NativeApp {
                     .unwrap_or_else(|| "—".into());
                 ui.label(format!("IP observada: {addrs}"));
                 let key = format!("hood:{}:{i}", vm.name);
+                // Borrador de selección por NIC: se guarda en `vm_attach_bridge`
+                // para conservar lo que el usuario eligió aunque no pulse
+                // «Mover NIC» todavía; si no hay borrador, parte del bridge actual.
                 let mut chosen = self
                     .vm_attach_bridge
                     .get(&key)
@@ -934,6 +1083,9 @@ impl NativeApp {
         self.vm_disk_backup_ui(ui, &vm.name, running);
     }
 
+    /// Inspector de un bridge: estado, MAC/direcciones (tomados de la interfaz
+    /// homónima si existe), puertos y acciones (crear VM en él o eliminarlo si
+    /// está vacío).
     fn hood_inspect_bridge(&mut self, ui: &mut egui::Ui, lab: &LabState, name: &str) {
         let Some(bridge) = lab.bridges.iter().find(|b| b.name == name).cloned() else {
             return;
@@ -1018,6 +1170,9 @@ impl NativeApp {
         }
     }
 
+    /// Inspector de una interfaz extra: tipo, estado, master L2, MAC/MTU,
+    /// direcciones y contadores de tráfico. Si procede, permite cambiar su
+    /// master o eliminarla.
     fn hood_inspect_iface(&mut self, ui: &mut egui::Ui, lab: &LabState, name: &str) {
         let Some(iface) = lab.interfaces.iter().find(|i| i.name == name).cloned() else {
             return;
@@ -1068,6 +1223,8 @@ impl NativeApp {
         if !matches!(iface.kind.as_str(), "loopback" | "bridge") {
             ui.separator();
             ui.strong("Master L2");
+            // Borrador por interfaz (análogo al de las NIC): conserva la
+            // elección del ComboBox hasta que se pulsa «Aplicar».
             let mut chosen = self
                 .master_edit
                 .get(&iface.name)
@@ -1113,6 +1270,9 @@ impl NativeApp {
                 .small(),
             );
         }
+        // Solo se permite eliminar interfaces que representen enlaces creados
+        // por el usuario; las demás (loopback, taps de VM, bridges, ethernet)
+        // se gestionan desde su propio nodo o no son borrables aquí.
         let can_delete = !matches!(
             iface.kind.as_str(),
             "loopback" | "tap" | "bridge" | "ethernet"

@@ -6,6 +6,22 @@
 //! a un emulador VT/ANSI mínimo (`term_emu`) que mantiene la rejilla y los
 //! colores, y el teclado se reenvía como bytes de terminal (incluidas flechas,
 //! Tab, Ctrl+tecla y pegado).
+//!
+//! Cómo encaja la concurrencia (útil si empiezas con Rust):
+//!
+//! - egui corre en el hilo de la interfaz y debe repintar sin bloquearse, así
+//!   que la conexión WebSocket vive en un hilo propio creado con
+//!   `std::thread::spawn`. Ese hilo lee y escribe en la red en bucle y avisa a
+//!   egui con `ctx.request_repaint()` cuando llegan datos.
+//! - El estado compartido entre hilos se envuelve en `Arc<Mutex<...>>`:
+//!   `Arc` permite tener varias dueñas (referencias contadas) al mismo valor y
+//!   `Mutex` garantiza que solo un hilo acceda a la pantalla a la vez. Para
+//!   comprobar si la sesión sigue viva se usa un `Arc<AtomicBool>`, que no
+//!   necesita candado.
+//! - El hilo de la UI no escribe directamente en el socket: envía órdenes
+//!   (`TermCmd::Data` o `TermCmd::Close`) por un canal `mpsc`, y el hilo de red
+//!   las vacía con `try_recv` en cada vuelta. Así el teclado nunca bloquea el
+//!   dibujo.
 
 use crate::native::api::enc;
 use crate::native::app::{NativeApp, TermCmd, TerminalSession};
@@ -18,26 +34,43 @@ use std::time::Duration;
 
 impl NativeApp {
     /// Abre una sesión WebSocket y la asigna como terminal activa.
+    ///
+    /// Cierra cualquier terminal anterior, crea el estado compartido
+    /// (pantalla y bandera `alive`) y lanza un hilo que conecta y mantiene el
+    /// bucle de lectura/escritura. Si la conexión falla, el error se escribe en
+    /// la propia pantalla del terminal en lugar de propagarse.
     pub(super) fn open_terminal(&mut self, ctx: &egui::Context, path: String, title: String) {
         self.close_terminal();
         let client = self.client.clone();
         let url = client.ws_url(&path);
+        // `Arc::new(Mutex::new(...))` crea el estado compartido; `Arc::clone`
+        // incrementa el contador de dueños para que el hilo pueda usarlo sin
+        // mover el original fuera de `NativeApp`.
         let screen = Arc::new(Mutex::new(TermEmu::new(120, 40)));
         let alive = Arc::new(AtomicBool::new(true));
+        // Canal de la UI hacia el hilo de red: `input` es el extremo emisor y
+        // `input_rx` el receptor que se queda el hilo.
         let (input, input_rx) = channel::<TermCmd>();
         let screen_thread = Arc::clone(&screen);
         let alive_thread = Arc::clone(&alive);
         let ctx_thread = ctx.clone();
+        // `move` transfiere al hilo todo lo que usa; `ctx` es clonable y seguro
+        // de usar desde otro hilo para pedir repintados.
         std::thread::spawn(move || {
             use tungstenite::{stream::MaybeTlsStream, Message};
             match tungstenite::connect(&url) {
                 Ok((mut ws, _resp)) => {
                     if let MaybeTlsStream::Plain(stream) = ws.get_mut() {
+                        // Timeout corto de lectura para que el bucle pueda
+                        // atender también los mensajes del canal `input_rx`
+                        // aunque el servidor no envíe nada; si expira, el
+                        // error `WouldBlock`/`TimedOut` se ignora más abajo.
                         let _ = stream.set_read_timeout(Some(Duration::from_millis(80)));
                         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
                     }
                     loop {
                         let mut close = false;
+                        // 1) Vaciar órdenes pendientes de la interfaz.
                         while let Ok(cmd) = input_rx.try_recv() {
                             match cmd {
                                 TermCmd::Data(data) => {
@@ -56,6 +89,8 @@ impl NativeApp {
                         if close {
                             break;
                         }
+                        // 2) Leer del WebSocket y volcar el contenido a la
+                        // pantalla compartida. Texto y binario se tratan igual.
                         match ws.read() {
                             Ok(Message::Text(text)) => {
                                 feed_screen(&screen_thread, text.as_bytes(), &ctx_thread)
@@ -65,6 +100,8 @@ impl NativeApp {
                             }
                             Ok(Message::Close(_)) => break,
                             Ok(_) => {}
+                            // Los timeouts de lectura son normales: permiten
+                            // volver al principio del bucle a revisar `input_rx`.
                             Err(tungstenite::Error::Io(err))
                                 if matches!(
                                     err.kind(),
@@ -84,9 +121,13 @@ impl NativeApp {
                     );
                 }
             }
+            // Marcar la sesión como terminada y pedir un último repintado para
+            // que la UI refleje el estado final.
             alive_thread.store(false, Ordering::SeqCst);
             ctx_thread.request_repaint();
         });
+        // Guardar en `NativeApp` el extremo emisor y las referencias al estado
+        // compartido; el hilo conserva sus propios clones.
         self.terminal = Some(TerminalSession {
             title,
             screen,
@@ -96,6 +137,10 @@ impl NativeApp {
     }
 
     /// Cierra la terminal activa si existe.
+    ///
+    /// `Option::take` saca la sesión de `self.terminal` y deja `None`; al
+    /// soltarla aquí se envía `TermCmd::Close` al hilo de red para que cierre
+    /// el WebSocket con orden.
     pub(super) fn close_terminal(&mut self) {
         if let Some(term) = self.terminal.take() {
             let _ = term.input.send(TermCmd::Close);
@@ -105,6 +150,8 @@ impl NativeApp {
     /// Envía datos a la terminal activa si sigue viva.
     pub(super) fn send_terminal(&self, data: &str) {
         if let Some(term) = &self.terminal {
+            // `Relaxed` basta: solo interesa el valor aproximado de la bandera
+            // para evitar encolar datos en una sesión ya cerrada.
             if term.alive.load(Ordering::Relaxed) {
                 let _ = term.input.send(TermCmd::Data(data.to_string()));
             }
@@ -153,6 +200,12 @@ impl NativeApp {
     }
 }
 
+/// Vuelca bytes recibidos del terminal en el emulador compartido y pide a egui
+/// un repintado para que se vean cuanto antes.
+///
+/// La pantalla está protegida por un `Mutex`; si otro hilo lo tuviera tomado
+/// (poco probable) o estuviera envenenado, `lock()` daría `Err` y se ignora el
+/// volcado de ese fragmento en vez de provocar un pánico.
 fn feed_screen(screen: &Arc<Mutex<TermEmu>>, bytes: &[u8], ctx: &egui::Context) {
     if let Ok(mut guard) = screen.lock() {
         guard.feed_bytes(bytes);
@@ -162,12 +215,24 @@ fn feed_screen(screen: &Arc<Mutex<TermEmu>>, bytes: &[u8], ctx: &egui::Context) 
 
 /// Traduce una tecla egui a los bytes que espera una PTY/PowerShell/serial.
 /// Devuelve `None` para teclas de texto imprimible (las cubre `Event::Text`).
+///
+/// Primero se gestionan las combinaciones con Ctrl (códigos de control ASCII:
+/// Ctrl+A = 0x01, Ctrl+C = 0x03, etc. y los caracteres de escape de Ctrl+[
+/// `\` ] `). Después se traducen las teclas especiales a sus secuencias ANSI
+/// habituales (flechas, Inicio/Fin, F1–F12) y, si hay Alt, se antepone `ESC`
+/// (`0x1b`), que es como lo esperan muchas aplicaciones de terminal.
+///
+/// `modifiers.command` cubre la tecla Cmd en macOS; en el resto de sistemas
+/// coincide con Ctrl. El retorno `Option<Vec<u8>>` indica si la tecla produjo
+/// algún byte (`Some`) o debe ignorarse en esta ruta (`None`).
 pub(in crate::native) fn key_to_terminal_bytes(
     key: egui::Key,
     modifiers: egui::Modifiers,
 ) -> Option<Vec<u8>> {
     use egui::Key::*;
     let ctrl = modifiers.ctrl || modifiers.command;
+    // Con Ctrl, las letras se convierten en códigos de control (letra - 'A' + 1);
+    // se listan explícitamente para que el mapeo sea fácil de revisar.
     if ctrl {
         if let Some(byte) = match key {
             A => Some(0x01),
@@ -214,6 +279,7 @@ pub(in crate::native) fn key_to_terminal_bytes(
             return Some(vec![0x1e]);
         }
     }
+    // Secuencias ANSI/escape estándar para las teclas no imprimibles.
     let seq = match key {
         Enter => Some("\r".to_string()),
         Tab => Some("\t".to_string()),
@@ -243,7 +309,9 @@ pub(in crate::native) fn key_to_terminal_bytes(
         F12 => Some("\x1b[24~".into()),
         _ => None,
     };
+    // El operador `?` sale con `None` si la tecla no tenía secuencia.
     let mut bytes = seq?.into_bytes();
+    // Alt+tecla se envía como `ESC` seguido de la secuencia normal.
     if modifiers.alt {
         let mut out = vec![0x1b];
         out.append(&mut bytes);

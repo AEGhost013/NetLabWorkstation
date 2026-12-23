@@ -4,6 +4,19 @@
 //! `Raw` (sin compresión), y pinta el framebuffer en una textura egui. Los
 //! eventos de teclado y ratón se reenvían como mensajes RFB `KeyEvent` y
 //! `PointerEvent`. No necesita noVNC ni un navegador embebido.
+//!
+//! Estructura para quien empieza en Rust:
+//! - La UI (`NativeApp`) mantiene un `VncSession` con el estado visible
+//!   (textura, título, último puntero) y canales para hablar con el hilo de red.
+//! - `open_vnc` lanza un hilo que conecta el WebSocket, crea un `Rfb` y llama a
+//!   `Rfb::run`, que hace el handshake y luego queda en bucle leyendo
+//!   actualizaciones del servidor y enviando eventos de entrada.
+//! - El framebuffer vive en `Arc<Mutex<VncFrame>>`: `Arc` permite compartir la
+//!   propiedad entre hilos y `Mutex` protege la lectura/escritura concurrente.
+//!   Cada cambio incrementa `version`, y la UI redibuja la textura solo cuando
+//!   ve una versión distinta de la última dibujada.
+//! - Los comandos hacia el hilo de red van por un `std::sync::mpsc::channel`
+//!   como `VncCmd`; el hilo los vacía en cada vuelta de `fill`/`drain_input`.
 
 use crate::native::api::enc;
 use crate::native::app::{NativeApp, View};
@@ -15,6 +28,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tungstenite::{stream::MaybeTlsStream, Message, WebSocket};
 
+/// Último framebuffer recibido del servidor VNC, en formato RGBA opaco.
+///
+/// Compartido entre el hilo de red y la UI; `version` actúa como número de
+/// generación para evitar reconstruir la textura en cada fotograma.
 #[derive(Default)]
 pub(in crate::native) struct VncFrame {
     pub width: u16,
@@ -24,12 +41,17 @@ pub(in crate::native) struct VncFrame {
     pub error: Option<String>,
 }
 
+/// Comando enviado desde la UI al hilo de red del VNC.
 pub(in crate::native) enum VncCmd {
+    /// Botones presionados (máscara RFB) y posición en píxeles del servidor.
     Pointer(u8, u16, u16),
+    /// Pulsación (`true`) o liberación (`false`) de una tecla con su keysym X11.
     Key(bool, u32),
+    /// Cerrar la sesión y el WebSocket.
     Close,
 }
 
+/// Estado de una sesión VNC activa en el lado de la interfaz.
 pub(in crate::native) struct VncSession {
     pub title: String,
     pub frame: Arc<Mutex<VncFrame>>,
@@ -43,6 +65,9 @@ pub(in crate::native) struct VncSession {
 
 /// Decodifica un píxel BGRX little-endian (formato solicitado con SetPixelFormat)
 /// a RGBA opaco.
+///
+/// RFB entrega los bytes en memoria como B, G, R, X; `rgba` espera R, G, B, A.
+/// El cuarto byte (padding X) se sustituye por alfa 255 para pintar opaco.
 pub(in crate::native) fn bgrx_to_rgba(raw: &[u8], out: &mut [u8]) {
     let pixels = raw.len() / 4;
     for i in 0..pixels {
@@ -55,8 +80,13 @@ pub(in crate::native) fn bgrx_to_rgba(raw: &[u8], out: &mut [u8]) {
     }
 }
 
+/// Estado interno del hilo de red VNC: WebSocket, buffer de lectura y canal de
+/// entrada. No se comparte directamente con la UI; esta solo ve `VncFrame` y
+/// envía `VncCmd`.
 struct Rfb {
     ws: WebSocket<MaybeTlsStream<std::net::TcpStream>>,
+    /// Bytes ya recibidos del WebSocket pero aún no consumidos por el
+    /// parser RFB. `VecDeque` permite sacar del principio sin reasignar.
     buf: VecDeque<u8>,
     input: Receiver<VncCmd>,
     alive: Arc<AtomicBool>,
@@ -65,6 +95,8 @@ struct Rfb {
 }
 
 impl Rfb {
+    /// Vacía el canal de comandos de la UI y los traduce a mensajes RFB.
+    /// Se llama antes de cada lectura para que teclado/ratón salgan pronto.
     fn drain_input(&mut self) -> Result<(), String> {
         while let Ok(cmd) = self.input.try_recv() {
             match cmd {
@@ -73,6 +105,7 @@ impl Rfb {
                     let _ = self.ws.close(None);
                 }
                 VncCmd::Pointer(mask, x, y) => {
+                    // PointerEvent (tipo 5): máscara de botones + x,y big-endian.
                     let mut msg = [0u8; 6];
                     msg[0] = 5;
                     msg[1] = mask;
@@ -81,6 +114,7 @@ impl Rfb {
                     self.send(&msg)?;
                 }
                 VncCmd::Key(down, sym) => {
+                    // KeyEvent (tipo 6): down flag, 2 bytes padding y keysym.
                     let mut msg = [0u8; 8];
                     msg[0] = 6;
                     msg[1] = u8::from(down);
@@ -92,12 +126,15 @@ impl Rfb {
         Ok(())
     }
 
+    /// Envía un mensaje binario por el WebSocket.
     fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
         self.ws
             .send(Message::Binary(bytes.to_vec().into()))
             .map_err(|e| format!("enviando a VNC: {e}"))
     }
 
+    /// Lee un mensaje del WebSocket y acumula sus bytes en `buf`. Los timeouts
+    /// del socket se tratan como «no hay datos todavía» (Ok), no como error.
     fn fill(&mut self) -> Result<(), String> {
         self.drain_input()?;
         if self.closed {
@@ -132,6 +169,8 @@ impl Rfb {
         }
     }
 
+    /// Devuelve exactamente `n` bytes del buffer, leyendo del WebSocket en
+    /// bucle si hace falta. Es la base de los lectores big-endian de abajo.
     fn read_exact(&mut self, n: usize) -> Result<Vec<u8>, String> {
         while self.buf.len() < n {
             if self.closed || !self.alive.load(Ordering::Relaxed) {
@@ -146,6 +185,7 @@ impl Rfb {
         Ok(self.read_exact(1)?[0])
     }
 
+    /// RFB usa orden de bytes de red (big-endian), al contrario que x86.
     fn read_u16(&mut self) -> Result<u16, String> {
         let b = self.read_exact(2)?;
         Ok(u16::from_be_bytes([b[0], b[1]]))
@@ -156,6 +196,7 @@ impl Rfb {
         Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
     }
 
+    /// Descarta `n` bytes del flujo (por ejemplo el nombre del escritorio).
     fn skip(&mut self, mut n: usize) -> Result<(), String> {
         while n > 0 {
             let take = n.min(64 * 1024);
@@ -166,6 +207,11 @@ impl Rfb {
     }
 
     /// Completa handshake, ClientInit, ServerInit y negociación de formato.
+    ///
+    /// Orden RFB 3.8: versión ↔ versión, lista de tipos de seguridad y elección
+    /// (solo acepta «None» = 1), SecurityResult si la versión es ≥3.8, ClientInit
+    /// (shared), ServerInit (tamaño + formato + nombre), SetPixelFormat y
+    /// SetEncodings. Devuelve las dimensiones del framebuffer.
     fn handshake(&mut self) -> Result<(u16, u16), String> {
         let ver = self.read_exact(12)?;
         let ver = String::from_utf8_lossy(&ver);
@@ -173,6 +219,7 @@ impl Rfb {
             return Err(format!("respuesta VNC inválida: {ver:?}"));
         }
         let minor: u32 = ver[8..11].parse().unwrap_or(0);
+        // Negocia la versión: 3.8 si el servidor la admite, si no 3.7/3.3.
         if minor >= 8 {
             self.send(b"RFB 003.008\n")?;
         } else if minor >= 7 {
@@ -181,6 +228,7 @@ impl Rfb {
             self.send(b"RFB 003.003\n")?;
         }
         if minor >= 7 {
+            // Lista de tipos de seguridad: numero + tipos; buscamos 1 (None).
             let count = self.read_u8()? as usize;
             let types = self.read_exact(count)?;
             if !types.contains(&1) {
@@ -191,6 +239,7 @@ impl Rfb {
             }
             self.send(&[1])?;
             if minor >= 8 {
+                // En 3.8 hay un SecurityResult de 4 bytes tras elegir el tipo.
                 let result = self.read_u32()?;
                 if result != 0 {
                     let len = self.read_u32()? as usize;
@@ -202,6 +251,7 @@ impl Rfb {
                 }
             }
         } else {
+            // En 3.3 el servidor elige seguridad directamente con un u32.
             let sec = self.read_u32()?;
             if sec == 0 {
                 let len = self.read_u32()? as usize;
@@ -246,6 +296,8 @@ impl Rfb {
         Ok((width, height))
     }
 
+    /// Pide actualización del framebuffer (FramebufferUpdateRequest, tipo 3).
+    /// `incremental=true` pide solo lo que cambió desde la última petición.
     fn request_update(&mut self, incremental: bool, w: u16, h: u16) -> Result<(), String> {
         let mut msg = [0u8; 10];
         msg[0] = 3;
@@ -255,6 +307,9 @@ impl Rfb {
         self.send(&msg)
     }
 
+    /// Lee un FramebufferUpdate: cabecera tipo 0, numero de rectángulos y, por
+    /// cada uno, posición/tamaño/codificación + píxeles Raw. Los rectángulos se
+    /// recortan contra el framebuffer local y se escriben en `fb` (RGBA).
     fn read_update(&mut self, width: u16, height: u16, fb: &mut [u8]) -> Result<bool, String> {
         let _pad = self.read_u8()?;
         let rects = self.read_u16()?;
@@ -277,6 +332,7 @@ impl Rfb {
                 if py >= max_y {
                     break;
                 }
+                // El rectángulo puede salirse por la derecha; se recorta.
                 let copy_w = w.min(max_x.saturating_sub(x));
                 if copy_w == 0 {
                     continue;
@@ -290,10 +346,14 @@ impl Rfb {
         Ok(changed)
     }
 
+    /// Bucle principal del hilo: handshake, primera petición y lectura de
+    /// mensajes del servidor hasta cierre o error.
     fn run(&mut self, frame: &Arc<Mutex<VncFrame>>) -> Result<(), String> {
         let (width, height) = self.handshake()?;
         let mut fb = vec![0u8; width as usize * height as usize * 4];
         {
+            // Publica el tamaño inicial (negro) para que la UI sepa las
+            // dimensiones mientras llega la primera actualización.
             if let Ok(mut f) = frame.lock() {
                 f.width = width;
                 f.height = height;
@@ -309,9 +369,12 @@ impl Rfb {
             }
             let kind = self.read_u8()?;
             match kind {
+                // FramebufferUpdate (0).
                 0 => {
                     let changed = self.read_update(width, height, &mut fb)?;
                     if changed {
+                        // Intercambia el buffer local con el compartido sin
+                        // copiar (`std::mem::swap`) y sube la versión.
                         if let Ok(mut f) = frame.lock() {
                             std::mem::swap(&mut f.rgba, &mut fb);
                             f.version = f.version.wrapping_add(1);
@@ -320,14 +383,16 @@ impl Rfb {
                     }
                     self.request_update(true, width, height)?;
                 }
+                // SetColourMapEntries (1). No se usa con true color; se salta.
                 1 => {
-                    // SetColourMapEntries.
                     let _pad = self.read_u8()?;
                     let _first = self.read_u16()?;
                     let count = self.read_u16()? as usize;
                     self.skip(count.saturating_mul(6).min(6 * 65536))?;
                 }
+                // Bell (2): sin efecto.
                 2 => {}
+                // ServerCutText (3): padding + longitud + texto recortado.
                 3 => {
                     let _ = self.read_exact(3)?;
                     let len = self.read_u32()? as usize;
@@ -339,6 +404,10 @@ impl Rfb {
     }
 }
 
+/// Traduce teclas especiales de egui a keysyms X11 estándar (los que espera
+/// RFB). Las letras y dígitos usan el valor ASCII en minúscula; las teclas
+/// de función y navegación están en el rango Unicode `0xff00...`.
+/// Devuelve `None` para teclas sin keysym asignado (p. ej. F13+).
 fn keysym_for(key: egui::Key) -> Option<u32> {
     use egui::Key::*;
     Some(match key {
@@ -409,6 +478,9 @@ fn keysym_for(key: egui::Key) -> Option<u32> {
     })
 }
 
+/// Indica si la tecla se traduce a texto normal (letras, números y signos) y
+/// por tanto ya llega como `Event::Text`; así no se envía además como `KeyEvent`
+/// (evitaría caracteres duplicados). Se exceptúan las teclas con modificadores.
 fn is_text_key(key: egui::Key) -> bool {
     use egui::Key::*;
     matches!(
@@ -472,6 +544,9 @@ fn is_text_key(key: egui::Key) -> bool {
     )
 }
 
+/// Detecta cambios en los modificadores (Shift, Ctrl, Alt, Cmd/Command) y
+/// envía una pulsación o liberación del keysym X11 correspondiente; guarda el
+/// estado nuevo en `old` para comparar en el siguiente evento.
 fn send_mods(input: &Sender<VncCmd>, old: &mut egui::Modifiers, new: egui::Modifiers) {
     let pairs = [
         (old.shift, new.shift, 0xffe1u32),
@@ -491,6 +566,9 @@ fn send_mods(input: &Sender<VncCmd>, old: &mut egui::Modifiers, new: egui::Modif
     *old = new;
 }
 
+/// Envía texto como pares pulsación/liberación de keysym. Los caracteres
+/// Latin-1 (<= 0xff) usan su valor directo; el resto se codifica con el
+/// prefijo Unicode de X11 (`0x01000000 + codepoint`).
 fn send_text(input: &Sender<VncCmd>, text: &str) {
     for c in text.chars() {
         let sym = if (c as u32) <= 0xff {
@@ -505,6 +583,9 @@ fn send_text(input: &Sender<VncCmd>, text: &str) {
 
 impl NativeApp {
     /// Abre la pantalla VNC de una VM en marcha.
+    ///
+    /// Crea el estado compartido, lanza el hilo de red con el WebSocket y deja
+    /// la sesión en `self.vnc` para que `view_vnc` la dibuje y le envíe eventos.
     pub(in crate::native) fn open_vnc(&mut self, ctx: &egui::Context, vm: &str) {
         self.close_vnc();
         let Some(lab_id) = self.current_lab.clone() else {
@@ -515,6 +596,8 @@ impl NativeApp {
         let frame = Arc::new(Mutex::new(VncFrame::default()));
         let alive = Arc::new(AtomicBool::new(true));
         let (tx, rx) = channel::<VncCmd>();
+        // Clones para moverlos al hilo (`move`); los originales se quedan en
+        // `VncSession`. `Arc` comparte propiedad sin copiar los datos.
         let frame_thread = Arc::clone(&frame);
         let alive_thread = Arc::clone(&alive);
         let ctx_thread = ctx.clone();
@@ -523,6 +606,8 @@ impl NativeApp {
                 let (ws, _resp) =
                     tungstenite::connect(&url).map_err(|e| format!("conectando VNC: {e}"))?;
                 if let MaybeTlsStream::Plain(stream) = ws.get_ref() {
+                    // Timeout corto de lectura para poder atender el canal de
+                    // entrada y la señal `alive` periódicamente.
                     let _ = stream.set_read_timeout(Some(Duration::from_millis(80)));
                     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
                 }
@@ -537,6 +622,8 @@ impl NativeApp {
                 rfb.run(&frame_thread)
             })();
             if let Err(err) = result {
+                // Solo publica el error si nadie cerró la sesión antes
+                // (`swap` devuelve el valor anterior).
                 if alive_thread.swap(false, Ordering::SeqCst) {
                     if let Ok(mut f) = frame_thread.lock() {
                         f.error = Some(err);
@@ -599,6 +686,8 @@ impl NativeApp {
             return false;
         }
         // Actualización de textura controlada por `last_version` en `progress`.
+        // Copia la instantánea del framebuffer bajo el mutex y lo suelta antes
+        // de dibujar, para no bloquear al hilo de red.
         let (fw, fh, fver, ferr, pixels) = {
             let f = match vnc.frame.lock() {
                 Ok(f) => f,
@@ -650,6 +739,7 @@ impl NativeApp {
         let (iw, ih) = (fw.max(1) as f32, fh.max(1) as f32);
         let max_w = ui.available_width().max(160.0);
         let max_h = (ui.available_height() - 90.0).max(180.0);
+        // Escala uniforme que encaja el framebuffer en el área disponible.
         let scale = (max_w / iw).min(max_h / ih).max(0.05);
         let size = egui::vec2(iw * scale, ih * scale);
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
@@ -699,6 +789,7 @@ impl NativeApp {
             }
         }
         // Teclado.
+        // Sin foco, egui no debe recibir/reenviar teclas a la VM.
         if !response.has_focus() {
             ui.label(
                 egui::RichText::new("Haz clic en la pantalla para enviar teclado y ratón.")
@@ -711,7 +802,9 @@ impl NativeApp {
         send_mods(&vnc.input, &mut vnc.mods, new_mods);
         for event in events {
             match event {
+                // Texto escrito con el teclado (respeta la distribución).
                 egui::Event::Text(text) => {
+                    // Con Ctrl/Cmd/Alt suele ser un atajo, no texto literal.
                     if !new_mods.ctrl && !new_mods.command && !new_mods.alt {
                         send_text(&vnc.input, &text);
                     }
@@ -724,6 +817,7 @@ impl NativeApp {
                     ..
                 } => {
                     if let Some(sym) = keysym_for(key) {
+                        // Evita duplicar teclas que ya llegan como Event::Text.
                         if is_text_key(key)
                             && !modifiers.ctrl
                             && !modifiers.command

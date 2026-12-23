@@ -12,6 +12,11 @@ use std::path::Path;
 
 impl NativeApp {
     /// Lanza la subida en segundo plano de `src` al directorio de recursos.
+    ///
+    /// Recorta espacios de la ruta y no hace nada si queda vacía. La subida se
+    /// delega en `spawn_action` (otro hilo) y respeta la casilla
+    /// `iso_upload_overwrite` capturada en una copia local antes de mover el
+    /// closure, ya que el closure se ejecuta después y no puede prestar `self`.
     fn start_iso_upload(&self, src: String) {
         let src = src.trim().to_string();
         if src.is_empty() {
@@ -19,11 +24,18 @@ impl NativeApp {
         }
         let overwrite = self.iso_upload_overwrite;
         self.spawn_action("Subir imagen", move |c| {
+            // `?` convierte un error de subida en el resultado de la acción.
             c.upload_iso_file(Path::new(&src), overwrite)?;
             Ok(base_name(&src))
         });
     }
 
+    /// Dibuja la vista «Recursos»: configuración del directorio de ISOs,
+    /// listado de ISOs e imágenes qcow2 disponibles y formulario de subida.
+    ///
+    /// Se clona la lista de ISOs (`self.isos`) al principio para poder leerla
+    /// mientras se modifica `self` con los botones (guardar, quitar, elegir
+    /// archivo…). Si `isos` es `None`, la carga aún está pendiente.
     pub(in crate::native) fn view_resources(&mut self, ui: &mut egui::Ui) {
         let isos = self.isos.clone();
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -45,12 +57,16 @@ impl NativeApp {
                 );
                 if ui.button("Guardar").clicked() {
                     let dir = self.iso_dir_edit.trim().to_string();
+                    // La API distingue directorio configurado (`Some`) de
+                    // desconfigurado (`None`) cuando el campo está vacío.
                     let value = if dir.is_empty() { None } else { Some(dir.clone()) };
                     self.spawn_action("Guardar directorio de ISOs", move |c| {
                         c.set_iso_dir(value.clone())?;
                         c.isos()?;
                         Ok(dir)
                     });
+                    // Además se lanza una tarea que actualiza el listado que se
+                    // muestra en la vista (`Msg::Isos`).
                     self.spawn_task(|c| Msg::Isos(c.isos()));
                 }
                 if ui.button("Quitar").clicked() {
@@ -74,7 +90,11 @@ impl NativeApp {
                 .small(),
             );
 
+            // Listado de recursos respondido por el backend. `isos` es
+            // `Option<...>`: `None` mientras la petición no ha terminado.
             if let Some(list) = &isos {
+                // Error de lectura del directorio, si lo hubo (no impide
+                // mostrar el resto de datos que sí hayan llegado).
                 if let Some(err) = &list.error {
                     ui.label(egui::RichText::new(err).color(ERR_COLOR));
                 }
@@ -86,6 +106,7 @@ impl NativeApp {
                     list.images.len()
                 ));
 
+                // Tabla de ISOs: una fila por archivo con nombre, tamaño y ruta.
                 ui.add_space(8.0);
                 ui.strong(format!("ISOs disponibles ({})", list.isos.len()));
                 if list.isos.is_empty() {
@@ -111,6 +132,7 @@ impl NativeApp {
                         });
                 }
 
+                // Tabla equivalente para imágenes de disco qcow2.
                 ui.add_space(8.0);
                 ui.strong(format!("Imágenes de disco qcow2 ({})", list.images.len()));
                 if list.images.is_empty() {
@@ -136,6 +158,8 @@ impl NativeApp {
                         });
                 }
 
+                // Historial de ISOs usadas recientemente; avisa si alguna ya no
+                // existe en disco (`iso.exists == false`).
                 if !list.recent.is_empty() {
                     ui.add_space(8.0);
                     ui.strong(format!("ISOs recientes ({})", list.recent.len()));
@@ -161,6 +185,10 @@ impl NativeApp {
 
             ui.separator();
             ui.heading("Subir ISO o imagen");
+            // El diálogo nativo se abre fuera del closure de dibujo (abajo),
+            // así que el clic solo marca la bandera `pick_file`. Abrir un
+            // diálogo modal dentro del closure bloquearía el bucle de egui de
+            // forma incómoda.
             let mut pick_file = false;
             ui.horizontal(|ui| {
                 ui.label("Archivo local:");
@@ -178,6 +206,8 @@ impl NativeApp {
                 }
                 ui.checkbox(&mut self.iso_upload_overwrite, "Sobrescribir si existe");
             });
+            // Selector nativo de archivos (`rfd`). Devuelve `Option<PathBuf>`:
+            // `Some` si el usuario eligió un archivo, `None` si canceló.
             if pick_file {
                 if let Some(path) = rfd::FileDialog::new()
                     .set_title("Seleccionar ISO o imagen para subir")
@@ -186,11 +216,13 @@ impl NativeApp {
                     .add_filter("Imágenes de disco", &["img", "qcow2"])
                     .pick_file()
                 {
+                    // Se guarda la ruta en el campo y se lanza la subida.
                     self.iso_upload_path = path.to_string_lossy().into_owned();
                     self.start_iso_upload(self.iso_upload_path.clone());
                 }
             }
             let trimmed = self.iso_upload_path.trim().to_string();
+            // El botón de subir solo se habilita si hay una ruta escrita.
             let can_upload = !trimmed.is_empty();
             if ui
                 .add_enabled(can_upload, egui::Button::new("Subir a Recursos"))

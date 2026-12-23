@@ -1,4 +1,15 @@
 //! Estado local, tipos de mensajes y formularios del frontend nativo.
+//!
+//! Para quien empieza en Rust: en una app egui/eframe el estado vive en una
+//! única estructura (`NativeApp`) que se presta como `&mut self` en cada
+//! fotograma. Como las peticiones HTTP no deben bloquear el dibujo, se lanzan
+//! en hilos que envían un [`Msg`] por un canal (`std::sync::mpsc`), y el hilo
+//! de la interfaz los recoge con `try_recv` y llama a `handle_msg`. Los campos
+//! `*_inflight` evitan lanzar dos peticiones iguales a la vez.
+//!
+//! Este archivo define los tipos compartidos por `tasks`, `update` y `ui`:
+//! vistas, mensajes, formularios, acciones que requieren confirmación y el
+//! propio estado de la aplicación.
 
 use crate::native::api::*;
 use crate::protocol::*;
@@ -10,6 +21,10 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+/// Vistas principales que se pueden mostrar en el panel central.
+///
+/// `Copy` permite pasarlas por valor sin mover ni clonar; `PartialEq` se usa
+/// para resaltar la vista activa en la barra lateral.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::native) enum View {
     Topology,
@@ -24,6 +39,7 @@ pub(in crate::native) enum View {
 }
 
 impl View {
+    /// Texto en español que se muestra en la barra lateral para esta vista.
     pub(in crate::native) fn label(self) -> &'static str {
         match self {
             View::Topology => "Topología",
@@ -38,6 +54,7 @@ impl View {
         }
     }
 
+    /// Lista ordenada de todas las vistas, usada para pintar la navegación.
     pub(in crate::native) const ALL: [View; 9] = [
         View::Topology,
         View::Hood,
@@ -51,6 +68,13 @@ impl View {
     ];
 }
 
+/// Mensaje que un hilo de fondo envía al hilo de la interfaz al terminar una
+/// petición HTTP.
+///
+/// Cada variante envuelve el `Result` de la operación: `Ok(dato)` cuando el
+/// backend respondió bien y `Err(texto)` con un error legible en español.
+/// Así el hilo de dibujo nunca espera la red, solo recibe el resultado ya
+/// listo y actualiza el estado en `handle_msg`.
 pub(in crate::native) enum Msg {
     Labs(Result<Vec<LabSummary>, String>),
     State {
@@ -75,12 +99,20 @@ pub(in crate::native) enum Msg {
     Import(Result<String, String>),
 }
 
+/// Aviso efímero que aparece abajo a la derecha durante unos segundos.
 pub(in crate::native) struct Toast {
+    /// Texto mostrado al usuario.
     pub(in crate::native) text: String,
+    /// `true` si representa un error (color rojo); `false` si es informativo.
     pub(in crate::native) error: bool,
+    /// Momento de creación, para caducar el aviso pasado un tiempo.
     pub(in crate::native) at: Instant,
 }
 
+/// Datos del formulario de creación/edición de una VM.
+///
+/// `Clone` permite duplicar el formulario, por ejemplo para abrir un diálogo
+/// con valores por defecto o conservar una copia al editar.
 #[derive(Clone)]
 pub(in crate::native) struct VmForm {
     pub(in crate::native) name: String,
@@ -99,6 +131,8 @@ pub(in crate::native) struct VmForm {
 }
 
 impl VmForm {
+    /// Crea un formulario vacío con valores razonables; la primera NIC se
+    /// conecta al bridge indicado (`default_bridge`).
     pub(in crate::native) fn new(default_bridge: &str) -> Self {
         Self {
             name: String::new(),
@@ -118,6 +152,8 @@ impl VmForm {
     }
 }
 
+/// Datos del formulario de creación de nodos lógicos (equipo, router,
+/// switch o Internet) con su backend (VM, netns, bridge o uplink).
 #[derive(Clone)]
 pub(in crate::native) struct NodeForm {
     pub(in crate::native) kind: String,
@@ -155,6 +191,8 @@ impl Default for NodeForm {
     }
 }
 
+/// Datos del formulario de configuración de un router netns (reenvío, NAT,
+/// puerta de enlace y puertos).
 #[derive(Clone)]
 pub(in crate::native) struct RouterForm {
     pub(in crate::native) node_ref: String,
@@ -165,6 +203,8 @@ pub(in crate::native) struct RouterForm {
     pub(in crate::native) ports: Vec<(String, String)>,
 }
 
+/// Datos del diálogo de uplink autorizado (NAT y L2 sobre una interfaz del
+/// host).
 #[derive(Clone)]
 pub(in crate::native) struct UplinkForm {
     pub(in crate::native) nat: bool,
@@ -172,6 +212,9 @@ pub(in crate::native) struct UplinkForm {
     pub(in crate::native) host_if: String,
 }
 
+/// Operación destructiva o sensible que espera confirmación en un
+/// [`ConfirmDialog`]. Distingue qué entidad se va a borrar/restaurar y guarda
+/// los identificadores necesarios para ejecutarla tras aceptar.
 pub(in crate::native) enum ConfirmAction {
     DeleteLab {
         id: String,
@@ -209,30 +252,51 @@ pub(in crate::native) enum ConfirmAction {
     },
 }
 
+/// Diálogo modal de confirmación construido a partir de una [`ConfirmAction`].
 pub(in crate::native) struct ConfirmDialog {
     pub(in crate::native) title: String,
     pub(in crate::native) text: String,
     pub(in crate::native) action: ConfirmAction,
+    /// Elección del usuario para conservar el disco qcow2 al borrar una VM.
     pub(in crate::native) keep_disk: bool,
+    /// Si `true`, el diálogo muestra la casilla de conservar disco.
     pub(in crate::native) ask_keep_disk: bool,
 }
 
+/// Orden enviada al hilo de una terminal: datos de entrada o cierre.
 pub(in crate::native) enum TermCmd {
     Data(String),
     Close,
 }
 
+/// Estado compartido de una terminal abierta.
+///
+/// La pantalla y la bandera `alive` están en `Arc<Mutex<...>>` /
+/// `Arc<AtomicBool>` porque las comparte el hilo de la terminal con la UI.
 pub(in crate::native) struct TerminalSession {
     pub(in crate::native) title: String,
+    /// Emulador de pantalla protegido por mutex (acceso seguro desde dos hilos).
     pub(in crate::native) screen: Arc<Mutex<crate::native::term_emu::TermEmu>>,
+    /// Canal para enviar entrada/cierre al hilo que atiende la terminal.
     pub(in crate::native) input: Sender<TermCmd>,
+    /// Bandera atómica que el hilo de la terminal pone a `false` al cerrarse.
     pub(in crate::native) alive: Arc<AtomicBool>,
 }
 
+/// Estado completo de la aplicación nativa.
+///
+/// Se crea una sola vez al abrir la ventana y `eframe` llama a su método
+/// `ui` en cada fotograma con `&mut self`. Los campos se agrupan por área:
+/// conexión y polling, topología, vista «Bajo el capó», formularios y
+/// diálogos, y sesiones de terminal/VNC.
 pub(in crate::native) struct NativeApp {
+    /// Cliente HTTP compartido para hablar con el backend.
     pub(in crate::native) client: ApiClient,
+    /// Directorio de estado de este `--home`.
     pub(in crate::native) home: PathBuf,
+    /// Extremo emisor del canal de mensajes desde los hilos de fondo.
     pub(in crate::native) tx: Sender<Msg>,
+    /// Extremo receptor que la UI vacía en cada fotograma.
     pub(in crate::native) rx: Receiver<Msg>,
     pub(in crate::native) labs: Vec<LabSummary>,
     pub(in crate::native) current_lab: Option<String>,
@@ -243,9 +307,11 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) port_pick: Option<CableEndpoint>,
     pub(in crate::native) toasts: Vec<Toast>,
     pub(in crate::native) connection_error: Option<String>,
+    // Banderas para no lanzar dos peticiones idénticas en paralelo.
     pub(in crate::native) labs_inflight: bool,
     pub(in crate::native) state_inflight: bool,
     pub(in crate::native) jobs_inflight: bool,
+    // Marcas de tiempo del último sondeo de cada recurso.
     pub(in crate::native) last_labs_poll: Instant,
     pub(in crate::native) last_state_poll: Instant,
     pub(in crate::native) last_jobs_poll: Instant,
@@ -321,6 +387,8 @@ pub(in crate::native) struct NativeApp {
 }
 
 impl NativeApp {
+    /// Construye la app al crear la ventana: instala el estilo visual y lanza
+    /// la primera carga de laboratorios.
     pub(in crate::native) fn new(
         cc: &eframe::CreationContext<'_>,
         client: ApiClient,
@@ -334,6 +402,8 @@ impl NativeApp {
 
     /// Construye la aplicación sin lanzar peticiones iniciales (útil en tests).
     pub(in crate::native) fn from_client(client: ApiClient, home: PathBuf) -> Self {
+        // `channel` crea un par emisor/receptor no bloqueante; se clona `tx`
+        // en cada hilo de fondo para poder enviar mensajes a la UI.
         let (tx, rx) = channel();
         Self {
             client,

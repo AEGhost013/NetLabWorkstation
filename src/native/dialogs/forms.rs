@@ -1,8 +1,17 @@
 //! Helpers puros de construcción y validación de formularios nativos.
+//!
+//! Sin dependencias de egui: reciben las estructuras de formulario y
+//! devuelven `Result<..., String>` o valores normalizados. Así la lógica se
+//! puede probar con tests unitarios y las vistas solo se encargan de pintar.
+//!
+//! Convención: `None` representa un campo opcional vacío y los textos se
+//! recortan con `trim()` antes de enviarlos al backend.
 
 use crate::native::app::*;
 use crate::protocol::*;
 
+/// Devuelve `Some(texto_recortado)` si el campo tiene contenido, o `None` si
+/// está vacío o solo contiene espacios.
 pub(super) fn non_empty(value: &str) -> Option<String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -12,6 +21,11 @@ pub(super) fn non_empty(value: &str) -> Option<String> {
     }
 }
 
+/// Calcula las opciones de subtipo según el tipo de nodo (`kind`) y su
+/// backend (`netns`, `vm`, `bridge`, `uplink`).
+///
+/// Devuelve pares `(valor interno, etiqueta visible)`; la UI y
+/// [`build_node_request`] comparten estos mismos códigos.
 pub(super) fn subtype_options(kind: &str, backend: &str) -> Vec<(&'static str, &'static str)> {
     if kind == "equipment" {
         return vec![
@@ -36,6 +50,9 @@ pub(super) fn subtype_options(kind: &str, backend: &str) -> Vec<(&'static str, &
     vec![("uplink", "Uplink")]
 }
 
+/// Convierte el código textual del tipo de nodo al enum [`NodeKind`].
+///
+/// Cualquier valor desconocido cae en `Equipment` como opción por defecto.
 pub(super) fn parse_kind(kind: &str) -> NodeKind {
     match kind {
         "router" => NodeKind::Router,
@@ -45,6 +62,9 @@ pub(super) fn parse_kind(kind: &str) -> NodeKind {
     }
 }
 
+/// Convierte el código textual del backend al enum [`NodeBackend`].
+///
+/// Cualquier valor desconocido cae en `Vm` como opción por defecto.
 pub(super) fn parse_backend(backend: &str) -> NodeBackend {
     match backend {
         "netns" => NodeBackend::Netns,
@@ -54,16 +74,30 @@ pub(super) fn parse_backend(backend: &str) -> NodeBackend {
     }
 }
 
+/// Construye y valida un [`VmSpec`] a partir del formulario de nueva VM.
+///
+/// Reglas principales (los mensajes van al usuario tal cual):
+/// - el nombre recortado no puede estar vacío;
+/// - si la VM no es `offline`, debe quedar al menos una NIC con bridge no vacío
+///   (se descartan NICs sin bridge);
+/// - el perfil `alpine-tiny` exige contraseña y una imagen qcow2 base;
+/// - el perfil `cloud-init` rechaza imágenes «nocloud», que no lo incluyen.
+///
+/// Errores: `Err(String)` con el primer problema encontrado en orden de
+/// validación. Los campos numéricos se sanean con mínimos (128 MiB, 1 CPU,
+/// 1 GiB).
 pub(super) fn build_vm_spec(form: &VmForm) -> Result<VmSpec, String> {
     let name = form.name.trim().to_string();
     if name.is_empty() {
         return Err("Indica un nombre para la VM".into());
     }
+    // Las NICs se normalizan aquí; en modo offline se ignoran por completo.
     let nics: Vec<NicSpec> = if form.offline {
         Vec::new()
     } else {
         form.nics
             .iter()
+            // `filter` sobre pares `(bridge, mac)` descarta bridges en blanco.
             .filter(|(bridge, _)| !bridge.trim().is_empty())
             .map(|(bridge, mac)| NicSpec {
                 bridge: bridge.trim().to_string(),
@@ -76,6 +110,7 @@ pub(super) fn build_vm_spec(form: &VmForm) -> Result<VmSpec, String> {
     }
     let iso = non_empty(&form.iso);
     let disk_image = non_empty(&form.disk_image);
+    // `cloud_init` es opcional: solo se rellena si la casilla está marcada.
     let cloud_init = if form.cloud_init {
         let profile = if form.ci_profile == "alpine-tiny" {
             "alpine-tiny"
@@ -97,6 +132,7 @@ pub(super) fn build_vm_spec(form: &VmForm) -> Result<VmSpec, String> {
                 }
             }
         }
+        // Usuario por defecto «root» si el campo está vacío o en blanco.
         Some(CloudInit {
             user: if form.ci_user.trim().is_empty() {
                 "root".into()
@@ -114,6 +150,8 @@ pub(super) fn build_vm_spec(form: &VmForm) -> Result<VmSpec, String> {
     } else {
         None
     };
+    // El primer NIC se duplica en `bridge`/`mac` por compatibilidad con el
+    // formato antiguo de `VmSpec`; `nics` conserva la lista completa.
     Ok(VmSpec {
         name,
         memory_mb: form.memory_mb.max(128),
@@ -131,6 +169,14 @@ pub(super) fn build_vm_spec(form: &VmForm) -> Result<VmSpec, String> {
     })
 }
 
+/// Construye y valida un [`NodeCreateRequest`] a partir del formulario de nodo.
+///
+/// - El nombre es obligatorio.
+/// - `kind`/`backend` se traducen con [`parse_kind`] y [`parse_backend`].
+/// - Solo cuando el backend es VM se embebe un `VmSpec`; los subtipos
+///   `cloud`/`alpine` de equipos añaden cloud-init (con las mismas reglas que
+///   en [`build_vm_spec`]).
+/// - `ports` se acota al rango 1..=8 con `clamp`.
 pub(super) fn build_node_request(form: &NodeForm) -> Result<NodeCreateRequest, String> {
     let name = form.name.trim().to_string();
     if name.is_empty() {
@@ -138,6 +184,8 @@ pub(super) fn build_node_request(form: &NodeForm) -> Result<NodeCreateRequest, S
     }
     let kind = parse_kind(&form.kind);
     let backend = parse_backend(&form.backend);
+    // `vm` es `Option<VmSpec>`: solo Some para backends VM (equipos, routers
+    // o switches virtualizados).
     let vm = if backend == NodeBackend::Vm {
         let cloud_init = if kind == NodeKind::Equipment
             && (form.subtype == "cloud" || form.subtype == "alpine")
@@ -197,7 +245,9 @@ pub(super) fn build_node_request(form: &NodeForm) -> Result<NodeCreateRequest, S
         kind,
         backend,
         subtype: form.subtype.clone(),
+        // Aunque la UI limite el DragValue, se vuelve a acotar por seguridad.
         ports: form.ports.clamp(1, 8),
+        // El backend calcula la posición en la topología; el formulario no la fija.
         x: None,
         y: None,
         vm,
@@ -208,6 +258,7 @@ pub(super) fn build_node_request(form: &NodeForm) -> Result<NodeCreateRequest, S
 mod tests {
     use super::*;
 
+    /// Formulario base válido reutilizable por los tests.
     fn vm_form() -> VmForm {
         let mut f = VmForm::new("lab0");
         f.name = "cliente".into();
@@ -218,6 +269,7 @@ mod tests {
     #[test]
     fn vm_spec_normaliza_nics_y_disco() {
         let mut f = vm_form();
+        // MAC en blanco -> None; el segundo NIC es válido.
         f.nics.push(("lab1".into(), "  ".into()));
         let spec = build_vm_spec(&f).expect("spec válido");
         assert_eq!(spec.name, "cliente");
@@ -250,6 +302,7 @@ mod tests {
 
     #[test]
     fn alpine_tiny_exige_password_e_imagen() {
+        // Primero falla por falta de contraseña; al añadirla, por imagen.
         let mut f = vm_form();
         f.cloud_init = true;
         f.ci_profile = "alpine-tiny".into();
@@ -263,6 +316,7 @@ mod tests {
 
     #[test]
     fn node_request_valida_combinaciones() {
+        // Router ligero netns: no debe llevar bloque `vm`.
         let mut form = NodeForm {
             name: "R1".into(),
             kind: "router".into(),
@@ -277,6 +331,7 @@ mod tests {
         assert_eq!(req.ports, 3);
         assert!(req.vm.is_none());
 
+        // Nodo Internet con backend uplink.
         form.kind = "internet".into();
         form.backend = "uplink".into();
         form.subtype = "uplink".into();

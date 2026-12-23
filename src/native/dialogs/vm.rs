@@ -1,18 +1,30 @@
 //! Diálogos de VM, instantáneas e ISO.
+//!
+//! - `dialog_new_vm`: formulario de creación de VM (red, cloud-init, ISO e
+//!   imagen qcow2 base). Valida con [`build_vm_spec`].
+//! - `dialog_snapshots`: lista/crea/borra/restaura instantáneas de una VM.
+//! - `dialog_iso`: cambia la ISO de arranque de una VM ya creada.
 
 use super::forms::*;
 use super::*;
 use eframe::egui;
 
 impl NativeApp {
+    /// Pinta el diálogo «Nueva máquina virtual» si `show_vm_form` está activo.
+    ///
+    /// Los campos se editan sobre una copia local (`form`); al confirmar se
+    /// valida con `build_vm_spec` y, si es válida, se lanza `add_vm`. Si la
+    /// validación falla, el error se muestra en el propio diálogo sin cerrarlo.
     pub(super) fn dialog_new_vm(&mut self, ctx: &egui::Context) {
         if !self.show_vm_form {
             return;
         }
+        // Sin laboratorio seleccionado no hay dónde crear la VM: cerramos.
         let Some(lab) = self.lab_state.clone() else {
             self.show_vm_form = false;
             return;
         };
+        // Rutas de ISOs + imágenes disponibles para los combos de selección.
         let iso_paths: Vec<String> = self
             .isos
             .as_ref()
@@ -37,6 +49,8 @@ impl NativeApp {
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .open(&mut open)
             .show(ctx, |ui| {
+                // `ScrollArea` evita que el formulario se desborde cuando
+                // cloud-init y varias NICs están activas a la vez.
                 egui::ScrollArea::vertical()
                     .max_height(600.0)
                     .show(ui, |ui| {
@@ -60,6 +74,8 @@ impl NativeApp {
                                 ui.label("ISO de arranque");
                                 ui.horizontal(|ui| {
                                     ui.text_edit_singleline(&mut form.iso);
+                                    // Combo que escribe directamente en
+                                    // `form.iso` la ruta elegida.
                                     egui::ComboBox::from_id_salt("vm-iso-combo")
                                         .selected_text(if form.iso.is_empty() {
                                             "elegir…"
@@ -105,6 +121,8 @@ impl NativeApp {
                                                 String::new(),
                                                 "— ninguna",
                                             );
+                                            // Solo las imágenes .qcow2
+                                            // pueden usarse como disco base.
                                             for path in &iso_paths {
                                                 if path.to_lowercase().ends_with(".qcow2") {
                                                     ui.selectable_value(
@@ -114,6 +132,9 @@ impl NativeApp {
                                                     );
                                                 }
                                             }
+                                            // Si la ruta escrita a mano no
+                                            // está en la lista, se añade como
+                                            // opción para que el combo la muestre.
                                             if !form.disk_image.is_empty()
                                                 && !iso_paths.iter().any(|p| p == &form.disk_image)
                                             {
@@ -131,8 +152,11 @@ impl NativeApp {
                             });
                         ui.checkbox(&mut form.offline, "VM aislada sin red (-nic none)");
                         ui.separator();
+                        // NICs solo si la VM no es offline.
                         ui.horizontal(|ui| {
                             ui.strong("Interfaces de red");
+                            // Máximo 8 NICs y solo con red habilitada; al
+                            // añadir se elige el primer bridge disponible.
                             if !form.offline
                                 && form.nics.len() < 8
                                 && ui.small_button("+ Añadir NIC").clicked()
@@ -142,6 +166,8 @@ impl NativeApp {
                             }
                         });
                         if !form.offline {
+                            // No se puede quitar un elemento del Vec mientras
+                            // se itera: se anota el índice y se borra al final.
                             let mut remove = None;
                             let nic_count = form.nics.len();
                             for (i, (bridge, mac)) in form.nics.iter_mut().enumerate() {
@@ -174,6 +200,8 @@ impl NativeApp {
                         }
                         ui.separator();
                         ui.checkbox(&mut form.cloud_init, "Añadir seed cloud-init (NoCloud)");
+                        // El perfil «alpine-tiny» exige disco base y
+                        // contraseña; la validación final está en `build_vm_spec`.
                         if form.cloud_init {
                             egui::Grid::new("vm-ci-grid").num_columns(2).show(ui, |ui| {
                                 ui.label("Perfil");
@@ -221,6 +249,8 @@ impl NativeApp {
             });
         self.vm_form = form.clone();
         if submit {
+            // Validación pura fuera de egui: o devuelve error legible o una
+            // `VmSpec` lista para enviar al backend.
             match build_vm_spec(&form) {
                 Err(err) => {
                     error = Some(err);
@@ -229,6 +259,8 @@ impl NativeApp {
                 Ok(spec) => {
                     if let Some(lab_id) = self.current_lab.clone() {
                         let label = format!("Crear VM {}", spec.name);
+                        // `move` transfiere `lab_id` y `spec` al hilo de la
+                        // acción; el nombre por defecto se toma del spec.
                         self.spawn_action(&label, move |c| {
                             let res = c.add_vm(&lab_id, &spec)?;
                             Ok(res
@@ -243,11 +275,18 @@ impl NativeApp {
                 }
             }
         } else if !open {
+            // Cerrar la ventana (X) descarta el formulario.
             self.show_vm_form = false;
         }
     }
 
+    /// Pinta el diálogo de instantáneas de la VM en `snapshot_vm`.
+    ///
+    /// Crea instantáneas nuevas y pide confirmación antes de restaurar o
+    /// borrar (acciones destructivas). La lista se recarga con una tarea
+    /// asíncrona cuyo resultado llega como `Msg::Snapshots`.
     pub(super) fn dialog_snapshots(&mut self, ctx: &egui::Context) {
+        // Sin VM ni laboratorio seleccionados el diálogo no aplica.
         let Some(vm) = self.snapshot_vm.clone() else {
             return;
         };
@@ -260,6 +299,8 @@ impl NativeApp {
         let mut refresh = false;
         let mut new_name = self.snapshot_new.clone();
         let list = self.snapshot_list.clone();
+        // Determina si la VM está arrancada: restauración solo se permite en
+        // caliente vía QMP; parada solo lista y borra con qemu-img.
         let running = self
             .lab_state
             .as_ref()
@@ -301,6 +342,8 @@ impl NativeApp {
                     }
                 });
                 ui.separator();
+                // `list` es un Option: None = cargando, Some(vec) = resultado.
+                // El tercer brazo solo entra si Some y no está vacío.
                 match &list {
                     None => {
                         ui.label("Cargando instantáneas…");
@@ -312,6 +355,9 @@ impl NativeApp {
                         for snap in items {
                             ui.horizontal(|ui| {
                                 ui.strong(snap);
+                                // El botón se deshabilita si la VM no corre;
+                                // si se pulsa, se encola una confirmación en
+                                // lugar de ejecutar de inmediato.
                                 if ui
                                     .add_enabled(running, egui::Button::new("Restaurar").small())
                                     .on_disabled_hover_text("Inicia la VM para restaurar")
@@ -345,9 +391,12 @@ impl NativeApp {
                 Ok(format!("{vm2} · {snap}"))
             });
             self.snapshot_new.clear();
+            // Tras crear hay que recargar la lista.
             refresh = true;
         }
         if refresh {
+            // Se clona el `vm` porque `Msg::Snapshots` lo necesita para
+            // correlacionar la respuesta con el diálogo abierto.
             let vm2 = vm.clone();
             let lab2 = lab_id.clone();
             self.spawn_task(move |c| {
@@ -357,11 +406,16 @@ impl NativeApp {
             });
         }
         if !open {
+            // Al cerrar la ventana se limpia la VM y la lista cacheada.
             self.snapshot_vm = None;
             self.snapshot_list = None;
         }
     }
 
+    /// Pinta el diálogo para cambiar la ISO de arranque de `iso_edit_vm`.
+    ///
+    /// Un valor vacío significa arrancar desde el disco (se envía `None`).
+    /// Al aplicar se lanza `set_vm_iso` y se cierra el diálogo.
     pub(super) fn dialog_iso(&mut self, ctx: &egui::Context) {
         let Some(vm) = self.iso_edit_vm.clone() else {
             return;
@@ -370,6 +424,7 @@ impl NativeApp {
             self.iso_edit_vm = None;
             return;
         };
+        // Solo se ofrecen las ISOs del catálogo actual (no imágenes qcow2).
         let options: Vec<String> = self
             .isos
             .as_ref()
@@ -408,6 +463,7 @@ impl NativeApp {
             });
         self.iso_edit_value = value.clone();
         if submit {
+            // `non_empty` normaliza: texto vacío/espacios -> None (sin ISO).
             let iso = non_empty(&value);
             self.spawn_action("Cambiar ISO", move |c| {
                 c.set_vm_iso(&lab_id, &vm, iso.as_deref())?;

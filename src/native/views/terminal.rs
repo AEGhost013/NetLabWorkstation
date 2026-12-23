@@ -1,4 +1,17 @@
 //! Vista de terminal: shell del lab/host, routers, serial de VMs y VNC.
+//!
+//! Ofrece accesos directos para abrir:
+//! - el shell del propio laboratorio (dentro de su netns),
+//! - el shell del HOST (fuera del aislamiento), con confirmación explícita,
+//! - consolas de los routers netns del laboratorio,
+//! - consolas seriales de las VMs en marcha,
+//! - pantallas VNC de las VMs que lo permitan.
+//!
+//! Debajo se dibuja la terminal VT/ANSI básica del cliente nativo. El emulador
+//! (`TermEmu`) vive detrás de un `Arc<Mutex<…>>` porque lo comparten el hilo
+//! que recibe los datos del WebSocket y el hilo de dibujo de egui; el `Mutex`
+//! garantiza que solo uno lo use a la vez y `Arc` permite tener varias copias
+//! del puntero con contador de referencias.
 
 use crate::native::app::*;
 use crate::native::term_emu::TermEmu;
@@ -7,13 +20,24 @@ use crate::protocol::*;
 use eframe::egui::{self, Color32};
 use std::sync::{Arc, Mutex};
 
+/// Color de fondo de la terminal (azul muy oscuro).
 const TERM_BG: Color32 = Color32::from_rgb(4, 8, 16);
+/// Color de texto por defecto cuando la celda no fija un color de primer plano.
 const TERM_FG: Color32 = Color32::from_rgb(220, 225, 235);
+/// Tamaño de fuente monoespaciada en puntos lógicos.
 const TERM_FONT_SIZE: f32 = 13.0;
+/// Ancho aproximado de una celda de carácter (alineación de la rejilla).
 const CELL_W: f32 = 8.4;
+/// Alto aproximado de una celda de carácter.
 const CELL_H: f32 = 17.0;
 
 impl NativeApp {
+    /// Dibuja la vista «Terminales».
+    ///
+    /// Si hay una pantalla VNC abierta, esta ocupa toda la vista y se vuelve
+    /// al selector al cerrarla. Si no, muestra los botones para abrir shells y
+    /// consolas, y la terminal activa (si hay alguna) con sus botones de
+    /// control de teclado.
     pub(in crate::native) fn view_terminal(&mut self, ui: &mut egui::Ui) {
         let Some(lab) = self.lab_state.clone() else {
             return;
@@ -31,6 +55,8 @@ impl NativeApp {
                 self.open_lab_shell(&ctx);
             }
             ui.separator();
+            // Abrir un shell del host rompe el aislamiento; exige marcar la
+            // casilla antes de habilitar el botón (`add_enabled`).
             ui.checkbox(
                 &mut self.host_confirm,
                 "Confirmo abrir shell del HOST (fuera del aislamiento)",
@@ -42,6 +68,9 @@ impl NativeApp {
                 self.open_host_shell(&ctx);
             }
         });
+        // Segunda fila: routers netns y VMs en marcha. Se recogen sus nombres
+        // en vectores propios para no prestar `lab` mientras se llama a
+        // `self.open_router_shell`/`self.open_vm_serial_ws` (que usan `&mut self`).
         ui.horizontal_wrapped(|ui| {
             let routers: Vec<String> = lab
                 .logical
@@ -76,6 +105,10 @@ impl NativeApp {
         });
         ui.separator();
 
+        // Si no hay terminal abierta (`None`), se explica cómo abrir una. Si
+        // hay, se extraen copias de título, señal de vida y pantalla compartida.
+        // `alive` es un `AtomicBool` leído con orden `Relaxed` (basta para un
+        // indicador visual); `Arc::clone` comparte la pantalla sin copiarla.
         let Some((title, alive, screen)) = self.terminal.as_ref().map(|t| {
             (
                 t.title.clone(),
@@ -112,8 +145,12 @@ impl NativeApp {
                 self.close_terminal();
             }
         });
+        // Se reserva espacio para la barra de teclas inferior y se limita la
+        // altura del área de salida a lo que quede disponible (mínimo 160 px).
         let footer_height = 46.0;
         let term_height = (ui.available_height() - footer_height).max(160.0);
+        // Aquí se acumulan los bytes que el usuario teclea durante este frame;
+        // se envían al PTY justo después de dibujar.
         let mut typed: Vec<u8> = Vec::new();
         egui::Frame::group(ui.style()).fill(TERM_BG).show(ui, |ui| {
             egui::ScrollArea::both()
@@ -124,6 +161,9 @@ impl NativeApp {
                     typed = draw_terminal(ui, &screen);
                 });
         });
+        // Envía lo tecleado por el canal de entrada de la terminal. Si la
+        // sesión está cerrada se descarta; `let _ = ...` ignora un posible
+        // error de envío (canal cerrado).
         if !typed.is_empty() {
             if let Some(term) = &self.terminal {
                 if term.alive.load(std::sync::atomic::Ordering::Relaxed) {
@@ -133,6 +173,8 @@ impl NativeApp {
                 }
             }
         }
+        // Botones con secuencias de control habituales (Ctrl+C = 0x03, etc.)
+        // para pantallas táctiles o cuando el teclado no las envía.
         ui.horizontal(|ui| {
             if ui.button("Ctrl+C").clicked() {
                 self.send_terminal("\x03");
@@ -169,16 +211,29 @@ impl NativeApp {
 
 /// Dibuja la rejilla de la terminal, captura teclado si tiene foco y devuelve
 /// los bytes que deben enviarse al PTY.
+///
+/// `screen` es la pantalla compartida (`Arc<Mutex<TermEmu>>`). Se bloquea el
+/// mutex mientras se leen las celdas y se dibujan; si el mutex está envenenado
+/// (`lock()` devuelve `Err`) se devuelve un vector vacío sin dibujar.
+///
+/// El dibujo se hace con el `painter` de egui (dibujo inmediato): primero el
+/// fondo de cada celda con color, luego las ejecuciones de caracteres del
+/// mismo estilo y por último el cursor.
 fn draw_terminal(ui: &mut egui::Ui, screen: &Arc<Mutex<TermEmu>>) -> Vec<u8> {
     let mut typed = Vec::new();
+    // `let Ok(emu) = ... else` extrae el guard del mutex o sale si falló.
     let Ok(emu) = screen.lock() else {
         return typed;
     };
     let font = egui::FontId::monospace(TERM_FONT_SIZE);
+    // Tamaño total del lienzo: celdas * tamaño de celda + 8 px de margen (4
+    // por lado, aplicado luego en `origin`).
     let size = egui::vec2(
         emu.cols as f32 * CELL_W + 8.0,
         emu.rows as f32 * CELL_H + 8.0,
     );
+    // Reserva un rectángulo fijo en la UI y devuelve la respuesta de
+    // interacción (clics, foco de teclado).
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 2.0, TERM_BG);
@@ -234,6 +289,8 @@ fn draw_terminal(ui: &mut egui::Ui, screen: &Arc<Mutex<TermEmu>>) -> Vec<u8> {
             );
         }
     }
+    // Cursor: un rectángulo hueco alrededor de su celda si está visible y
+    // dentro de los límites de la rejilla.
     if emu.cursor_visible && emu.cursor_row < emu.rows && emu.cursor_col < emu.cols {
         let cursor = egui::Rect::from_min_size(
             egui::pos2(
@@ -249,21 +306,31 @@ fn draw_terminal(ui: &mut egui::Ui, screen: &Arc<Mutex<TermEmu>>) -> Vec<u8> {
             egui::StrokeKind::Inside,
         );
     }
+    // Un clic sobre la terminal le da el foco de teclado.
     if response.clicked() {
         response.request_focus();
     }
+    // Solo se capturan eventos de teclado si la terminal tiene el foco.
     if response.has_focus() {
+        // `ui.input` presta el estado de entrada de este frame.
         ui.input(|input| {
             let mods = input.modifiers;
+            // Con Ctrl/Alt/Cmd se bloquea el texto normal para no interferir
+            // con atajos; las teclas especiales se tratan en la rama `Key`.
             let text_blocked = mods.ctrl || mods.command || mods.alt;
             for event in &input.events {
                 match event {
                     egui::Event::Text(text) if !text_blocked => {
+                        // El terminal usa CR (`\r`) como fin de línea: se
+                        // traduce el salto `\n` y se añaden los bytes.
                         typed.extend_from_slice(text.replace('\n', "\r").as_bytes());
                     }
                     egui::Event::Paste(text) => {
                         typed.extend_from_slice(text.replace('\n', "\r").as_bytes());
                     }
+                    // Patrón con `..` para ignorar campos que no nos interesan
+                    // (como `repeat`); `key` y `modifiers` son referencias, de
+                    // ahí el `*` al pasarlos.
                     egui::Event::Key {
                         key,
                         pressed: true,

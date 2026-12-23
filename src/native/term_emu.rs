@@ -6,9 +6,21 @@
 //! salida se decodifica como UTF-8 incremental aunque llegue troceada por el
 //! WebSocket. No sustituye a xterm.js (no implementa todos los modos), pero
 //! cubre shells, editores de texto y `top`/`htop` básicos en 256 colores.
+//!
+//! Cómo encaja para quien empieza en Rust: `TermEmu` es una máquina de estados
+//! pequeña. Los bytes que llegan del PTY se convierten en caracteres Unicode y
+//! cada carácter pasa por `feed_char`, que según `state` decide si se pinta tal
+//! cual (`ground`) o forma parte de un escape/CSI/OSC. Las celdas viven en un
+//! `Vec<TermCell>` plano de `cols * rows` elementos (fila mayor × columnas +
+//! columna). Todo es propiedad del struct: no hay hilos ni estado global.
 
 use eframe::egui::Color32;
 
+/// Una celda de la rejilla: qué carácter dibujar y con qué estilo.
+///
+/// Los colores son `Option<Color32>`: `None` significa «color por defecto del
+/// terminal», no transparente. Se deriva `Copy` para poder copiar celdas sin
+/// moverlas ni clonar memoria.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::native) struct TermCell {
     pub ch: char,
@@ -17,6 +29,7 @@ pub(in crate::native) struct TermCell {
     pub bold: bool,
 }
 
+/// Celda en blanco: espacio sin color explícito ni negrita.
 impl Default for TermCell {
     fn default() -> Self {
         Self {
@@ -28,6 +41,11 @@ impl Default for TermCell {
     }
 }
 
+/// Estado completo del emulador de terminal.
+///
+/// Los campos públicos permiten al renderizador egui leer la rejilla y el
+/// cursor; los privados guardan el estado de interpretación de secuencias y la
+/// decodificación incremental de UTF-8.
 #[derive(Clone)]
 pub(in crate::native) struct TermEmu {
     pub cols: usize,
@@ -41,16 +59,28 @@ pub(in crate::native) struct TermEmu {
     fg: Option<Color32>,
     bg: Option<Color32>,
     bold: bool,
+    /// Si el último carácter se escribió en la última columna, el siguiente
+    /// provoca primero un salto de línea (wrap diferido como en VT).
     wrap_pending: bool,
     saved_cursor: (usize, usize),
+    /// Pantalla alternativa guardada (rejilla original + cursor) para
+    /// aplicaciones como `less`, `vim` o `htop`.
     alt: Option<(Vec<TermCell>, usize, usize)>,
+    /// Bytes incompletos de una secuencia UTF-8 que llegó partida entre
+    /// mensajes del WebSocket; se conservan hasta completar el carácter.
     pending_utf8: Vec<u8>,
+    /// Estado del analizador: 0=ground, 1=escape, 2=CSI, 3=OSC,
+    /// 4=esperando `\\` tras ESC dentro de OSC, 5=ignorando secuencia con
+    /// parámetros intermedios no soportados.
     state: u8,
+    /// Parámetros numéricos en bruto de la secuencia CSI en curso.
     csi_params: String,
+    /// La CSI empezó por `?`, es decir, un modo privado (`?25h`, `?1049h`...).
     csi_private: bool,
 }
 
 impl TermEmu {
+    /// Crea un emulador de `cols × rows` celdas en blanco (mínimo 2×2).
     pub(in crate::native) fn new(cols: usize, rows: usize) -> Self {
         let cols = cols.max(2);
         let rows = rows.max(2);
@@ -76,10 +106,13 @@ impl TermEmu {
         }
     }
 
+    /// Convierte coordenadas (fila, columna) en el índice lineal de `grid`.
     fn index(&self, row: usize, col: usize) -> usize {
         row * self.cols + col
     }
 
+    /// Celda vacía que respeta el color de fondo activo (así las líneas
+    /// nuevas y los borrados conservan el fondo del tema de la aplicación).
     fn blank(&self) -> TermCell {
         TermCell {
             bg: self.bg,
@@ -88,6 +121,14 @@ impl TermEmu {
     }
 
     /// Alimenta bytes UTF-8 potencialmente troceados entre mensajes.
+    ///
+    /// `std::mem::take` deja `pending_utf8` vacío pero se queda con el
+    /// contenido anterior (propiedad transferida) para anteponerlo a los bytes
+    /// nuevos. Luego se recorre el buffer con `from_utf8`: si todo es válido
+    /// se procesa; si hay un prefijo válido, se procesa y se avanza; si el
+    /// error es por bytes incompletos al final (`error_len() == None`), se
+    /// guarda la cola para el siguiente `feed_bytes`; si son bytes inválidos de
+    /// verdad, se emite el carácter de reemplazo U+FFFD y se descartan.
     pub(in crate::native) fn feed_bytes(&mut self, bytes: &[u8]) {
         let mut data = std::mem::take(&mut self.pending_utf8);
         data.extend_from_slice(bytes);
@@ -111,10 +152,12 @@ impl TermEmu {
                         i += valid;
                     }
                     match err.error_len() {
+                        // Secuencia UTF-8 inválida: carácter de reemplazo.
                         Some(len) => {
                             self.feed_char('\u{FFFD}');
                             i += len;
                         }
+                        // Fin truncado: esperar más bytes en la próxima llamada.
                         None => {
                             self.pending_utf8 = data[i..].to_vec();
                             break;
@@ -130,6 +173,12 @@ impl TermEmu {
         self.feed_bytes(text.as_bytes());
     }
 
+    /// Punto de entrada del analizador: reparte cada carácter según el estado
+    /// actual. En `ground` se imprime o ejecuta un control; en `escape` se
+    /// decide qué secuencia empieza tras ESC; en `csi` se acumulan parámetros
+    /// hasta el carácter final; en `osc` se descarta el contenido hasta BEL o
+    /// ST (`ESC \`). El estado 5 ignora secuencias con parámetros intermedios
+    /// no soportados (p. ej. `ESC ( B` para designar juego de caracteres).
     fn feed_char(&mut self, ch: char) {
         match self.state {
             0 => self.ground(ch),
@@ -154,6 +203,7 @@ impl TermEmu {
         }
     }
 
+    /// Texto imprimible y controles C0 básicos (CR, LF, retroceso, tabulador).
     fn ground(&mut self, ch: char) {
         match ch {
             '\x1b' => self.state = 1,
@@ -167,6 +217,7 @@ impl TermEmu {
                 self.wrap_pending = false;
             }
             '\t' => {
+                // Avanza hasta el siguiente tabulador de 8 columnas.
                 let next = ((self.cursor_col / 8) + 1) * 8;
                 self.cursor_col = next.min(self.cols - 1);
                 self.wrap_pending = false;
@@ -177,6 +228,7 @@ impl TermEmu {
         }
     }
 
+    /// Interpreta el carácter que sigue a ESC.
     fn escape(&mut self, ch: char) {
         self.state = 0;
         match ch {
@@ -185,7 +237,9 @@ impl TermEmu {
                 self.csi_params.clear();
                 self.csi_private = false;
             }
+            // OSC, DCS, SOS, PM y APC: se consumen hasta terminador.
             ']' | 'P' | 'X' | '^' | '_' => self.state = 3,
+            // Designación de juego de caracteres / escape intermedio: se ignora.
             '(' | ')' | '*' | '+' | '#' | '%' => self.state = 5,
             '7' => self.save_cursor(),
             '8' => self.restore_cursor(),
@@ -200,6 +254,9 @@ impl TermEmu {
         }
     }
 
+    /// Acumula la secuencia CSI. Los parámetros son ASCII imprimible entre
+    /// `0x30` y `0x3F`; el carácter final (``@`..`~``, p. ej. `H`, `m`, `J`)
+    /// dispara el despacho. `?` inicial marca modos privados.
     fn csi(&mut self, ch: char) {
         if ('@'..='~').contains(&ch) {
             let params = self.csi_params.clone();
@@ -207,6 +264,7 @@ impl TermEmu {
             self.state = 0;
             self.dispatch_csi(ch, &params, private);
         } else if ch.is_ascii_digit() || matches!(ch, ';' | ':') {
+            // Límite defensivo para no crecer sin control ante basura.
             if self.csi_params.len() < 64 {
                 self.csi_params.push(ch);
             }
@@ -219,6 +277,9 @@ impl TermEmu {
         }
     }
 
+    /// Convierte `"1;31"` en `[1, 31]`. Cada parámetro puede llevar
+    /// subparámetros separados por `:` (p. ej. colores); aquí se usa solo la
+    /// primera parte y lo vacío/no numérico vale 0.
     fn params(raw: &str) -> Vec<u32> {
         if raw.is_empty() {
             return Vec::new();
@@ -228,6 +289,8 @@ impl TermEmu {
             .collect()
     }
 
+    /// Lee el parámetro `i`; en ANSI la ausencia o un 0 significan el valor
+    /// por defecto indicado (normalmente 1).
     fn p(params: &[u32], i: usize, default: u32) -> u32 {
         match params.get(i).copied() {
             Some(0) | None => default,
@@ -235,6 +298,9 @@ impl TermEmu {
         }
     }
 
+    /// Ejecuta la secuencia CSI ya parseada (final `final_ch`). El bloque
+    /// `private` cubre modos DEC (`CSI ? ... h/l`); el resto son órdenes de
+    /// cursor, edición y color estándar.
     fn dispatch_csi(&mut self, final_ch: char, raw: &str, private: bool) {
         let params = Self::params(raw);
         if private {
@@ -243,6 +309,7 @@ impl TermEmu {
                 for &n in &params {
                     match n {
                         25 => self.cursor_visible = enable,
+                        // 47/1047/1049: pantalla alternativa.
                         47 | 1047 | 1049 => {
                             if enable {
                                 self.enter_alt();
@@ -264,6 +331,7 @@ impl TermEmu {
             return;
         }
         match final_ch {
+            // A/B/C/D: mover cursor arriba/abajo/derecha/izquierda.
             'A' => {
                 let n = Self::p(&params, 0, 1) as usize;
                 self.cursor_row = self.cursor_row.saturating_sub(n).max(self.scroll_top);
@@ -313,6 +381,7 @@ impl TermEmu {
                 self.cursor_row = (row - 1).clamp(self.scroll_top, self.scroll_bottom);
                 self.wrap_pending = false;
             }
+            // J: borrar pantalla (0=cursor→fin, 1=inicio→cursor, 2=todo).
             'J' => {
                 let mode = params.first().copied().unwrap_or(0);
                 match mode {
@@ -335,6 +404,7 @@ impl TermEmu {
                     }
                 }
             }
+            // K: borrar desde/hasta el cursor en la fila actual.
             'K' => {
                 let mode = params.first().copied().unwrap_or(0);
                 let row_start = self.cursor_row * self.cols;
@@ -348,6 +418,7 @@ impl TermEmu {
                     self.grid[i] = blank;
                 }
             }
+            // X: blanquear n celdas en la posición del cursor.
             'X' => {
                 let n = Self::p(&params, 0, 1) as usize;
                 let start = self.index(self.cursor_row, self.cursor_col);
@@ -357,6 +428,7 @@ impl TermEmu {
                     self.grid[i] = blank;
                 }
             }
+            // P: borrar n caracteres desplazando el resto de la fila a la izquierda.
             'P' => {
                 let n = Self::p(&params, 0, 1) as usize;
                 let row_start = self.cursor_row * self.cols;
@@ -370,6 +442,7 @@ impl TermEmu {
                     self.grid[row_start + col] = cell;
                 }
             }
+            // @: insertar n celdas en blanco en el cursor desplazando a la derecha.
             '@' => {
                 let n = Self::p(&params, 0, 1) as usize;
                 let row_start = self.cursor_row * self.cols;
@@ -383,6 +456,7 @@ impl TermEmu {
                     self.grid[dst] = src;
                 }
             }
+            // L: insertar líneas en blanco dentro de la región de scroll.
             'L' => {
                 let n = Self::p(&params, 0, 1) as usize;
                 if self.cursor_row >= self.scroll_top && self.cursor_row <= self.scroll_bottom {
@@ -395,6 +469,7 @@ impl TermEmu {
                     }
                 }
             }
+            // M: borrar líneas dentro de la región de scroll.
             'M' => {
                 let n = Self::p(&params, 0, 1) as usize;
                 if self.cursor_row >= self.scroll_top && self.cursor_row <= self.scroll_bottom {
@@ -407,8 +482,10 @@ impl TermEmu {
                     }
                 }
             }
+            // S/T: desplazar contenido hacia arriba/abajo.
             'S' => self.scroll_up(Self::p(&params, 0, 1) as usize),
             'T' => self.scroll_down(Self::p(&params, 0, 1) as usize),
+            // r: fijar la región de scroll (DECSTBM), filas 1-indexadas.
             'r' => {
                 let top = Self::p(&params, 0, 1) as usize;
                 let bottom = {
@@ -427,14 +504,18 @@ impl TermEmu {
                     self.wrap_pending = false;
                 }
             }
+            // s/u: guardar/restaurar cursor.
             's' => self.save_cursor(),
             'u' => self.restore_cursor(),
+            // m: SGR (colores y atributos de texto).
             'm' => self.sgr(&params),
             'h' | 'l' => {}
             _ => {}
         }
     }
 
+    /// Aplica SGR (`CSI ... m`). Recorre los parámetros en grupo porque
+    /// `38;5;n` (256 colores) y `38;2;r;g;b` (true color) consumen varios.
     fn sgr(&mut self, params: &[u32]) {
         if params.is_empty() {
             self.fg = None;
@@ -453,10 +534,12 @@ impl TermEmu {
                 1 => self.bold = true,
                 2 => self.bold = false,
                 22 => self.bold = false,
+                // 30..37 / 40..47: colores base de texto / fondo.
                 30..=37 => self.fg = Some(indexed_color((params[i] - 30) as u8)),
                 39 => self.fg = None,
                 40..=47 => self.bg = Some(indexed_color((params[i] - 40) as u8)),
                 49 => self.bg = None,
+                // 90..97 / 100..107: variantes brillantes.
                 90..=97 => self.fg = Some(indexed_color((params[i] - 90 + 8) as u8)),
                 100..=107 => self.bg = Some(indexed_color((params[i] - 100 + 8) as u8)),
                 38 | 48 => {
@@ -493,6 +576,10 @@ impl TermEmu {
         }
     }
 
+    /// Escribe un carácter en la celda del cursor con el estilo activo y
+    /// avanza la columna. Si el cursor ya estaba al final de la fila
+    /// (`wrap_pending`), primero coloca la columna a 0 y hace un salto de
+    /// línea; así el wrap solo ocurre cuando llega el carácter siguiente.
     fn put_char(&mut self, ch: char) {
         if self.wrap_pending {
             self.cursor_col = 0;
@@ -513,6 +600,8 @@ impl TermEmu {
         }
     }
 
+    /// Salto de línea: baja una fila o desplaza la región si ya está en el
+    /// borde inferior (`scroll_bottom`).
     fn linefeed(&mut self) {
         self.wrap_pending = false;
         if self.cursor_row == self.scroll_bottom {
@@ -522,6 +611,8 @@ impl TermEmu {
         }
     }
 
+    /// Índice inverso (RI): sube una fila o desplaza hacia abajo en el borde
+    /// superior.
     fn reverse_index(&mut self) {
         self.wrap_pending = false;
         if self.cursor_row == self.scroll_top {
@@ -531,6 +622,9 @@ impl TermEmu {
         }
     }
 
+    /// Desplaza la región de scroll `n` filas hacia arriba, rellenando con
+    /// celdas en blanco al final. Usa operaciones sobre el `Vec` plano de la
+    /// rejilla: `drain` quita una fila y `splice` inserta otra.
     fn scroll_up(&mut self, n: usize) {
         if self.scroll_bottom >= self.rows {
             return;
@@ -545,6 +639,8 @@ impl TermEmu {
         }
     }
 
+    /// Desplaza la región de scroll `n` filas hacia abajo, rellenando con
+    /// celdas en blanco arriba.
     fn scroll_down(&mut self, n: usize) {
         if self.scroll_bottom >= self.rows {
             return;
@@ -559,16 +655,21 @@ impl TermEmu {
         }
     }
 
+    /// Guarda la posición del cursor (DECSC / CSI s).
     fn save_cursor(&mut self) {
         self.saved_cursor = (self.cursor_row, self.cursor_col);
     }
 
+    /// Restaura la posición guardada, limitándola a la rejilla actual.
     fn restore_cursor(&mut self) {
         self.cursor_row = self.saved_cursor.0.min(self.rows - 1);
         self.cursor_col = self.saved_cursor.1.min(self.cols - 1);
         self.wrap_pending = false;
     }
 
+    /// Entra en la pantalla alternativa: aparta la rejilla principal en
+    /// `self.alt` y deja una rejilla nueva en blanco. `std::mem::replace`
+    /// intercambia el `Vec` sin clonarlo, moviendo la propiedad del antiguo.
     fn enter_alt(&mut self) {
         if self.alt.is_some() {
             return;
@@ -585,6 +686,8 @@ impl TermEmu {
         self.wrap_pending = false;
     }
 
+    /// Sale de la pantalla alternativa y recupera la rejilla y cursor
+    /// guardados en `self.alt` (si los hay).
     fn leave_alt(&mut self) {
         if let Some((old_grid, row, col)) = self.alt.take() {
             self.grid = old_grid;
@@ -596,6 +699,8 @@ impl TermEmu {
         }
     }
 
+    /// Reinicia el terminal a su estado inicial (ESC c): borra la rejilla,
+    /// descarta la pantalla alternativa y limpia el estado del analizador.
     pub(in crate::native) fn reset(&mut self) {
         self.grid.fill(TermCell::default());
         self.cursor_row = 0;
@@ -616,6 +721,7 @@ impl TermEmu {
     }
 
     /// Línea completa como texto plano (para pruebas y copia).
+    /// Solo existe en compilaciones de test (`#[cfg(test)]`).
     #[cfg(test)]
     pub(in crate::native) fn line_text(&self, row: usize) -> String {
         if row >= self.rows {
@@ -631,6 +737,8 @@ impl TermEmu {
     }
 }
 
+/// Convierte un índice de color ANSI (0..=255) a RGB:
+/// 0..16 = paleta base, 16..232 = cubo 6×6×6 y 232..256 = escala de grises.
 pub(in crate::native) fn indexed_color(n: u8) -> Color32 {
     const BASE: [(u8, u8, u8); 16] = [
         (0, 0, 0),

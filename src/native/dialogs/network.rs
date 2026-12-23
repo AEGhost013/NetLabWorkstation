@@ -1,10 +1,20 @@
 //! Diálogos de uplink y primitivas L2 (bridges, veth, VLAN).
+//!
+//! - `dialog_uplink`: autoriza el uplink del laboratorio hacia una interfaz
+//!   del host (acción privilegiada mediante el helper root).
+//! - `dialog_l2`: agrupa tres modales independientes (nuevo bridge, nuevo
+//!   enlace veth y nueva VLAN 802.1Q), cada uno con su bandera `show_*`.
 
 use super::forms::*;
 use super::*;
 use eframe::egui;
 
 impl NativeApp {
+    /// Pinta el diálogo «Autorizar uplink» si `show_uplink` está activo.
+    ///
+    /// El uplink es la única operación que sale del netns y toca la red del
+    /// host, por eso el texto avisa de que requiere confirmación explícita.
+    /// Al aceptar se llama a `create_uplink` en segundo plano.
     pub(super) fn dialog_uplink(&mut self, ctx: &egui::Context) {
         if !self.show_uplink {
             return;
@@ -28,6 +38,8 @@ impl NativeApp {
                     ui.label("Interfaz del host");
                     ui.text_edit_singleline(&mut form.host_if);
                 });
+                // Opciones L2 y NAT son mutuamente excluyentes en la lógica
+                // del backend; aquí solo se recogen las casillas.
                 ui.checkbox(
                     &mut form.l2,
                     "Modo L2 (sin IP ni ruta en el netns; cable al nodo Internet)",
@@ -45,6 +57,8 @@ impl NativeApp {
         self.uplink_form = form.clone();
         if submit {
             if let Some(lab_id) = self.current_lab.clone() {
+                // Se copian los valores antes del cierre `move` para no
+                // prestar `form` dentro del hilo.
                 let host_if = non_empty(&form.host_if);
                 let nat = form.nat;
                 let l2 = form.l2;
@@ -63,6 +77,10 @@ impl NativeApp {
         }
     }
 
+    /// Pinta los tres modales L2 activos: nuevo bridge, nuevo veth y nueva VLAN.
+    ///
+    /// Cada bloque comprueba su propia bandera `show_new_*`, edita una copia
+    /// local del nombre/datos y lanza la acción correspondiente al confirmar.
     pub(super) fn dialog_l2(&mut self, ctx: &egui::Context) {
         if self.show_new_bridge {
             let mut open = true;
@@ -91,6 +109,8 @@ impl NativeApp {
                 });
             self.bridge_name = name.clone();
             if submit && !name.trim().is_empty() {
+                // Si no hay laboratorio seleccionado se cierra igualmente sin
+                // crear nada (el backend validaría el lab de todos modos).
                 if let Some(lab_id) = self.current_lab.clone() {
                     let n = name.trim().to_string();
                     self.spawn_action("Crear bridge", move |c| {
@@ -138,6 +158,7 @@ impl NativeApp {
                         }
                     });
                 });
+            // Ambos extremos del veth son obligatorios para habilitar «Crear».
             self.link_name = name.clone();
             self.link_peer = peer.clone();
             if submit && !name.trim().is_empty() && !peer.trim().is_empty() {
@@ -160,6 +181,7 @@ impl NativeApp {
             let mut submit = false;
             let mut parent = self.vlan_parent.clone();
             let mut id = self.vlan_id;
+            // Interfaces del laboratorio actual como posibles padres de la VLAN.
             let parents: Vec<String> = self
                 .lab_state
                 .as_ref()
@@ -187,6 +209,7 @@ impl NativeApp {
                     });
                     ui.horizontal(|ui| {
                         ui.label("VLAN ID");
+                        // Rango válido de VLAN 802.1Q: 1..=4094.
                         ui.add(egui::DragValue::new(&mut id).range(1..=4094));
                     });
                     ui.horizontal(|ui| {
@@ -206,6 +229,8 @@ impl NativeApp {
             if submit && !parent.is_empty() {
                 if let Some(lab_id) = self.current_lab.clone() {
                     let p = parent.clone();
+                    // `id` es u32 en el formulario; se convierte a u16 para el
+                    // protocolo (el rango 1..=4094 ya lo garantiza).
                     self.spawn_action("Crear VLAN", move |c| {
                         c.add_vlan(&lab_id, &p, id as u16)?;
                         Ok(format!("{p}.{id}"))

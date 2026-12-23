@@ -1,9 +1,23 @@
 //! Vista de plugins de integración y ejecuciones.
+//!
+//! Muestra el catálogo de plugins descubiertos (`plugins`), con su estado de
+//! disponibilidad, requisitos y acciones, y el historial de ejecuciones
+//! (`jobs`) del laboratorio activo con su salida estándar/error.
+//!
+//! Cada plugin declara sobre qué tipos de objetivo (`targets`: `lab`,
+//! `interface`, `bridge`, `vm`) puede ejecutarse; la vista permite elegir el
+//! objetivo concreto y lanzar cualquiera de sus acciones en segundo plano.
+//! Los resultados de las ejecuciones se pueden consultar y cancelar aquí.
 
 use crate::native::app::*;
 use eframe::egui::{self, Color32};
 
 impl NativeApp {
+    /// Dibuja la vista «Plugins de integración».
+    ///
+    /// Clona primero las listas necesarias (`lab_state`, `plugins`, `jobs`)
+    /// para liberar los préstamos sobre `self` antes de llamar a métodos que
+    /// necesitan `&mut self` (refrescar, lanzar/cancelar ejecuciones).
     pub(in crate::native) fn view_plugins(&mut self, ui: &mut egui::Ui) {
         let lab = self.lab_state.clone();
         let plugins = self.plugins.clone();
@@ -20,6 +34,8 @@ impl NativeApp {
         });
         ui.separator();
         egui::ScrollArea::vertical().show(ui, |ui| {
+            // `plugins` es `Option<...>`: hasta que llega la respuesta de la API
+            // es `None` y se muestra «Cargando plugins…».
             if let Some(res) = &plugins {
                 ui.label(
                     egui::RichText::new(format!("Directorios: {}", res.dirs.join(" · ")))
@@ -65,6 +81,10 @@ impl NativeApp {
                                     .color(MUTED),
                             );
                         }
+                        // Objetivo elegido para este plugin: una tupla
+                        // `(tipo, nombre)` guardada en `plugin_targets` por id
+                        // de plugin. Si la elección previa ya no es válida (el
+                        // plugin no admite ese tipo), se cae al primero que sí.
                         let mut target = self
                             .plugin_targets
                             .get(&plugin.id)
@@ -92,8 +112,12 @@ impl NativeApp {
                                         }
                                     }
                                 });
+                            // Si el objetivo no es el laboratorio completo, hay
+                            // que elegir un recurso concreto de ese tipo.
                             if target.0 != "lab" {
                                 if let Some(state) = &lab {
+                                    // Se construye la lista de nombres posibles
+                                    // según el tipo de objetivo.
                                     let options: Vec<String> = match target.0.as_str() {
                                         "interface" => state
                                             .interfaces
@@ -123,8 +147,11 @@ impl NativeApp {
                                 }
                             }
                         });
+                        // Se recuerda la selección para el próximo frame.
                         self.plugin_targets
                             .insert(plugin.id.clone(), target.clone());
+                        // Botón por acción del plugin; deshabilitado si el plugin
+                        // no está disponible o no hay laboratorio activo.
                         ui.horizontal_wrapped(|ui| {
                             for action in &plugin.actions {
                                 let enabled = plugin.available && lab.is_some();
@@ -141,6 +168,8 @@ impl NativeApp {
                                     ));
                                 if button.clicked() {
                                     if let Some(lab_id) = self.current_lab.clone() {
+                                        // Copias propias (`clone`) para mover el
+                                        // closure `move` al hilo de la tarea.
                                         let plugin_id = plugin.id.clone();
                                         let action_id = action.id.clone();
                                         let kind = target.0.clone();
@@ -149,6 +178,10 @@ impl NativeApp {
                                             let job = c.run_plugin(
                                                 &plugin_id, &action_id, &lab_id, &kind, &name,
                                             )?;
+                                            // La respuesta es un `serde_json::Value`;
+                                            // se lee el estado con encadenado de
+                                            // `Option` (`and_then`) y un valor por
+                                            // defecto si no existe.
                                             let state = job
                                                 .get("state")
                                                 .and_then(|v| v.as_str())
@@ -172,6 +205,7 @@ impl NativeApp {
                     egui::RichText::new("Sin ejecuciones para este laboratorio.").color(MUTED),
                 );
             }
+            // Una sección plegable por ejecución; se abre sola si sigue en marcha.
             for job in &jobs {
                 let header = format!(
                     "{} · {} · {} · {}",
@@ -187,6 +221,8 @@ impl NativeApp {
                         ui.horizontal(|ui| {
                             ui.label(format!("ID: {}", job.id));
                             ui.label(format!("Objetivo: {} {}", job.target_kind, job.target_name));
+                            // `exit_code` y `duration_ms` son `Option`: solo se
+                            // muestran si la ejecución ya terminó y los tiene.
                             if let Some(code) = job.exit_code {
                                 ui.label(format!("código: {code}"));
                             }
@@ -207,6 +243,8 @@ impl NativeApp {
                         if let Some(err) = &job.error {
                             ui.label(egui::RichText::new(err).color(ERR_COLOR));
                         }
+                        // Aviso si el backend recortó la salida por superar el
+                        // límite de 64 KiB por flujo.
                         if job.truncated {
                             ui.label(
                                 egui::RichText::new("salida truncada a 64 KiB")
@@ -214,6 +252,8 @@ impl NativeApp {
                                     .small(),
                             );
                         }
+                        // Salida estándar: recuadro oscuro con scroll propio y
+                        // texto monoespaciado ajustado al ancho.
                         if !job.stdout.is_empty() {
                             ui.strong("stdout");
                             egui::Frame::group(ui.style())
@@ -232,6 +272,7 @@ impl NativeApp {
                                         });
                                 });
                         }
+                        // Salida de error, con el mismo aspecto que stdout.
                         if !job.stderr.is_empty() {
                             ui.strong("stderr");
                             egui::Frame::group(ui.style())
