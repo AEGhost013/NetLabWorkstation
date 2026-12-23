@@ -6,7 +6,7 @@
 //! `PointerEvent`. No necesita noVNC ni un navegador embebido.
 
 use crate::native::api::enc;
-use crate::native::app::{NativeApp, View};
+use crate::native::app::{DrawerTab, NativeApp};
 use eframe::egui;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -557,7 +557,8 @@ impl NativeApp {
             mods: egui::Modifiers::NONE,
             drawn_version: 0,
         });
-        self.view = View::Terminal;
+        self.drawer_tab = DrawerTab::Terminal;
+        self.bottom_drawer_visible = true;
     }
 
     /// Cierra la sesión VNC activa si existe.

@@ -35,7 +35,7 @@ impl NativeApp {
                     ui.horizontal(|ui| {
                         ui.heading(&vm.name);
                         let color = match vm.state.as_str() {
-                            "running" => OK_COLOR,
+                            "running" => RUNNING_COLOR,
                             "error" => ERR_COLOR,
                             _ => MUTED,
                         };

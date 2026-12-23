@@ -3,7 +3,7 @@
 use crate::native::api::*;
 use crate::protocol::*;
 use eframe::egui;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -12,12 +12,11 @@ use std::time::Instant;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::native) enum View {
+    Welcome,
     Topology,
-    Hood,
     Machines,
     Network,
-    Terminal,
-    Audit,
+    Resources,
     Plugins,
     Settings,
 }
@@ -25,31 +24,79 @@ pub(in crate::native) enum View {
 impl View {
     pub(in crate::native) fn label(self) -> &'static str {
         match self {
+            View::Welcome => "Inicio",
             View::Topology => "Topología",
-            View::Hood => "Bajo el capó",
             View::Machines => "Máquinas",
             View::Network => "Red",
-            View::Terminal => "Terminal",
-            View::Audit => "Auditoría",
+            View::Resources => "Recursos",
             View::Plugins => "Plugins",
             View::Settings => "Ajustes",
         }
     }
 
-    pub(in crate::native) const ALL: [View; 8] = [
+    pub(in crate::native) const DOCUMENTS: [View; 5] = [
+        View::Welcome,
         View::Topology,
-        View::Hood,
         View::Machines,
         View::Network,
-        View::Terminal,
-        View::Audit,
-        View::Plugins,
-        View::Settings,
+        View::Resources,
     ];
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::native) enum RibbonTab {
+    Home,
+    Topology,
+    Simulation,
+    Diagnostics,
+    View,
+}
+
+impl RibbonTab {
+    pub(in crate::native) const ALL: [Self; 5] = [
+        Self::Home,
+        Self::Topology,
+        Self::Simulation,
+        Self::Diagnostics,
+        Self::View,
+    ];
+
+    pub(in crate::native) fn label(self) -> &'static str {
+        match self {
+            Self::Home => "Inicio",
+            Self::Topology => "Topología",
+            Self::Simulation => "Simulación",
+            Self::Diagnostics => "Diagnóstico",
+            Self::View => "Vista",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::native) enum DrawerTab {
+    Terminal,
+    Audit,
+    Hood,
+}
+
+impl DrawerTab {
+    pub(in crate::native) const ALL: [Self; 3] = [Self::Terminal, Self::Audit, Self::Hood];
+
+    pub(in crate::native) fn label(self) -> &'static str {
+        match self {
+            Self::Terminal => "Terminal",
+            Self::Audit => "Auditoría",
+            Self::Hood => "Bajo el capó",
+        }
+    }
 }
 
 pub(in crate::native) enum Msg {
     Labs(Result<Vec<LabSummary>, String>),
+    LabCardSummary {
+        lab_id: String,
+        result: Result<(usize, usize), String>,
+    },
     State {
         lab_id: String,
         result: Result<Box<LabState>, String>,
@@ -232,14 +279,27 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) tx: Sender<Msg>,
     pub(in crate::native) rx: Receiver<Msg>,
     pub(in crate::native) labs: Vec<LabSummary>,
+    pub(in crate::native) lab_card_summaries: HashMap<String, (usize, usize)>,
+    pub(in crate::native) lab_card_errors: HashMap<String, String>,
+    pub(in crate::native) lab_card_summaries_inflight: HashSet<String>,
     pub(in crate::native) current_lab: Option<String>,
     pub(in crate::native) lab_state: Option<LabState>,
     pub(in crate::native) view: View,
+    pub(in crate::native) ribbon_tab: RibbonTab,
+    pub(in crate::native) drawer_tab: DrawerTab,
+    pub(in crate::native) welcome_filter: String,
+    pub(in crate::native) explorer_visible: bool,
+    pub(in crate::native) inspector_visible: bool,
+    pub(in crate::native) bottom_drawer_visible: bool,
+    pub(in crate::native) ribbon_collapsed: bool,
+    pub(in crate::native) show_shortcuts: bool,
+    pub(in crate::native) show_about: bool,
     pub(in crate::native) selected_node: Option<String>,
     pub(in crate::native) selected_cable: Option<String>,
     pub(in crate::native) port_pick: Option<CableEndpoint>,
     pub(in crate::native) toasts: Vec<Toast>,
     pub(in crate::native) connection_error: Option<String>,
+    pub(in crate::native) api_connected: bool,
     pub(in crate::native) labs_inflight: bool,
     pub(in crate::native) state_inflight: bool,
     pub(in crate::native) jobs_inflight: bool,
@@ -324,14 +384,27 @@ impl NativeApp {
             tx,
             rx,
             labs: Vec::new(),
+            lab_card_summaries: HashMap::new(),
+            lab_card_errors: HashMap::new(),
+            lab_card_summaries_inflight: HashSet::new(),
             current_lab: None,
             lab_state: None,
-            view: View::Topology,
+            view: View::Welcome,
+            ribbon_tab: RibbonTab::Home,
+            drawer_tab: DrawerTab::Terminal,
+            welcome_filter: String::new(),
+            explorer_visible: true,
+            inspector_visible: true,
+            bottom_drawer_visible: false,
+            ribbon_collapsed: false,
+            show_shortcuts: false,
+            show_about: false,
             selected_node: None,
             selected_cable: None,
             port_pick: None,
             toasts: Vec::new(),
             connection_error: None,
+            api_connected: false,
             labs_inflight: false,
             state_inflight: false,
             jobs_inflight: false,
@@ -401,6 +474,34 @@ impl NativeApp {
             confirm: None,
         };
         app.refresh_labs();
+        app.refresh_preflight();
         app
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DrawerTab, RibbonTab, View};
+
+    #[test]
+    fn documentos_principales_y_herramientas_temporales_estan_separados() {
+        assert_eq!(
+            View::DOCUMENTS.map(View::label),
+            ["Inicio", "Topología", "Máquinas", "Red", "Recursos"]
+        );
+        assert!(!View::DOCUMENTS.contains(&View::Plugins));
+        assert!(!View::DOCUMENTS.contains(&View::Settings));
+    }
+
+    #[test]
+    fn ribbon_y_cajon_exponen_sus_pestanas_en_orden() {
+        assert_eq!(
+            RibbonTab::ALL.map(RibbonTab::label),
+            ["Inicio", "Topología", "Simulación", "Diagnóstico", "Vista"]
+        );
+        assert_eq!(
+            DrawerTab::ALL.map(DrawerTab::label),
+            ["Terminal", "Auditoría", "Bajo el capó"]
+        );
     }
 }

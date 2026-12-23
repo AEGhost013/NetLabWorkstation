@@ -188,20 +188,30 @@ netlab-workstation gui --connect-only --port 8787
   export/import y `ws_url`.
 - `app/`:
   - `mod.rs`: reexporta los tipos y helpers de estado/formato.
-  - `state.rs`: `NativeApp`, `View` (incluida `Hood`), `Msg`, formularios, confirmaciones
+  - `state.rs`: `NativeApp`, `View` (Inicio, documentos, Recursos y destinos temporales),
+    pestañas de ribbon/cajón, visibilidad de paneles, `Msg`, formularios, confirmaciones
     y sesión de terminal/VNC; canal `mpsc` para resultados de tareas en hilos.
   - `tasks.rs`: lanzamiento de tareas en segundo plano y polling del estado cada 2 s,
-    labs cada 5 s, jobs de plugins cada 1,2 s en la vista Plugins.
-  - `update.rs`: manejo de mensajes, selección de laboratorio, toasts, confirmaciones y
-    ejecución de acciones destructivas.
+    labs cada 5 s, jobs de plugins cada 1,2 s en la vista Plugins y acciones masivas
+    sobre VMs con las operaciones existentes.
+  - `update.rs`: manejo de mensajes, selección explícita de laboratorio, toasts,
+    confirmaciones y ejecución de acciones destructivas.
   - `format.rs`: etiquetas de estado/tipo/backend, tamaños, rutas, horas y colores.
-  - `ui.rs`: bucle `eframe::App`, barra superior/sidebar, toasts y apertura de
-    formularios.
+  - `ui.rs`: bucle `eframe::App`, toasts y apertura de formularios.
+  - `shell.rs`: composición del menú, pestañas de documento, ribbon, paneles, vista
+    central y atajos globales.
+  - `menu_bar.rs`, `ribbon.rs`, `welcome.rs`, `explorer.rs`, `inspector.rs`,
+    `bottom_drawer.rs` y `status_bar.rs`: módulos de presentación de cada zona de la
+    shell; Inicio consume la lista real y el preflight, y el Workspace solo inventaría
+    el laboratorio seleccionado.
 - `topology.rs`: lienzo lógico interactivo con `egui::Painter` (nodos, puertos, cables,
   zoom con rueda, paneo con botón central), arrastre de nodos con persistencia vía
-  `POST /layout` (`view: "logical"`), clic en dos puertos para cablear y botón ⟲ para
-  restablecer la disposición. El inspector muestra puertos, MAC/IP/direcciones, acciones
-  de VM (iniciar/detener/serial), configuración/shell del router netns, uplink y borrado.
+  `POST /layout` (`view: "logical"`), clic en dos puertos para cablear y cables curvos
+  anclados a sus puertos. El inspector muestra puertos, MAC/IP/direcciones, acciones
+  de VM (iniciar/detener/serial), configuración/shell del router netns, uplink y borrado;
+  el menú contextual del nodo reutiliza esas mismas acciones. El verde `#22c55e` se
+  reserva a VMs/nodos en ejecución y enlaces activos; los tipos usan acentos neutros y
+  las VMs detenidas se atenúan con `OFF`.
 - `views/`: un archivo por vista — `hood.rs` (vista «Bajo el capó»: bridges, VMs, taps,
   veth/VLAN, disposición automática o `hood_positions` con arrastre, zoom/paneo, guardado
   `POST /layout` `view: "hood"`, inspector con acciones de VM, NIC, master L2, backup de

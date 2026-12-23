@@ -2,6 +2,7 @@
 
 use super::*;
 use eframe::egui;
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 impl NativeApp {
@@ -15,9 +16,11 @@ impl NativeApp {
 
     pub(in crate::native) fn select_lab(&mut self, id: String) {
         if self.current_lab.as_deref() == Some(&id) {
+            self.view = View::Topology;
             return;
         }
         self.current_lab = Some(id);
+        self.view = View::Topology;
         self.lab_state = None;
         self.selected_node = None;
         self.selected_cable = None;
@@ -41,24 +44,43 @@ impl NativeApp {
             Msg::Labs(Ok(labs)) => {
                 self.labs_inflight = false;
                 self.connection_error = None;
+                self.api_connected = true;
                 self.labs = labs;
-                let still_there = self
-                    .current_lab
-                    .as_ref()
-                    .map(|id| self.labs.iter().any(|l| &l.id == id))
-                    .unwrap_or(false);
-                if !still_there {
-                    self.current_lab = None;
-                    self.lab_state = None;
-                    if let Some(first) = self.labs.first() {
-                        let id = first.id.clone();
-                        self.select_lab(id);
+                let lab_ids: HashSet<String> = self.labs.iter().map(|lab| lab.id.clone()).collect();
+                self.lab_card_summaries
+                    .retain(|lab_id, _| lab_ids.contains(lab_id));
+                self.lab_card_errors
+                    .retain(|lab_id, _| lab_ids.contains(lab_id));
+                self.lab_card_summaries_inflight
+                    .retain(|lab_id| lab_ids.contains(lab_id));
+                self.refresh_welcome_summaries();
+                if let Some(current_id) = &self.current_lab {
+                    if !self.labs.iter().any(|lab| &lab.id == current_id) {
+                        self.current_lab = None;
+                        self.lab_state = None;
+                        self.view = View::Welcome;
                     }
                 }
             }
             Msg::Labs(Err(err)) => {
                 self.labs_inflight = false;
+                self.api_connected = false;
                 self.connection_error = Some(err);
+            }
+            Msg::LabCardSummary { lab_id, result } => {
+                self.lab_card_summaries_inflight.remove(&lab_id);
+                if !self.labs.iter().any(|lab| lab.id == lab_id) {
+                    return;
+                }
+                match result {
+                    Ok(summary) => {
+                        self.lab_card_errors.remove(&lab_id);
+                        self.lab_card_summaries.insert(lab_id, summary);
+                    }
+                    Err(err) => {
+                        self.lab_card_errors.insert(lab_id, err);
+                    }
+                }
             }
             Msg::State { lab_id, result } => {
                 self.state_inflight = false;
@@ -68,6 +90,10 @@ impl NativeApp {
                 match result {
                     Ok(state) => {
                         self.connection_error = None;
+                        self.api_connected = true;
+                        self.lab_card_summaries
+                            .insert(lab_id.clone(), (state.vms.len(), state.bridges.len()));
+                        self.lab_card_errors.remove(&lab_id);
                         if let Some(sel) = &self.selected_node {
                             if !state.logical.nodes.iter().any(|n| &n.id == sel) {
                                 self.selected_node = None;
@@ -96,6 +122,7 @@ impl NativeApp {
                         self.lab_state = Some(*state);
                     }
                     Err(err) => {
+                        self.api_connected = false;
                         self.connection_error = Some(err);
                     }
                 }
@@ -115,12 +142,21 @@ impl NativeApp {
                     if self.view == View::Plugins {
                         self.refresh_jobs();
                     }
-                    if self.view == View::Settings {
+                    if matches!(self.view, View::Settings | View::Resources) {
                         self.refresh_topo_snaps();
                         self.spawn_task(|c| Msg::Isos(c.isos()));
                     }
                 }
-                Err(err) => self.toast(format!("{label}: {err}"), true),
+                Err(err) => {
+                    let batch_vm_action = matches!(
+                        label.as_str(),
+                        "Iniciar todas las VMs" | "Detener todas las VMs"
+                    );
+                    self.toast(format!("{label}: {err}"), true);
+                    if batch_vm_action {
+                        self.refresh_state();
+                    }
+                }
             },
             Msg::Settings(Ok(s)) => {
                 self.iso_dir_edit = s.iso_dir.clone().unwrap_or_default();
@@ -186,7 +222,7 @@ impl NativeApp {
                     self.refresh_jobs();
                 }
             }
-            View::Settings if self.settings.is_none() => {
+            View::Resources | View::Settings if self.settings.is_none() => {
                 self.refresh_settings();
                 self.refresh_topo_snaps();
             }
