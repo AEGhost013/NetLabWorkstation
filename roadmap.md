@@ -46,7 +46,7 @@ Objetivo: crear labs aislados, conectar VMs entre sí y ver los nodos.
 - [x] Topología SVG en vivo (polling 2 s) + inspector de nodos
 - [x] Consola serial de la VM (lectura del log)
 - [x] Preflight del sistema (unshare, KVM, qemu, módulos)
-- [ ] Instalador systemd con usuario `netlab` (script `install.sh` listo y con sintaxis validada; falta probarlo en una instalación real)
+- [x] Instalador systemd con usuario `netlab` (script `install.sh`, probado en instalación real)
 - [x] README y guía de uso
 
 Criterios de aceptación del MVP:
@@ -92,8 +92,12 @@ Criterios de aceptación del MVP:
       `X-Frame-Options`, `nosniff`, `no-store`; caducidad por inactividad con rotación de token.
 - [x] Hardening systemd (`ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp`,
       `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`,
-      `RestrictNamespaces=~user net mount`, `ProtectKernel*`, `ProtectControlGroups`,
-      `ProtectClock`, `UMask=0077`; `NoNewPrivileges=no` solo por el `sudo -n` del helper).
+      `RestrictNamespaces=user net mnt` (allow-list: los labs necesitan user/net/mnt;
+      `~` sería deny-list), `ProtectKernelTunables=no` para el
+      `ip_forward` del uplink y los routers netns, `ProtectKernelModules/Logs`,
+      `ProtectControlGroups`, `ProtectClock`, `UMask=0077`; `NoNewPrivileges=no` solo
+      por el `sudo -n` del helper). El instalador crea `<estado>/isos`, valida la unidad
+      con `systemd-analyze`, comprueba dependencias y reinicia el servicio con `restart`.
 - [x] Export/import de laboratorios (JSON, con avisos) y backup/restauración de discos
       qcow2 desde el inspector (descarga con token, subida validando firma qcow2).
 - [x] ISOs recordadas entre reinicios + directorio configurable con desplegable.
@@ -277,6 +281,7 @@ Criterios de aceptación del MVP:
 - `NoNewPrivileges=yes` impediría que `sudo -n` ejecutase el helper de uplink; el
   servicio lo deja en `no` y compensa con usuario sin privilegios, `ProtectSystem=strict`
   y una regla sudoers limitada al subcomando `uplink-helper`.
-- El instalador systemd aún no se ha probado en una instalación real como root en esta
-  máquina (el flujo de desarrollo sí se ha probado con `NETLAB_HOME` temporal).
+- El hardening del servicio no debe bloquear `/proc/sys` (`ProtectKernelTunables=no`)
+  ni usar el prefijo `~` en `RestrictNamespaces` (es una deny-list y bloquearía
+  `unshare -Urnm`); debe ser `RestrictNamespaces=user net mnt`.
 - Kernel actualizado sin reiniciar → módulos no coinciden (el preflight avisa).

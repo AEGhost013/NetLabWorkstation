@@ -41,13 +41,23 @@ pub struct IsoListing {
     pub error: Option<String>,
 }
 
-/// Carga `settings.json`; si no existe o está dañado devuelve los valores por defecto.
+/// Carga `settings.json`; si no existe o está dañado devuelve los valores por
+/// defecto. Sin `settings.json`, usa `<home>/isos` como directorio de ISOs si
+/// existe (lo crea el instalador en modo servicio).
 pub fn load(home: &Path) -> Settings {
     let path = home.join("settings.json");
-    fs::read(&path)
+    if let Some(settings) = fs::read(&path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    {
+        return settings;
+    }
+    let mut settings = Settings::default();
+    let default_isos = home.join("isos");
+    if default_isos.is_dir() {
+        settings.iso_dir = Some(default_isos.to_string_lossy().to_string());
+    }
+    settings
 }
 
 /// Guarda `settings.json` de forma atómica (tmp + rename).
@@ -214,6 +224,24 @@ mod tests {
         let l = listing(&s);
         assert_eq!(l.isos.len(), 1);
         assert_eq!(l.images.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn defaults_to_isos_dir_only_without_settings_file() {
+        let dir = std::env::temp_dir().join(format!("netlab-settings-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("isos")).unwrap();
+        let expected = dir.join("isos").to_string_lossy().to_string();
+        assert_eq!(load(&dir).iso_dir.as_deref(), Some(expected.as_str()));
+
+        // Un settings.json existente manda aunque no tenga iso_dir.
+        fs::write(
+            dir.join("settings.json"),
+            r#"{"iso_dir": null, "recent_isos": []}"#,
+        )
+        .unwrap();
+        assert_eq!(load(&dir).iso_dir, None);
         let _ = fs::remove_dir_all(&dir);
     }
 }

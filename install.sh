@@ -26,6 +26,7 @@ USER_NAME=netlab
 HOME_DIR=/home/netlab
 STATE_DIR="$HOME_DIR/.netlab-workstation"
 BIN_SRC="${BIN_SRC:-$(cd "$(dirname "$0")" && pwd)/target/release/netlab-workstation}"
+ISO_SRC="${ISO_SRC:-}"
 BIN_DST=/usr/local/bin/netlab-workstation
 LAUNCHER_DST=/usr/local/bin/netlab-workstation-launch
 PLUGINS_SYSTEM_DIR=/usr/local/share/netlab-workstation/plugins
@@ -45,6 +46,34 @@ if [[ ${EUID} -ne 0 ]]; then
   echo "Ejecuta este instalador con sudo." >&2
   exit 1
 fi
+
+# --- Utilidades tempranas ---------------------------------------------------
+
+# `true` si algo escucha en el puerto configurado en loopback.
+port_in_use() {
+  (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null
+}
+
+# Comprueba dependencias del entorno antes de instalar. Las obligatorias
+# abortan la instalación con un mensaje claro; iptables es necesario para el
+# NAT del uplink/router y se avisa si falta.
+check_dependencies() {
+  local missing=() cmd
+  for cmd in ip unshare nsenter qemu-system-x86_64 qemu-img; do
+    command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
+  done
+  if (( ${#missing[@]} > 0 )); then
+    echo "Faltan dependencias obligatorias: ${missing[*]}" >&2
+    echo "Instálalas (iproute2, util-linux, qemu) y vuelve a ejecutar el instalador." >&2
+    exit 1
+  fi
+  if ! command -v iptables >/dev/null 2>&1; then
+    echo "Aviso: no se encontró iptables; el NAT del uplink y de los routers netns no funcionará." >&2
+  fi
+  if ! command -v modprobe >/dev/null 2>&1; then
+    echo "Aviso: no se encontró modprobe; asegúrate de tener cargados bridge, tun, veth y 8021q." >&2
+  fi
+}
 
 # Desinstalación: elimina todos los artefactos de ambos modos y conserva los
 # datos de los laboratorios.
@@ -81,6 +110,8 @@ if [[ ! -x "$BIN_SRC" ]]; then
   echo "Compila primero con: cargo build --release" >&2
   exit 1
 fi
+
+check_dependencies
 
 # --- Elección del modo de instalación --------------------------------------
 
@@ -156,6 +187,14 @@ echo
 echo "Modo de instalación: $INSTALL_MODE"
 if [[ "$INSTALL_MODE" == servicio ]]; then
   echo "Inicio del servicio: $SERVICE_START"
+  # Si el puerto está ocupado por otro proceso (p. ej. un backend de
+  # desarrollo), el servicio entraría en bucle de reinicios. Si lo ocupa el
+  # propio servicio activo, el restart posterior lo liberará.
+  if port_in_use && ! systemctl is-active --quiet "$SERVICE.service"; then
+    echo "El puerto $PORT ya está en uso por otro proceso." >&2
+    echo "Detenlo antes de instalar o usa otro puerto: sudo PORT=8790 ./install.sh" >&2
+    exit 1
+  fi
 fi
 
 # --- Utilidades ------------------------------------------------------------
@@ -183,7 +222,7 @@ tun
 veth
 8021q
 EOF
-  for mod in bridge tun veth 8021q; do
+  for mod in bridge tun veth 8021q nf_nat iptable_nat; do
     modprobe "$mod" 2>/dev/null || true
   done
 }
@@ -299,6 +338,28 @@ add_dumpcap_group "$USER_NAME"
 
 install -d -o "$USER_NAME" -g "$USER_NAME" -m 0750 "$STATE_DIR"
 install -d -o "$USER_NAME" -g "$USER_NAME" -m 0750 "$STATE_DIR/labs"
+# Directorio por defecto para ISOs del laboratorio. La app lo usa
+# automáticamente si no hay settings.json (ver src/settings.rs).
+install -d -o "$USER_NAME" -g "$USER_NAME" -m 0750 "$STATE_DIR/isos"
+if [[ -n "$ISO_SRC" ]]; then
+  if [[ -d "$ISO_SRC" ]]; then
+    iso_files=()
+    for f in "$ISO_SRC"/*; do
+      [[ -f "$f" && "${f,,}" == *.iso ]] && iso_files+=("$f")
+    done
+  elif [[ -f "$ISO_SRC" ]]; then
+    iso_files=("$ISO_SRC")
+  else
+    echo "ISO_SRC no existe: $ISO_SRC" >&2
+    exit 1
+  fi
+  if (( ${#iso_files[@]} == 0 )); then
+    echo "Aviso: no se encontraron archivos *.iso en $ISO_SRC" >&2
+  fi
+  for f in "${iso_files[@]}"; do
+    install -o "$USER_NAME" -g "$USER_NAME" -m 0644 "$f" "$STATE_DIR/isos/"
+  done
+fi
 copy_plugins "$STATE_DIR/plugins" "$USER_NAME"
 
 # Uplink autorizado: el usuario netlab solo puede ejecutar el subcomando oculto
@@ -317,7 +378,10 @@ fi
 # Nota: NoNewPrivileges se deja desactivado a propósito porque el helper de
 # uplink se invoca con `sudo -n` (setuid root); el resto de la operación sigue
 # sin privilegios. ProtectSystem=strict y el usuario netlab limitan el daño.
-cat >"/etc/systemd/system/$SERVICE.service" <<EOF
+# Escribimos la unidad en un temporal y la instalamos solo si el heredoc se
+# expande sin errores: si algo falla nunca se trunca la unidad existente.
+UNIT_TMP="$(mktemp)"
+cat >"$UNIT_TMP" <<EOF
 [Unit]
 Description=NetLab Workstation (laboratorios de red aislados)
 After=network.target
@@ -335,25 +399,34 @@ NoNewPrivileges=no
 ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths=$STATE_DIR
+RuntimeDirectory=netlab-uplink
+RuntimeDirectoryMode=0755
 PrivateTmp=yes
 PrivateDevices=no
 RestrictSUIDSGID=yes
 LockPersonality=yes
 RestrictRealtime=yes
-ProtectKernelTunables=yes
+# ProtectKernelTunables debe quedar en no: el helper de uplink (y el router
+# netns del laboratorio) escriben net.ipv4.ip_forward en /proc/sys; con yes
+# esa escritura falla con Read-only file system incluso como root.
+ProtectKernelTunables=no
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-RestrictNamespaces=~user net mount
+# Sin tilde: es una lista de permitidos (con ~ sería de denegados). Los
+# laboratorios solo necesitan crear namespaces user, net y mnt.
+RestrictNamespaces=user net mnt
 SystemCallArchitectures=native
 UMask=0077
 
 [Install]
 WantedBy=multi-user.target
 EOF
+install -m 0644 "$UNIT_TMP" "/etc/systemd/system/$SERVICE.service"
+rm -f "$UNIT_TMP"
 
 if [[ "$SERVICE_START" == menu ]]; then
   # Sin habilitar al arranque: el lanzador del menú arranca el servicio a
@@ -397,12 +470,36 @@ else
   install_icon_and_menu "xdg-open http://127.0.0.1:$PORT/"
 fi
 
+if command -v systemd-analyze >/dev/null 2>&1; then
+  analyze_out="$(systemd-analyze verify "/etc/systemd/system/$SERVICE.service" 2>&1 || true)"
+  if [[ -n "$analyze_out" ]]; then
+    echo "$analyze_out" >&2
+  fi
+  if [[ "$analyze_out" == *"Failed to parse"* ]]; then
+    echo "La unidad systemd generada contiene opciones inválidas." >&2
+    exit 1
+  fi
+fi
+
 systemctl daemon-reload
 if [[ "$SERVICE_START" == menu ]]; then
   systemctl disable "$SERVICE.service" 2>/dev/null || true
-  systemctl start "$SERVICE.service"
 else
-  systemctl enable --now "$SERVICE.service"
+  systemctl enable "$SERVICE.service" >/dev/null
+fi
+# `restart` aplica también los cambios cuando se reinstala sobre un servicio
+# ya activo (no basta con `enable --now`).
+systemctl restart "$SERVICE.service"
+for _ in $(seq 1 50); do
+  if port_in_use; then
+    break
+  fi
+  sleep 0.2
+done
+if ! systemctl is-active --quiet "$SERVICE.service" || ! port_in_use; then
+  echo "El servicio no quedó activo en el puerto $PORT." >&2
+  systemctl status "$SERVICE.service" --no-pager >&2 || true
+  exit 1
 fi
 
 echo
@@ -414,6 +511,7 @@ fi
 echo "  UI:       http://127.0.0.1:$PORT"
 echo "  Menú:     NetLab Workstation (Desarrollo e Internet)"
 echo "  Estado:   $STATE_DIR"
+echo "  ISOs:     $STATE_DIR/isos (copia aquí tus *.iso)"
 echo "  Servicio: systemctl status $SERVICE"
 echo "  Logs:     journalctl -u $SERVICE -f"
 echo
