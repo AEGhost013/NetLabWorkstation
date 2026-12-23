@@ -1,6 +1,6 @@
 //! Routers ligeros en netns anidado: creación, puertos, forwarding y NAT.
 
-use super::logical::*;
+use super::logical_model::*;
 use super::netns::*;
 use super::qemu::*;
 use super::terminal::*;

@@ -14,6 +14,7 @@
 
 mod l2;
 mod logical;
+mod logical_model;
 mod netns;
 mod qemu;
 mod routers;
