@@ -50,9 +50,12 @@ Estructura del frontend nativo (`src/native/`):
 
 - `mod.rs`: arranque del backend embebido o conexión a un `serve` existente; registra `term_emu`, `vnc` y submódulos.
 - `api.rs`: **solo** reexporta `crate::client` y helpers tipados; no dupliques aquí HTTP, token ni validaciones.
-- `app/`: `mod.rs` (reexportaciones), `state.rs` (`NativeApp`, `View`, `Msg`, formularios y sesión),
-  `tasks.rs` (hilos y polling), `update.rs` (mensajes, selección de lab y acciones),
-  `format.rs` (etiquetas/tamaños/rutas/colores) y `ui.rs` (bucle `eframe::App`, navegación y toasts).
+- `app/`: `mod.rs` (reexportaciones), `state.rs` (`NativeApp`, navegación, paneles, formularios y sesión),
+  `tasks.rs` (hilos, polling y acciones masivas existentes), `update.rs` (mensajes y selección de lab),
+  `format.rs` (etiquetas/tamaños/rutas/colores), `ui.rs` (bucle eframe y diálogos) y
+  `shell.rs` (composición de paneles y atajos). La presentación se divide en
+  `menu_bar.rs`, `ribbon.rs`, `welcome.rs`, `explorer.rs`, `inspector.rs`,
+  `bottom_drawer.rs` y `status_bar.rs`.
 - `views/`: un archivo por vista registrado en `mod.rs` — `hood.rs` («Bajo el capó»),
   `machines.rs`, `network.rs`, `terminal.rs`, `audit.rs`, `plugins.rs` y `settings.rs`.
 - `dialogs/`: un archivo por familia (`lab.rs`, `vm.rs`, `node.rs`, `network.rs`,

@@ -39,6 +39,36 @@ impl NativeApp {
         self.spawn_task(|c| Msg::Labs(c.list_labs()));
     }
 
+    pub(in crate::native) fn refresh_welcome_summaries(&mut self) {
+        let ids: Vec<String> = self
+            .labs
+            .iter()
+            .filter(|lab| {
+                lab.alive
+                    && !self.lab_card_summaries.contains_key(&lab.id)
+                    && !self.lab_card_errors.contains_key(&lab.id)
+                    && !self.lab_card_summaries_inflight.contains(&lab.id)
+            })
+            .map(|lab| lab.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        for lab_id in &ids {
+            self.lab_card_summaries_inflight.insert(lab_id.clone());
+        }
+        let client = self.client.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            for lab_id in ids {
+                let result = client
+                    .lab_state(&lab_id)
+                    .map(|state| (state.vms.len(), state.bridges.len()));
+                let _ = tx.send(Msg::LabCardSummary { lab_id, result });
+            }
+        });
+    }
+
     pub(in crate::native) fn refresh_state(&mut self) {
         if self.state_inflight || self.drag_node.is_some() {
             return;
@@ -85,5 +115,38 @@ impl NativeApp {
             return;
         };
         self.spawn_task(move |c| Msg::TopoSnaps(c.topology_snapshots(&id)));
+    }
+
+    pub(in crate::native) fn run_all_vms(&mut self, action: &'static str) {
+        let (Some(lab_id), Some(lab)) = (self.current_lab.clone(), self.lab_state.as_ref()) else {
+            return;
+        };
+        let vms: Vec<String> = lab
+            .vms
+            .iter()
+            .filter(|vm| {
+                if action == "start" {
+                    vm.state != "running"
+                } else {
+                    vm.state == "running"
+                }
+            })
+            .map(|vm| vm.name.clone())
+            .collect();
+        if vms.is_empty() {
+            self.toast("No hay máquinas virtuales que requieran esa acción", false);
+            return;
+        }
+        let verb = if action == "start" {
+            "Iniciar todas las VMs"
+        } else {
+            "Detener todas las VMs"
+        };
+        self.spawn_action(verb, move |client| {
+            for vm in &vms {
+                client.vm_action(&lab_id, vm, action)?;
+            }
+            Ok(format!("{} VM(s)", vms.len()))
+        });
     }
 }

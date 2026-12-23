@@ -8,7 +8,7 @@
 //! Tab, Ctrl+tecla y pegado).
 
 use crate::native::api::enc;
-use crate::native::app::{NativeApp, TermCmd, TerminalSession};
+use crate::native::app::{DrawerTab, NativeApp, TermCmd, TerminalSession};
 use crate::native::term_emu::TermEmu;
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -119,7 +119,8 @@ impl NativeApp {
         };
         let path = format!("/ws/labs/{}/shell", enc(&id));
         self.open_terminal(ctx, path, format!("Shell del laboratorio · {id}"));
-        self.view = crate::native::app::View::Terminal;
+        self.drawer_tab = DrawerTab::Terminal;
+        self.bottom_drawer_visible = true;
     }
 
     /// Abre el shell de un router netns del laboratorio actual.
@@ -129,7 +130,8 @@ impl NativeApp {
         };
         let path = format!("/ws/labs/{}/routers/{}/shell", enc(&id), enc(router));
         self.open_terminal(ctx, path, format!("Shell del router · {router}"));
-        self.view = crate::native::app::View::Terminal;
+        self.drawer_tab = DrawerTab::Terminal;
+        self.bottom_drawer_visible = true;
     }
 
     /// Abre el shell del host (requiere confirmación explícita en la UI).
@@ -139,7 +141,8 @@ impl NativeApp {
             "/ws/host/shell?confirm=host".into(),
             "Shell del host".into(),
         );
-        self.view = crate::native::app::View::Terminal;
+        self.drawer_tab = DrawerTab::Terminal;
+        self.bottom_drawer_visible = true;
     }
 
     /// Abre la consola serial WebSocket de una VM en marcha.
@@ -149,7 +152,8 @@ impl NativeApp {
         };
         let path = format!("/ws/labs/{}/vms/{}/serial", enc(&id), enc(vm));
         self.open_terminal(ctx, path, format!("Consola serial · {vm}"));
-        self.view = crate::native::app::View::Terminal;
+        self.drawer_tab = DrawerTab::Terminal;
+        self.bottom_drawer_visible = true;
     }
 }
 

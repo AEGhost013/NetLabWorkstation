@@ -6,15 +6,24 @@
 //! activa). Las acciones destructivas pasan siempre por un diálogo de
 //! confirmación.
 //!
-//! El módulo se divide por áreas: `state` (tipos y estado), `tasks` (hilos y
-//! polling), `update` (mensajes y confirmaciones), `format` (etiquetas y
-//! formatos puros) y `ui` (bucle eframe y apertura de formularios).
+//! El módulo se divide por áreas: `state` (tipos y navegación), `tasks` (hilos y
+//! polling), `update` (mensajes), `format` (etiquetas y formatos), `shell`
+//! (composición y atajos), módulos de presentación de cada panel, y `ui`
+//! (bucle eframe, toasts y apertura de formularios).
 
+mod bottom_drawer;
+mod explorer;
 mod format;
+mod inspector;
+mod menu_bar;
+mod ribbon;
+mod shell;
 mod state;
+mod status_bar;
 mod tasks;
 mod ui;
 mod update;
+mod welcome;
 
 pub(super) use format::*;
 pub(super) use state::*;

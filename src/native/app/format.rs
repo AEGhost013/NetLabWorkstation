@@ -3,7 +3,8 @@
 use crate::protocol::{NodeBackend, NodeKind};
 use eframe::egui;
 
-pub(in crate::native) const OK_COLOR: egui::Color32 = egui::Color32::from_rgb(52, 211, 153);
+pub(in crate::native) const OK_COLOR: egui::Color32 = egui::Color32::from_rgb(56, 189, 248);
+pub(in crate::native) const RUNNING_COLOR: egui::Color32 = egui::Color32::from_rgb(34, 197, 94);
 pub(in crate::native) const ERR_COLOR: egui::Color32 = egui::Color32::from_rgb(248, 113, 113);
 pub(in crate::native) const WARN_COLOR: egui::Color32 = egui::Color32::from_rgb(251, 191, 36);
 pub(in crate::native) const MUTED: egui::Color32 = egui::Color32::from_rgb(148, 163, 184);
@@ -129,5 +130,11 @@ mod tests {
         assert_eq!(kind_label(NodeKind::Router), "Router");
         assert_eq!(backend_label(NodeBackend::Netns), "Netns Linux");
         assert_eq!(backend_label(NodeBackend::Uplink), "Uplink autorizado");
+    }
+
+    #[test]
+    fn verde_se_reserva_para_estados_activos() {
+        assert_eq!(RUNNING_COLOR, egui::Color32::from_rgb(34, 197, 94));
+        assert_ne!(OK_COLOR, RUNNING_COLOR);
     }
 }

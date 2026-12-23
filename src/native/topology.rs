@@ -3,10 +3,9 @@
 //! Dibuja nodos, puertos y cables sobre un lienzo egui con zoom/arrastre.
 //! Arrastrar un nodo actualiza su posición y la guarda con `POST /layout`;
 //! hacer clic en dos puertos los conecta con `POST /cables`; el inspector
-//! lateral muestra detalles, permite añadir/quitar puertos, abrir el shell o
-//! configuración de routers netns y eliminar nodos/cables con confirmación.
+//! El inspector de la shell muestra detalles y acciones; las interacciones del
+//! lienzo solo despachan las operaciones existentes del laboratorio.
 
-use crate::native::api::enc;
 use crate::native::app::*;
 use crate::protocol::*;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
@@ -18,7 +17,7 @@ const HALF_H: f32 = NODE_H / 2.0;
 
 fn node_color(kind: NodeKind) -> Color32 {
     match kind {
-        NodeKind::Equipment => Color32::from_rgb(52, 211, 153),
+        NodeKind::Equipment => Color32::from_rgb(100, 116, 139),
         NodeKind::Router => Color32::from_rgb(129, 140, 248),
         NodeKind::Switch => Color32::from_rgb(56, 189, 248),
         NodeKind::Internet => Color32::from_rgb(251, 191, 36),
@@ -63,6 +62,76 @@ fn point_segment_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
     let proj = a + ab * t;
     (p - proj).length()
+}
+
+fn cable_curve(a: Pos2, b: Pos2, zoom: f32) -> [Pos2; 4] {
+    let tangent =
+        ((b.y - a.y).abs() * 0.35 + (b.x - a.x).abs() * 0.08).clamp(24.0 * zoom, 128.0 * zoom);
+    [
+        a,
+        a + Vec2::new(0.0, tangent),
+        b + Vec2::new(0.0, tangent),
+        b,
+    ]
+}
+
+fn cubic_point(points: [Pos2; 4], t: f32) -> Pos2 {
+    let u = 1.0 - t;
+    let a = u * u * u;
+    let b = 3.0 * u * u * t;
+    let c = 3.0 * u * t * t;
+    let d = t * t * t;
+    Pos2::new(
+        points[0].x * a + points[1].x * b + points[2].x * c + points[3].x * d,
+        points[0].y * a + points[1].y * b + points[2].y * c + points[3].y * d,
+    )
+}
+
+fn cubic_polyline(points: [Pos2; 4], steps: usize) -> Vec<Pos2> {
+    (0..=steps)
+        .map(|step| cubic_point(points, step as f32 / steps.max(1) as f32))
+        .collect()
+}
+
+fn point_cubic_distance(point: Pos2, curve: [Pos2; 4]) -> f32 {
+    cubic_polyline(curve, 24)
+        .windows(2)
+        .map(|segment| point_segment_distance(point, segment[0], segment[1]))
+        .fold(f32::INFINITY, f32::min)
+}
+
+fn node_is_up(node: &LogicalNode, lab: &LabState) -> bool {
+    node.backend == NodeBackend::Vm
+        && lab
+            .vms
+            .iter()
+            .any(|vm| vm.name == node.ref_name && vm.state == "running")
+}
+
+fn cable_is_up(cable: &LogicalCable, lab: &LabState) -> bool {
+    let endpoints_up = [&cable.a.node, &cable.b.node].into_iter().all(|node_id| {
+        lab.logical
+            .nodes
+            .iter()
+            .find(|node| &node.id == node_id)
+            .is_some_and(|node| {
+                if node.backend == NodeBackend::Vm {
+                    node_is_up(node, lab)
+                } else {
+                    matches!(node.status.as_str(), "running" | "up")
+                }
+            })
+    });
+    let interfaces_up = [&cable.if_a, &cable.if_b]
+        .into_iter()
+        .flatten()
+        .all(|name| {
+            lab.interfaces
+                .iter()
+                .find(|iface| &iface.name == name)
+                .is_some_and(|iface| iface.state == "up")
+        });
+    endpoints_up && interfaces_up
 }
 
 fn world_positions(lab: &LabState) -> HashMap<String, Pos2> {
@@ -110,36 +179,21 @@ impl NativeApp {
         let Some(lab) = self.lab_state.clone() else {
             return;
         };
-        egui::Panel::right("topology-inspector")
-            .resizable(true)
-            .default_size(330.0)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.topology_inspector(ui, &lab);
-                });
-            });
 
         ui.horizontal(|ui| {
             ui.heading("Topología lógica");
             ui.separator();
-            if ui.button("+ Nuevo nodo").clicked() {
-                self.open_node_form();
-            }
             if ui.button("−").on_hover_text("Alejar").clicked() {
                 self.topo_zoom = (self.topo_zoom * 0.85).max(0.4);
             }
             if ui.button("+").on_hover_text("Acercar").clicked() {
                 self.topo_zoom = (self.topo_zoom * 1.15).min(2.4);
             }
-            if ui.button("⌖").on_hover_text("Centrar").clicked() {
+            if ui.button("Centrar").clicked() {
                 self.topo_zoom = 1.0;
                 self.topo_pan = Vec2::ZERO;
             }
-            if ui
-                .button("⟲")
-                .on_hover_text("Restablecer disposición")
-                .clicked()
-            {
+            if ui.button("Restablecer disposición").clicked() {
                 let mut positions: HashMap<String, Position> = HashMap::new();
                 if let Some(state) = &mut self.lab_state {
                     for (i, node) in state.logical.nodes.iter_mut().enumerate() {
@@ -292,7 +346,7 @@ impl NativeApp {
                             let pa = port_screen(&lab, &geoms, &cable.a);
                             let pb = port_screen(&lab, &geoms, &cable.b);
                             if let (Some(a), Some(b)) = (pa, pb) {
-                                if point_segment_distance(ptr, a, b) <= 9.0 {
+                                if point_cubic_distance(ptr, cable_curve(a, b, zoom)) <= 9.0 {
                                     hit_cable = Some(cable.id.clone());
                                     break;
                                 }
@@ -301,6 +355,7 @@ impl NativeApp {
                         if let Some(cable_id) = hit_cable {
                             self.selected_cable = Some(cable_id);
                             self.selected_node = None;
+                            self.hood_selected = None;
                             self.drag_node = None;
                         } else {
                             let mut hit_node = None;
@@ -315,6 +370,7 @@ impl NativeApp {
                             if let Some(node) = hit_node {
                                 self.selected_node = Some(node.id.clone());
                                 self.selected_cable = None;
+                                self.hood_selected = None;
                                 if let Some(world) = worlds.get(&node.id) {
                                     let ptr_world = screen_to_world(rect, pan, zoom, ptr);
                                     self.drag_node = Some((node.id.clone(), ptr_world - *world));
@@ -323,6 +379,7 @@ impl NativeApp {
                             } else {
                                 self.selected_node = None;
                                 self.selected_cable = None;
+                                self.hood_selected = None;
                             }
                         }
                     }
@@ -417,14 +474,22 @@ impl NativeApp {
             let pb = port_screen(&lab, &geoms, &cable.b);
             if let (Some(a), Some(b)) = (pa, pb) {
                 let selected = self.selected_cable.as_deref() == Some(cable.id.as_str());
+                let active = cable_is_up(cable, &lab);
+                let curve = cable_curve(a, b, zoom);
                 let color = if selected {
                     WARN_COLOR
+                } else if active {
+                    RUNNING_COLOR
                 } else {
-                    Color32::from_rgb(56, 189, 248)
+                    Color32::from_rgb(100, 116, 139)
                 };
-                painter.line_segment([a, b], Stroke::new(if selected { 3.0 } else { 2.0 }, color));
-                let mid = Pos2::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
-                painter.circle_filled(mid, 3.5, color);
+                painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                    curve,
+                    false,
+                    Color32::TRANSPARENT,
+                    Stroke::new(if selected { 3.0 } else { 2.0 }, color),
+                ));
+                painter.circle_filled(cubic_point(curve, 0.5), 3.5, color);
             }
         }
 
@@ -433,32 +498,125 @@ impl NativeApp {
             let Some(g) = geoms.get(&node.id) else {
                 continue;
             };
+            let node_response = ui.interact(
+                g.rect,
+                ui.make_persistent_id(("topology-node-context", &lab.lab_id, &node.id)),
+                Sense::hover(),
+            );
+            node_response.context_menu(|ui| {
+                if ui.button("Inspeccionar").clicked() {
+                    self.selected_node = Some(node.id.clone());
+                    self.selected_cable = None;
+                    self.hood_selected = None;
+                    ui.close();
+                }
+                ui.separator();
+                if node.backend == NodeBackend::Vm {
+                    if let Some(vm) = lab.vms.iter().find(|vm| vm.name == node.ref_name) {
+                        let running = vm.state == "running";
+                        if ui
+                            .button(if running { "Detener VM" } else { "Iniciar VM" })
+                            .clicked()
+                        {
+                            if let Some(lab_id) = self.current_lab.clone() {
+                                let vm_name = vm.name.clone();
+                                let action = if running { "stop" } else { "start" };
+                                self.spawn_action(
+                                    if running { "Detener VM" } else { "Iniciar VM" },
+                                    move |client| {
+                                        client.vm_action(&lab_id, &vm_name, action)?;
+                                        Ok(vm_name)
+                                    },
+                                );
+                            }
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(running, egui::Button::new("Abrir terminal"))
+                            .clicked()
+                        {
+                            let ctx = ui.ctx().clone();
+                            self.open_vm_serial_ws(&ctx, &vm.name);
+                            ui.close();
+                        }
+                    }
+                } else if node.backend == NodeBackend::Netns
+                    && ui.button("Abrir terminal").clicked()
+                {
+                    let ctx = ui.ctx().clone();
+                    self.open_router_shell(&ctx, &node.ref_name);
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Eliminar nodo…").clicked() {
+                    if let Some(lab_id) = self.current_lab.clone() {
+                        self.confirm_action(ConfirmAction::DeleteNode {
+                            lab: lab_id,
+                            node: node.id.clone(),
+                            name: node.name.clone(),
+                        });
+                    }
+                    ui.close();
+                }
+            });
+
             let selected = self.selected_node.as_deref() == Some(node.id.as_str());
             let accent = node_color(node.kind);
+            let active = node_is_up(node, &lab);
+            let is_vm = node.backend == NodeBackend::Vm;
+            let node_error = node.status == "error" || node.error.is_some();
             let corner = egui::CornerRadius::same((10.0 * zoom).clamp(4.0, 14.0) as u8);
-            painter.rect_filled(g.rect, corner, Color32::from_rgb(15, 28, 48));
+            painter.rect_filled(
+                g.rect,
+                corner,
+                if is_vm && !active {
+                    Color32::from_rgb(12, 18, 30)
+                } else {
+                    Color32::from_rgb(15, 28, 48)
+                },
+            );
             painter.rect_stroke(
                 g.rect,
                 corner,
                 Stroke::new(
                     if selected { 2.5 } else { 1.2 },
-                    if selected { WARN_COLOR } else { accent },
+                    if selected {
+                        WARN_COLOR
+                    } else if active {
+                        RUNNING_COLOR
+                    } else if is_vm {
+                        MUTED
+                    } else {
+                        accent
+                    },
                 ),
                 egui::StrokeKind::Inside,
             );
-            // Franja de color superior.
+            let status_color = if node_error {
+                ERR_COLOR
+            } else if active {
+                RUNNING_COLOR
+            } else if is_vm {
+                MUTED
+            } else {
+                accent
+            };
             let strip = Rect::from_min_max(
                 g.rect.min,
                 Pos2::new(g.rect.max.x, g.rect.min.y + 4.0 * zoom.max(0.6)),
             );
-            painter.rect_filled(strip, corner, accent);
+            painter.rect_filled(strip, corner, status_color);
             let text_size = (14.0 * zoom).clamp(9.0, 20.0);
             painter.text(
                 Pos2::new(g.rect.center().x, g.rect.min.y + 24.0 * zoom),
                 egui::Align2::CENTER_CENTER,
                 &node.name,
                 FontId::proportional(text_size),
-                Color32::WHITE,
+                if is_vm && !active {
+                    MUTED
+                } else {
+                    Color32::WHITE
+                },
             );
             painter.text(
                 Pos2::new(g.rect.center().x, g.rect.min.y + 43.0 * zoom),
@@ -477,12 +635,21 @@ impl NativeApp {
                     4.0,
                     ERR_COLOR,
                 );
+            } else if is_vm && !active {
+                painter.text(
+                    Pos2::new(g.rect.max.x - 7.0, g.rect.min.y + 12.0),
+                    egui::Align2::RIGHT_CENTER,
+                    "OFF",
+                    FontId::proportional((9.0 * zoom).clamp(7.0, 11.0)),
+                    MUTED,
+                );
             }
             // Puertos.
             for (i, (port_id, pos)) in g.ports.iter().enumerate() {
-                let cable = lab.logical.cables.iter().find(|c| {
-                    (c.a.node == node.id && c.a.port == *port_id)
-                        || (c.b.node == node.id && c.b.port == *port_id)
+                let connected_up = lab.logical.cables.iter().any(|cable| {
+                    ((cable.a.node == node.id && cable.a.port == *port_id)
+                        || (cable.b.node == node.id && cable.b.port == *port_id))
+                        && cable_is_up(cable, &lab)
                 });
                 let picking = self
                     .port_pick
@@ -491,10 +658,10 @@ impl NativeApp {
                     .unwrap_or(false);
                 let color = if picking {
                     WARN_COLOR
-                } else if cable.is_some() {
-                    OK_COLOR
+                } else if connected_up {
+                    RUNNING_COLOR
                 } else {
-                    Color32::from_rgb(100, 116, 139)
+                    MUTED
                 };
                 painter.circle_filled(*pos, 6.0 * zoom.max(0.7), Color32::from_rgb(8, 13, 24));
                 painter.circle_stroke(*pos, 6.0 * zoom.max(0.7), Stroke::new(2.0, color));
@@ -563,7 +730,7 @@ impl NativeApp {
         }
     }
 
-    fn topology_inspector(&mut self, ui: &mut egui::Ui, lab: &LabState) {
+    pub(in crate::native) fn topology_inspector(&mut self, ui: &mut egui::Ui, lab: &LabState) {
         ui.heading("Inspector");
         ui.separator();
         if let Some(cable_id) = self.selected_cable.clone() {
@@ -803,6 +970,7 @@ impl NativeApp {
             if ui.button(&node.name).clicked() {
                 self.selected_node = Some(node.id.clone());
                 self.selected_cable = None;
+                self.hood_selected = None;
             }
         }
         if !lab.logical.cables.is_empty() {
@@ -816,10 +984,10 @@ impl NativeApp {
                 if ui.button(label).clicked() {
                     self.selected_cable = Some(cable.id.clone());
                     self.selected_node = None;
+                    self.hood_selected = None;
                 }
             }
         }
-        let _ = enc;
     }
 }
 
@@ -830,10 +998,83 @@ fn port_screen(
 ) -> Option<Pos2> {
     let geom = geoms.get(&endpoint.node)?;
     if endpoint.port.is_empty() {
-        return Some(geom.rect.center());
+        return Some(Pos2::new(geom.rect.center().x, geom.rect.max.y));
     }
     geom.ports
         .iter()
         .find(|(id, _)| *id == endpoint.port)
         .map(|(_, pos)| *pos)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curva_de_cable_ancla_en_puertos_y_sale_perpendicular() {
+        let a = Pos2::new(20.0, 30.0);
+        let b = Pos2::new(120.0, 90.0);
+        let curve = cable_curve(a, b, 1.0);
+        assert_eq!(curve[0], a);
+        assert_eq!(curve[3], b);
+        assert_eq!(curve[1].x, a.x);
+        assert_eq!(curve[2].x, b.x);
+        assert!(curve[1].y > a.y);
+        assert!(curve[2].y > b.y);
+    }
+
+    #[test]
+    fn geometria_de_puertos_coincide_con_el_borde_inferior_del_nodo() {
+        let node = LogicalNode {
+            id: "n1".into(),
+            name: "Nodo".into(),
+            kind: NodeKind::default(),
+            backend: NodeBackend::default(),
+            subtype: String::new(),
+            ref_name: String::new(),
+            x: 0.0,
+            y: 0.0,
+            ports: vec![
+                LogicalPort {
+                    id: "p1".into(),
+                    ..Default::default()
+                },
+                LogicalPort {
+                    id: "p2".into(),
+                    ..Default::default()
+                },
+            ],
+            router: None,
+            status: String::new(),
+            error: None,
+        };
+        let geom = node_geom(
+            &node,
+            Pos2::new(200.0, 120.0),
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)),
+            Vec2::ZERO,
+            1.0,
+        );
+
+        assert_eq!(geom.ports.len(), 2);
+        assert!(geom
+            .ports
+            .iter()
+            .all(|(_, position)| position.y == geom.rect.max.y));
+    }
+
+    #[test]
+    fn hit_testing_usa_la_curva_y_el_tipo_no_se_confunde_con_estado() {
+        let curve = cable_curve(Pos2::new(0.0, 0.0), Pos2::new(100.0, 0.0), 1.0);
+        let middle = cubic_point(curve, 0.5);
+        assert!(point_cubic_distance(middle, curve) < 1.0);
+        for kind in [
+            NodeKind::Equipment,
+            NodeKind::Router,
+            NodeKind::Switch,
+            NodeKind::Internet,
+        ] {
+            assert_ne!(node_color(kind), RUNNING_COLOR);
+        }
+    }
 }

@@ -57,7 +57,13 @@ impl NativeApp {
                             let reqs: Vec<String> = plugin
                                 .requirements
                                 .iter()
-                                .map(|r| format!("{} {}", r.name, if r.found { "✔" } else { "✖" }))
+                                .map(|requirement| {
+                                    format!(
+                                        "{}: {}",
+                                        requirement.name,
+                                        if requirement.found { "OK" } else { "Falta" }
+                                    )
+                                })
                                 .collect();
                             ui.label(
                                 egui::RichText::new(format!("Requisitos: {}", reqs.join(" · ")))

@@ -152,15 +152,6 @@ impl NativeApp {
         let Some(lab) = self.lab_state.clone() else {
             return;
         };
-        egui::Panel::right("hood-inspector")
-            .resizable(true)
-            .default_size(330.0)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.hood_inspector(ui, &lab);
-                });
-            });
-
         ui.horizontal(|ui| {
             ui.heading("Bajo el capó");
             ui.separator();
@@ -188,15 +179,11 @@ impl NativeApp {
             if ui.button("+").on_hover_text("Acercar").clicked() {
                 self.hood_zoom = (self.hood_zoom * 1.15).min(2.4);
             }
-            if ui.button("⌖").on_hover_text("Centrar").clicked() {
+            if ui.button("Centrar").clicked() {
                 self.hood_zoom = 1.0;
                 self.hood_pan = Vec2::ZERO;
             }
-            if ui
-                .button("⟲")
-                .on_hover_text("Restablecer disposición guardada")
-                .clicked()
-            {
+            if ui.button("Restablecer disposición").clicked() {
                 self.hood_positions.clear();
                 self.hood_zoom = 1.0;
                 self.hood_pan = Vec2::ZERO;
@@ -322,6 +309,8 @@ impl NativeApp {
                     if let Some(hit) = picked {
                         let key = format!("{}:{}", hit.kind, hit.name);
                         self.hood_selected = Some((hit.kind.to_string(), hit.name.clone()));
+                        self.selected_node = None;
+                        self.selected_cable = None;
                         if let Some(pos) = worlds.get(&key).copied() {
                             self.hood_drag = Some((key, world - pos));
                             self.hood_drag_moved = false;
@@ -439,7 +428,7 @@ impl NativeApp {
                 .map(|(k, n)| k == kind && n == name)
                 .unwrap_or(false)
         };
-        let line_color = Color32::from_rgb(52, 211, 153);
+        let line_color = RUNNING_COLOR;
         let muted_line = Color32::from_rgb(71, 85, 105);
         let hot_line = Color32::from_rgb(251, 191, 36);
 
@@ -466,7 +455,11 @@ impl NativeApp {
                 };
                 bp.x += (i as f32 - (nics.len().saturating_sub(1)) as f32 / 2.0) * 14.0 * zoom;
                 let hot = selected("vm", &vm.name) || selected("bridge", bridge);
-                let live = vm.state == "running";
+                let live = vm.state == "running"
+                    && lab
+                        .bridges
+                        .iter()
+                        .any(|candidate| candidate.name == *bridge && candidate.state == "up");
                 let color = if hot {
                     hot_line
                 } else if live {
@@ -489,11 +482,22 @@ impl NativeApp {
                 continue;
             };
             let hot = selected("iface", &iface.name) || selected("bridge", master);
+            let active = iface.state == "up"
+                && lab
+                    .bridges
+                    .iter()
+                    .any(|bridge| bridge.name == *master && bridge.state == "up");
             painter.line_segment(
                 [ip, mp],
                 Stroke::new(
                     if hot { 2.5 } else { 1.8 },
-                    if hot { hot_line } else { muted_line },
+                    if hot {
+                        hot_line
+                    } else if active {
+                        line_color
+                    } else {
+                        muted_line
+                    },
                 ),
             );
         }
@@ -548,7 +552,7 @@ impl NativeApp {
                 Pos2::new(r.max.x - 11.0, r.min.y + 11.0),
                 3.5,
                 if bridge.state == "up" {
-                    OK_COLOR
+                    RUNNING_COLOR
                 } else {
                     MUTED
                 },
@@ -563,7 +567,11 @@ impl NativeApp {
             let center = world_to_screen(rect, pan, zoom, *world);
             let r = Rect::from_center_size(center, Vec2::new(VM_W * zoom, VM_H * zoom));
             let sel = selected("vm", &vm.name);
-            let accent = Color32::from_rgb(52, 211, 153);
+            let accent = if vm.state == "running" {
+                RUNNING_COLOR
+            } else {
+                MUTED
+            };
             let corner = egui::CornerRadius::same((11.0 * zoom).clamp(4.0, 14.0) as u8);
             painter.rect_filled(r, corner, Color32::from_rgb(15, 28, 48));
             painter.rect_stroke(
@@ -610,11 +618,21 @@ impl NativeApp {
                 MUTED,
             );
             let status_color = match vm.state.as_str() {
-                "running" => OK_COLOR,
+                "running" => RUNNING_COLOR,
                 "error" => ERR_COLOR,
                 _ => MUTED,
             };
-            painter.circle_filled(Pos2::new(r.max.x - 11.0, r.min.y + 11.0), 3.5, status_color);
+            if matches!(vm.state.as_str(), "running" | "error") {
+                painter.circle_filled(Pos2::new(r.max.x - 11.0, r.min.y + 11.0), 3.5, status_color);
+            } else {
+                paint_text(
+                    Pos2::new(r.max.x - 6.0, r.min.y + 11.0),
+                    egui::Align2::RIGHT_CENTER,
+                    "OFF",
+                    (8.0 * zoom).clamp(6.0, 9.0),
+                    MUTED,
+                );
+            }
         }
 
         // Interfaces extra (veth, VLAN, taps no asociados...).
@@ -671,7 +689,7 @@ impl NativeApp {
         }
     }
 
-    fn hood_inspector(&mut self, ui: &mut egui::Ui, lab: &LabState) {
+    pub(in crate::native) fn hood_inspector(&mut self, ui: &mut egui::Ui, lab: &LabState) {
         ui.heading("Inspector · Bajo el capó");
         ui.separator();
         let Some((kind, name)) = self.hood_selected.clone() else {
@@ -700,7 +718,7 @@ impl NativeApp {
         ui.label(
             egui::RichText::new(format!("Máquina virtual · {}", state_label(&vm.state))).color(
                 match vm.state.as_str() {
-                    "running" => OK_COLOR,
+                    "running" => RUNNING_COLOR,
                     "error" => ERR_COLOR,
                     _ => MUTED,
                 },
@@ -910,7 +928,7 @@ impl NativeApp {
         ui.label(
             egui::RichText::new(format!("Bridge L2 · {}", state_label(&bridge.state))).color(
                 if bridge.state == "up" {
-                    OK_COLOR
+                    RUNNING_COLOR
                 } else {
                     MUTED
                 },
@@ -992,8 +1010,13 @@ impl NativeApp {
         };
         ui.heading(&iface.name);
         ui.label(
-            egui::RichText::new(format!("Interfaz · {}", iface.kind))
-                .color(if iface.state == "up" { OK_COLOR } else { MUTED }),
+            egui::RichText::new(format!("Interfaz · {}", iface.kind)).color(
+                if iface.state == "up" {
+                    RUNNING_COLOR
+                } else {
+                    MUTED
+                },
+            ),
         );
         egui::Grid::new("hood-iface-kv")
             .num_columns(2)

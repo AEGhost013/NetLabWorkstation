@@ -26,6 +26,12 @@ impl NativeApp {
             self.export_path = default_export;
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading(if self.view == View::Resources {
+                "Recursos"
+            } else {
+                "Ajustes"
+            });
+            ui.separator();
             ui.heading("Preflight del entorno");
             if ui.button("Ejecutar comprobaciones").clicked() {
                 self.refresh_preflight();
