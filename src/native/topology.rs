@@ -1,0 +1,826 @@
+//! Vista de topología lógica interactiva del frontend nativo.
+//!
+//! Dibuja nodos, puertos y cables sobre un lienzo egui con zoom/arrastre.
+//! Arrastrar un nodo actualiza su posición y la guarda con `POST /layout`;
+//! hacer clic en dos puertos los conecta con `POST /cables`; el inspector
+//! lateral muestra detalles, permite añadir/quitar puertos, abrir el shell o
+//! configuración de routers netns y eliminar nodos/cables con confirmación.
+
+use crate::native::api::enc;
+use crate::native::app::*;
+use crate::protocol::*;
+use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use std::collections::HashMap;
+
+const NODE_W: f32 = 156.0;
+const NODE_H: f32 = 68.0;
+const HALF_H: f32 = NODE_H / 2.0;
+
+fn node_color(kind: NodeKind) -> Color32 {
+    match kind {
+        NodeKind::Equipment => Color32::from_rgb(52, 211, 153),
+        NodeKind::Router => Color32::from_rgb(129, 140, 248),
+        NodeKind::Switch => Color32::from_rgb(56, 189, 248),
+        NodeKind::Internet => Color32::from_rgb(251, 191, 36),
+    }
+}
+
+fn fallback_pos(index: usize) -> Pos2 {
+    let col = index % 3;
+    let row = index / 3;
+    Pos2::new(190.0 + col as f32 * 260.0, 130.0 + row as f32 * 190.0)
+}
+
+fn port_offset(port_count: usize, index: usize) -> f32 {
+    let n = port_count.max(1);
+    if n <= 1 {
+        return 0.0;
+    }
+    let span = ((n - 1) as f32 * 18.0).min(124.0);
+    -span / 2.0 + span * (index.min(n - 1) as f32) / ((n - 1) as f32)
+}
+
+fn world_to_screen(rect: Rect, pan: Vec2, zoom: f32, world: Pos2) -> Pos2 {
+    Pos2::new(
+        rect.min.x + pan.x + world.x * zoom,
+        rect.min.y + pan.y + world.y * zoom,
+    )
+}
+
+fn screen_to_world(rect: Rect, pan: Vec2, zoom: f32, screen: Pos2) -> Pos2 {
+    Pos2::new(
+        (screen.x - rect.min.x - pan.x) / zoom,
+        (screen.y - rect.min.y - pan.y) / zoom,
+    )
+}
+
+fn point_segment_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let len2 = ab.length_sq();
+    if len2 <= f32::EPSILON {
+        return (p - a).length();
+    }
+    let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+    let proj = a + ab * t;
+    (p - proj).length()
+}
+
+fn world_positions(lab: &LabState) -> HashMap<String, Pos2> {
+    lab.logical
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, node)| {
+            let p = if node.x == 0.0 && node.y == 0.0 {
+                fallback_pos(i)
+            } else {
+                Pos2::new(node.x as f32, node.y as f32)
+            };
+            (node.id.clone(), p)
+        })
+        .collect()
+}
+
+struct NodeGeom {
+    rect: Rect,
+    ports: Vec<(String, Pos2)>,
+}
+
+fn node_geom(node: &LogicalNode, world: Pos2, rect: Rect, pan: Vec2, zoom: f32) -> NodeGeom {
+    let center = world_to_screen(rect, pan, zoom, world);
+    let node_rect = Rect::from_center_size(center, Vec2::new(NODE_W * zoom, NODE_H * zoom));
+    let ports = node
+        .ports
+        .iter()
+        .enumerate()
+        .map(|(i, port)| {
+            let offset = port_offset(node.ports.len(), i);
+            let pw = Pos2::new(world.x + offset, world.y + HALF_H);
+            (port.id.clone(), world_to_screen(rect, pan, zoom, pw))
+        })
+        .collect();
+    NodeGeom {
+        rect: node_rect,
+        ports,
+    }
+}
+
+impl NativeApp {
+    pub(super) fn view_topology(&mut self, ui: &mut egui::Ui) {
+        let Some(lab) = self.lab_state.clone() else {
+            return;
+        };
+        egui::Panel::right("topology-inspector")
+            .resizable(true)
+            .default_size(330.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    self.topology_inspector(ui, &lab);
+                });
+            });
+
+        ui.horizontal(|ui| {
+            ui.heading("Topología lógica");
+            ui.separator();
+            if ui.button("+ Nuevo nodo").clicked() {
+                self.open_node_form();
+            }
+            if ui.button("−").on_hover_text("Alejar").clicked() {
+                self.topo_zoom = (self.topo_zoom * 0.85).max(0.4);
+            }
+            if ui.button("+").on_hover_text("Acercar").clicked() {
+                self.topo_zoom = (self.topo_zoom * 1.15).min(2.4);
+            }
+            if ui.button("⌖").on_hover_text("Centrar").clicked() {
+                self.topo_zoom = 1.0;
+                self.topo_pan = Vec2::ZERO;
+            }
+            if ui
+                .button("⟲")
+                .on_hover_text("Restablecer disposición")
+                .clicked()
+            {
+                let mut positions: HashMap<String, Position> = HashMap::new();
+                if let Some(state) = &mut self.lab_state {
+                    for (i, node) in state.logical.nodes.iter_mut().enumerate() {
+                        let p = fallback_pos(i);
+                        node.x = p.x as f64;
+                        node.y = p.y as f64;
+                        positions.insert(
+                            node.id.clone(),
+                            Position {
+                                x: p.x as f64,
+                                y: p.y as f64,
+                            },
+                        );
+                    }
+                }
+                self.topo_zoom = 1.0;
+                self.topo_pan = Vec2::ZERO;
+                if let Some(lab_id) = self.current_lab.clone() {
+                    self.spawn_action("", move |c| {
+                        c.set_layout(&lab_id, "logical", &positions)?;
+                        Ok(String::new())
+                    });
+                }
+            }
+            ui.label(
+                egui::RichText::new(
+                    "Arrastra nodos · clic en dos puertos para cablear · rueda para zoom",
+                )
+                .color(MUTED)
+                .small(),
+            );
+        });
+        if let Some(pick) = self.port_pick.clone() {
+            let node_name = lab
+                .logical
+                .nodes
+                .iter()
+                .find(|n| n.id == pick.node)
+                .map(|n| n.name.clone())
+                .unwrap_or_else(|| pick.node.clone());
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Cableando desde {node_name}:{} — elige un puerto destino",
+                        pick.port
+                    ))
+                    .color(WARN_COLOR),
+                );
+                if ui.small_button("Cancelar").clicked() {
+                    self.port_pick = None;
+                }
+            });
+        }
+        ui.separator();
+
+        let size = egui::vec2(
+            ui.available_width().max(200.0),
+            ui.available_height().max(200.0),
+        );
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+
+        // Zoom con rueda manteniendo fijo el punto bajo el cursor.
+        if response.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll.abs() > 0.1 {
+                if let Some(ptr) = ui.input(|i| i.pointer.hover_pos()) {
+                    let old_zoom = self.topo_zoom;
+                    let new_zoom = (old_zoom * (1.0 + scroll * 0.0015)).clamp(0.4, 2.4);
+                    if (new_zoom - old_zoom).abs() > f32::EPSILON {
+                        let world = screen_to_world(rect, self.topo_pan, old_zoom, ptr);
+                        self.topo_zoom = new_zoom;
+                        self.topo_pan = Vec2::new(
+                            ptr.x - rect.min.x - world.x * new_zoom,
+                            ptr.y - rect.min.y - world.y * new_zoom,
+                        );
+                    }
+                }
+            }
+        }
+        // Arrastrar el lienzo vacío para desplazar.
+        if response.dragged_by(egui::PointerButton::Middle) {
+            self.topo_pan += response.drag_delta();
+        }
+
+        let pan = self.topo_pan;
+        let zoom = self.topo_zoom;
+        let mut worlds = world_positions(&lab);
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        let primary_pressed = ui.input(|i| i.pointer.primary_pressed());
+        let primary_down = ui.input(|i| i.pointer.primary_down());
+        let primary_released = ui.input(|i| i.pointer.primary_released());
+
+        // Geometría previa para hit-testing (aplicando arrastre en curso).
+        let mut geoms: HashMap<String, NodeGeom> = HashMap::new();
+        for node in &lab.logical.nodes {
+            let world = *worlds.get(&node.id).unwrap_or(&Pos2::ZERO);
+            geoms.insert(node.id.clone(), node_geom(node, world, rect, pan, zoom));
+        }
+
+        if primary_pressed {
+            if let Some(ptr) = pointer {
+                if rect.contains(ptr) {
+                    let mut hit_port: Option<CableEndpoint> = None;
+                    for node in &lab.logical.nodes {
+                        if let Some(g) = geoms.get(&node.id) {
+                            for (port_id, pos) in &g.ports {
+                                if (*pos - ptr).length() <= 11.0 {
+                                    hit_port = Some(CableEndpoint {
+                                        node: node.id.clone(),
+                                        port: port_id.clone(),
+                                    });
+                                    break;
+                                }
+                            }
+                        }
+                        if hit_port.is_some() {
+                            break;
+                        }
+                    }
+                    if let Some(endpoint) = hit_port {
+                        match self.port_pick.clone() {
+                            None => {
+                                self.port_pick = Some(endpoint);
+                            }
+                            Some(pick) if pick == endpoint => {
+                                self.port_pick = None;
+                            }
+                            Some(pick) if pick.node == endpoint.node => {
+                                self.toast("No se puede conectar un nodo consigo mismo", true);
+                            }
+                            Some(pick) => {
+                                self.port_pick = None;
+                                if let Some(lab_id) = self.current_lab.clone() {
+                                    let a = pick.clone();
+                                    let b = endpoint.clone();
+                                    self.spawn_action("Conectar cable", move |c| {
+                                        c.connect_cable(&lab_id, &a, &b)?;
+                                        Ok(String::new())
+                                    });
+                                }
+                            }
+                        }
+                    } else {
+                        // Clic en cable o en nodo.
+                        let mut hit_cable = None;
+                        for cable in &lab.logical.cables {
+                            let pa = port_screen(&lab, &geoms, &cable.a);
+                            let pb = port_screen(&lab, &geoms, &cable.b);
+                            if let (Some(a), Some(b)) = (pa, pb) {
+                                if point_segment_distance(ptr, a, b) <= 9.0 {
+                                    hit_cable = Some(cable.id.clone());
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(cable_id) = hit_cable {
+                            self.selected_cable = Some(cable_id);
+                            self.selected_node = None;
+                            self.drag_node = None;
+                        } else {
+                            let mut hit_node = None;
+                            for node in lab.logical.nodes.iter().rev() {
+                                if let Some(g) = geoms.get(&node.id) {
+                                    if g.rect.expand(8.0).contains(ptr) {
+                                        hit_node = Some(node);
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Some(node) = hit_node {
+                                self.selected_node = Some(node.id.clone());
+                                self.selected_cable = None;
+                                if let Some(world) = worlds.get(&node.id) {
+                                    let ptr_world = screen_to_world(rect, pan, zoom, ptr);
+                                    self.drag_node = Some((node.id.clone(), ptr_world - *world));
+                                    self.drag_moved = false;
+                                }
+                            } else {
+                                self.selected_node = None;
+                                self.selected_cable = None;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if primary_down {
+            if let (Some((node_id, offset)), Some(ptr)) = (self.drag_node.clone(), pointer) {
+                if rect.contains(ptr) {
+                    let ptr_world = screen_to_world(rect, pan, zoom, ptr);
+                    let new_world = ptr_world - offset;
+                    if let Some(old) = worlds.get(&node_id) {
+                        if (*old - new_world).length() > 1.5 {
+                            self.drag_moved = true;
+                        }
+                    }
+                    worlds.insert(node_id, new_world);
+                }
+            }
+        }
+
+        if primary_released {
+            if let Some((node_id, _)) = self.drag_node.take() {
+                if self.drag_moved {
+                    if let Some(state) = &mut self.lab_state {
+                        for node in &mut state.logical.nodes {
+                            if node.id == node_id {
+                                if let Some(p) = worlds.get(&node.id) {
+                                    node.x = p.x as f64;
+                                    node.y = p.y as f64;
+                                }
+                            }
+                        }
+                    }
+                    let positions: HashMap<String, Position> = worlds
+                        .iter()
+                        .map(|(id, p)| {
+                            (
+                                id.clone(),
+                                Position {
+                                    x: p.x as f64,
+                                    y: p.y as f64,
+                                },
+                            )
+                        })
+                        .collect();
+                    if let Some(lab_id) = self.current_lab.clone() {
+                        self.spawn_action("", move |c| {
+                            c.set_layout(&lab_id, "logical", &positions)?;
+                            Ok(String::new())
+                        });
+                    }
+                }
+                self.drag_moved = false;
+            }
+        }
+
+        // Recalcular geometría tras el arrastre/zoom para dibujar.
+        for node in &lab.logical.nodes {
+            let world = *worlds.get(&node.id).unwrap_or(&Pos2::ZERO);
+            geoms.insert(node.id.clone(), node_geom(node, world, rect, pan, zoom));
+        }
+
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, Color32::from_rgb(5, 9, 18));
+        // Cuadrícula.
+        let step = 40.0 * zoom;
+        if step > 8.0 {
+            let grid_color = Color32::from_rgba_unmultiplied(148, 163, 184, 22);
+            let mut x = rect.min.x + pan.x.rem_euclid(step);
+            while x < rect.max.x {
+                painter.line_segment(
+                    [Pos2::new(x, rect.min.y), Pos2::new(x, rect.max.y)],
+                    Stroke::new(1.0, grid_color),
+                );
+                x += step;
+            }
+            let mut y = rect.min.y + pan.y.rem_euclid(step);
+            while y < rect.max.y {
+                painter.line_segment(
+                    [Pos2::new(rect.min.x, y), Pos2::new(rect.max.x, y)],
+                    Stroke::new(1.0, grid_color),
+                );
+                y += step;
+            }
+        }
+
+        // Cables.
+        for cable in &lab.logical.cables {
+            let pa = port_screen(&lab, &geoms, &cable.a);
+            let pb = port_screen(&lab, &geoms, &cable.b);
+            if let (Some(a), Some(b)) = (pa, pb) {
+                let selected = self.selected_cable.as_deref() == Some(cable.id.as_str());
+                let color = if selected {
+                    WARN_COLOR
+                } else {
+                    Color32::from_rgb(56, 189, 248)
+                };
+                painter.line_segment([a, b], Stroke::new(if selected { 3.0 } else { 2.0 }, color));
+                let mid = Pos2::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+                painter.circle_filled(mid, 3.5, color);
+            }
+        }
+
+        // Nodos.
+        for node in &lab.logical.nodes {
+            let Some(g) = geoms.get(&node.id) else {
+                continue;
+            };
+            let selected = self.selected_node.as_deref() == Some(node.id.as_str());
+            let accent = node_color(node.kind);
+            let corner = egui::CornerRadius::same((10.0 * zoom).clamp(4.0, 14.0) as u8);
+            painter.rect_filled(g.rect, corner, Color32::from_rgb(15, 28, 48));
+            painter.rect_stroke(
+                g.rect,
+                corner,
+                Stroke::new(
+                    if selected { 2.5 } else { 1.2 },
+                    if selected { WARN_COLOR } else { accent },
+                ),
+                egui::StrokeKind::Inside,
+            );
+            // Franja de color superior.
+            let strip = Rect::from_min_max(
+                g.rect.min,
+                Pos2::new(g.rect.max.x, g.rect.min.y + 4.0 * zoom.max(0.6)),
+            );
+            painter.rect_filled(strip, corner, accent);
+            let text_size = (14.0 * zoom).clamp(9.0, 20.0);
+            painter.text(
+                Pos2::new(g.rect.center().x, g.rect.min.y + 24.0 * zoom),
+                egui::Align2::CENTER_CENTER,
+                &node.name,
+                FontId::proportional(text_size),
+                Color32::WHITE,
+            );
+            painter.text(
+                Pos2::new(g.rect.center().x, g.rect.min.y + 43.0 * zoom),
+                egui::Align2::CENTER_CENTER,
+                format!(
+                    "{} · {}",
+                    kind_label(node.kind),
+                    backend_label(node.backend)
+                ),
+                FontId::proportional((10.5 * zoom).clamp(8.0, 14.0)),
+                MUTED,
+            );
+            if node.status == "error" || node.error.is_some() {
+                painter.circle_filled(
+                    Pos2::new(g.rect.max.x - 10.0, g.rect.min.y + 12.0),
+                    4.0,
+                    ERR_COLOR,
+                );
+            }
+            // Puertos.
+            for (i, (port_id, pos)) in g.ports.iter().enumerate() {
+                let cable = lab.logical.cables.iter().find(|c| {
+                    (c.a.node == node.id && c.a.port == *port_id)
+                        || (c.b.node == node.id && c.b.port == *port_id)
+                });
+                let picking = self
+                    .port_pick
+                    .as_ref()
+                    .map(|p| p.node == node.id && p.port == *port_id)
+                    .unwrap_or(false);
+                let color = if picking {
+                    WARN_COLOR
+                } else if cable.is_some() {
+                    OK_COLOR
+                } else {
+                    Color32::from_rgb(100, 116, 139)
+                };
+                painter.circle_filled(*pos, 6.0 * zoom.max(0.7), Color32::from_rgb(8, 13, 24));
+                painter.circle_stroke(*pos, 6.0 * zoom.max(0.7), Stroke::new(2.0, color));
+                if picking {
+                    painter.circle_stroke(*pos, 10.0, Stroke::new(2.0, WARN_COLOR));
+                }
+                if zoom >= 1.05 {
+                    let label = node
+                        .ports
+                        .get(i)
+                        .map(|p| p.name.as_str())
+                        .unwrap_or(port_id.as_str());
+                    painter.text(
+                        Pos2::new(pos.x, pos.y + 14.0),
+                        egui::Align2::CENTER_TOP,
+                        label,
+                        FontId::proportional(9.0),
+                        MUTED,
+                    );
+                }
+            }
+        }
+
+        if lab.logical.nodes.is_empty() {
+            painter.text(
+                rect.center() - Vec2::new(0.0, 12.0),
+                egui::Align2::CENTER_CENTER,
+                "Sin nodos lógicos",
+                FontId::proportional(20.0),
+                Color32::from_rgb(203, 213, 225),
+            );
+            painter.text(
+                rect.center() + Vec2::new(0.0, 16.0),
+                egui::Align2::CENTER_CENTER,
+                "Crea un nodo para empezar a cablear.",
+                FontId::proportional(13.0),
+                MUTED,
+            );
+        }
+
+        // Leyenda.
+        let legend_pos = rect.left_bottom() + Vec2::new(12.0, -20.0);
+        let legend = [
+            ("• Equipo", node_color(NodeKind::Equipment)),
+            ("• Switch/Bridge", node_color(NodeKind::Switch)),
+            ("• Router", node_color(NodeKind::Router)),
+            ("• Internet", node_color(NodeKind::Internet)),
+        ];
+        let mut x = legend_pos.x;
+        for (text, color) in legend {
+            painter.text(
+                Pos2::new(x, legend_pos.y),
+                egui::Align2::LEFT_CENTER,
+                text,
+                FontId::proportional(11.0),
+                color,
+            );
+            x += 118.0;
+        }
+        // Guardar contexto para shells abiertos desde el inspector.
+        if let Some(sel) = self.selected_node.clone() {
+            let referenced = lab.logical.nodes.iter().find(|n| n.id == sel);
+            if let Some(node) = referenced {
+                let _ = node;
+            }
+        }
+    }
+
+    fn topology_inspector(&mut self, ui: &mut egui::Ui, lab: &LabState) {
+        ui.heading("Inspector");
+        ui.separator();
+        if let Some(cable_id) = self.selected_cable.clone() {
+            if let Some(cable) = lab.logical.cables.iter().find(|c| c.id == cable_id) {
+                let name_of = |id: &str| {
+                    lab.logical
+                        .nodes
+                        .iter()
+                        .find(|n| n.id == id)
+                        .map(|n| n.name.clone())
+                        .unwrap_or_else(|| id.to_string())
+                };
+                ui.strong("Cable lógico");
+                ui.label(format!(
+                    "{} ↔ {}",
+                    name_of(&cable.a.node),
+                    name_of(&cable.b.node)
+                ));
+                ui.label(format!("Puertos: {} ↔ {}", cable.a.port, cable.b.port));
+                ui.label(format!("Tipo: {}", cable.kind));
+                if let Some(aux) = &cable.aux_bridge {
+                    ui.label(format!("Bridge auxiliar: {aux}"));
+                }
+                if let Some(iface) = &cable.if_a {
+                    ui.label(format!("Interfaz A: {iface}"));
+                }
+                if let Some(iface) = &cable.if_b {
+                    ui.label(format!("Interfaz B: {iface}"));
+                }
+                ui.add_space(6.0);
+                if ui.button("Desconectar cable").clicked() {
+                    if let Some(lab_id) = self.current_lab.clone() {
+                        self.confirm_action(ConfirmAction::DisconnectCable {
+                            lab: lab_id,
+                            cable: cable.id.clone(),
+                        });
+                    }
+                }
+                return;
+            }
+        }
+        if let Some(node_id) = self.selected_node.clone() {
+            if let Some(node) = lab.logical.nodes.iter().find(|n| n.id == node_id) {
+                ui.heading(&node.name);
+                ui.label(format!(
+                    "{} · {}",
+                    kind_label(node.kind),
+                    backend_label(node.backend)
+                ));
+                if !node.subtype.is_empty() {
+                    ui.label(format!("Subtipo: {}", node.subtype));
+                }
+                ui.label(format!("Referencia: {}", node.ref_name));
+                ui.label(format!("Estado: {}", state_label(&node.status)));
+                if let Some(err) = &node.error {
+                    ui.label(egui::RichText::new(err).color(ERR_COLOR));
+                }
+                ui.separator();
+                ui.strong(format!("Puertos ({})", node.ports.len()));
+                let cables = lab.logical.cables.clone();
+                for port in &node.ports {
+                    let connected = cables.iter().find(|c| {
+                        (c.a.node == node.id && c.a.port == port.id)
+                            || (c.b.node == node.id && c.b.port == port.id)
+                    });
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.strong(&port.name);
+                            if ui.small_button("Cablear").clicked() {
+                                self.port_pick = Some(CableEndpoint {
+                                    node: node.id.clone(),
+                                    port: port.id.clone(),
+                                });
+                            }
+                            if let Some(cable) = connected {
+                                if ui.small_button("Quitar cable").clicked() {
+                                    if let Some(lab_id) = self.current_lab.clone() {
+                                        self.confirm_action(ConfirmAction::DisconnectCable {
+                                            lab: lab_id,
+                                            cable: cable.id.clone(),
+                                        });
+                                    }
+                                }
+                            }
+                            if connected.is_none() && ui.small_button("Quitar puerto").clicked() {
+                                if let Some(lab_id) = self.current_lab.clone() {
+                                    let node_id = node.id.clone();
+                                    let pid = port.id.clone();
+                                    self.spawn_action("Quitar puerto", move |c| {
+                                        c.delete_node_port(&lab_id, &node_id, &pid)?;
+                                        Ok(String::new())
+                                    });
+                                }
+                            }
+                        });
+                        if let Some(ifname) = &port.ifname {
+                            ui.label(
+                                egui::RichText::new(format!("Interfaz: {ifname}"))
+                                    .small()
+                                    .color(MUTED),
+                            );
+                        }
+                        if let Some(ip) = &port.ipv4 {
+                            ui.label(format!("IPv4: {ip}"));
+                        }
+                        if let Some(mac) = &port.mac {
+                            ui.label(
+                                egui::RichText::new(format!("MAC: {mac}"))
+                                    .small()
+                                    .color(MUTED),
+                            );
+                        }
+                        if !port.addresses.is_empty() {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Direcciones: {}",
+                                    port.addresses.join(", ")
+                                ))
+                                .small(),
+                            );
+                        }
+                    });
+                }
+                if ui.button("+ Añadir puerto").clicked() {
+                    if let Some(lab_id) = self.current_lab.clone() {
+                        let node_id = node.id.clone();
+                        self.spawn_action("Añadir puerto", move |c| {
+                            c.add_node_port(&lab_id, &node_id)?;
+                            Ok(String::new())
+                        });
+                    }
+                }
+                ui.separator();
+                match node.backend {
+                    NodeBackend::Vm => {
+                        if let Some(vm) = lab.vms.iter().find(|v| v.name == node.ref_name) {
+                            ui.strong(format!("VM · {}", state_label(&vm.state)));
+                            ui.horizontal(|ui| {
+                                if vm.state == "running" {
+                                    if ui.button("Detener").clicked() {
+                                        if let Some(lab_id) = self.current_lab.clone() {
+                                            let name = vm.name.clone();
+                                            self.spawn_action("Detener VM", move |c| {
+                                                c.vm_action(&lab_id, &name, "stop")?;
+                                                Ok(name)
+                                            });
+                                        }
+                                    }
+                                } else if ui.button("Iniciar").clicked() {
+                                    if let Some(lab_id) = self.current_lab.clone() {
+                                        let name = vm.name.clone();
+                                        self.spawn_action("Iniciar VM", move |c| {
+                                            c.vm_action(&lab_id, &name, "start")?;
+                                            Ok(name)
+                                        });
+                                    }
+                                }
+                                if ui.button("Consola serial").clicked() {
+                                    let ctx = ui.ctx().clone();
+                                    self.open_vm_serial_ws(&ctx, &vm.name);
+                                }
+                                if ui.button("Máquinas").clicked() {
+                                    self.view = View::Machines;
+                                }
+                            });
+                        }
+                    }
+                    NodeBackend::Netns => {
+                        if ui.button("Configurar router").clicked() {
+                            self.open_router_form(&node.id);
+                        }
+                        if ui.button("Shell del router").clicked() {
+                            let ctx = ui.ctx().clone();
+                            let name = node.ref_name.clone();
+                            self.open_router_shell(&ctx, &name);
+                        }
+                    }
+                    NodeBackend::Uplink => {
+                        if let Some(info) = &lab.logical.uplink {
+                            ui.label(format!("Interfaz host: {}", info.host_if));
+                            ui.label(format!("IP host: {}", info.host_ip));
+                            ui.label(format!("IP lab: {}", info.lab_ip));
+                            ui.label(format!("Subred: {}", info.subnet));
+                            ui.label(format!("NAT: {}", if info.nat { "sí" } else { "no" }));
+                        } else {
+                            ui.label(
+                                egui::RichText::new("Uplink no autorizado todavía").color(MUTED),
+                            );
+                        }
+                        if ui.button("Autorizar uplink…").clicked() {
+                            self.uplink_form.host_if = lab
+                                .logical
+                                .uplink
+                                .as_ref()
+                                .map(|u| u.host_if.clone())
+                                .unwrap_or_default();
+                            self.show_uplink = true;
+                        }
+                    }
+                    NodeBackend::Bridge => {}
+                }
+                ui.separator();
+                if ui.button("Eliminar nodo").clicked() {
+                    if let Some(lab_id) = self.current_lab.clone() {
+                        self.confirm_action(ConfirmAction::DeleteNode {
+                            lab: lab_id,
+                            node: node.id.clone(),
+                            name: node.name.clone(),
+                        });
+                    }
+                }
+                return;
+            }
+        }
+        ui.label(
+            egui::RichText::new(
+                "Selecciona un nodo o un cable en el lienzo para ver detalles y acciones.",
+            )
+            .color(MUTED),
+        );
+        ui.separator();
+        ui.strong("Nodos del laboratorio");
+        for node in &lab.logical.nodes {
+            if ui.button(&node.name).clicked() {
+                self.selected_node = Some(node.id.clone());
+                self.selected_cable = None;
+            }
+        }
+        if !lab.logical.cables.is_empty() {
+            ui.separator();
+            ui.strong("Cables");
+            for cable in &lab.logical.cables {
+                let label = format!(
+                    "{} {} ↔ {} {}",
+                    cable.a.node, cable.a.port, cable.b.node, cable.b.port
+                );
+                if ui.button(label).clicked() {
+                    self.selected_cable = Some(cable.id.clone());
+                    self.selected_node = None;
+                }
+            }
+        }
+        let _ = enc;
+    }
+}
+
+fn port_screen(
+    _lab: &LabState,
+    geoms: &HashMap<String, NodeGeom>,
+    endpoint: &CableEndpoint,
+) -> Option<Pos2> {
+    let geom = geoms.get(&endpoint.node)?;
+    if endpoint.port.is_empty() {
+        return Some(geom.rect.center());
+    }
+    geom.ports
+        .iter()
+        .find(|(id, _)| *id == endpoint.port)
+        .map(|(_, pos)| *pos)
+}

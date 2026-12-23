@@ -17,6 +17,7 @@ mod assets;
 mod auth;
 mod manager;
 mod mcp;
+mod native;
 mod plugins;
 mod preflight;
 mod protocol;
@@ -64,6 +65,15 @@ enum Command {
     },
     /// Comprueba namespaces, KVM, QEMU y módulos del kernel
     Preflight,
+    /// Abre el frontend nativo de escritorio (egui) contra la API local
+    Gui {
+        /// Puerto TCP en loopback del backend (embebido o existente)
+        #[arg(long, default_value_t = 8787)]
+        port: u16,
+        /// No arrancar backend embebido; conectar a un `serve` ya en marcha
+        #[arg(long)]
+        connect_only: bool,
+    },
     /// Servidor MCP (JSON-RPC por stdio) para agentes de IA
     Mcp {
         /// Puerto TCP en loopback donde escucha el backend `serve`.
@@ -143,6 +153,10 @@ async fn main() -> anyhow::Result<()> {
                 std::process::exit(1);
             }
             Ok(())
+        }
+        Command::Gui { port, connect_only } => {
+            init_tracing();
+            native::run(home, port, connect_only).await
         }
         Command::Mcp { port } => mcp::run(home, port),
         Command::Supervisor {

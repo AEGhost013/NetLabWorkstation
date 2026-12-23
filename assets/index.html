@@ -365,6 +365,8 @@
                   <input id="isoDirInput" placeholder="/home/netlab/isos" autocomplete="off">
                   <button class="btn btn-primary btn-sm" id="isoDirSaveBtn">Guardar</button>
                   <button class="btn btn-ghost btn-sm" id="isoDirClearBtn" title="Quitar directorio">Quitar</button>
+                  <button class="btn btn-ghost btn-sm" id="isoUploadBtn" title="Subir un archivo .iso, .img o .qcow2 al directorio configurado">Subir imagen…</button>
+                  <input type="file" id="isoUploadInput" accept=".iso,.img,.qcow2" hidden>
                 </div>
                 <p class="form-hint" id="isoDirInfo">Sin directorio configurado.</p>
                 <div class="iso-recent" id="isoRecentList"></div>

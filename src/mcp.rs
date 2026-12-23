@@ -270,7 +270,7 @@ fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "netlab_add_vm",
-            "description": "Crea una VM QEMU/KVM con disco qcow2, ISO opcional, NICs hacia bridges y cloud-init opcional. Campos compatibles: lab_id, name, memory_mb, cpus, disk_gb, iso, bridge, mac, nics (array de {bridge, mac}), cloud_init ({user, password, ssh_key}).",
+            "description": "Crea una VM QEMU/KVM con disco qcow2 (nuevo o copiado de una imagen base), ISO opcional, NICs hacia bridges y cloud-init opcional. Campos compatibles: lab_id, name, memory_mb, cpus, disk_gb, iso, disk_image (ruta a qcow2 base, p. ej. Alpine Cloud tiny), offline (sin NICs, -nic none), bridge, mac, nics (array de {bridge, mac}), cloud_init ({user, password, ssh_key, profile: 'alpine-tiny'}).",
             "inputSchema": schema(json!({
                 "lab_id": lab_id,
                 "name": vm_name,
@@ -278,6 +278,8 @@ fn tools() -> Vec<Value> {
                 "cpus": { "type": "integer", "minimum": 1 },
                 "disk_gb": { "type": "integer", "minimum": 1 },
                 "iso": { "type": "string", "description": "Ruta absoluta o ISO detectada" },
+                "disk_image": { "type": "string", "description": "Ruta absoluta a una imagen qcow2 base (p. ej. Alpine 3.25 x86_64 limine tiny vm); se copia como disco de la VM" },
+                "offline": { "type": "boolean", "description": "Arrancar sin red (-nic none, VM aislada)" },
                 "bridge": { "type": "string", "description": "Bridge de la primera NIC (compatibilidad)" },
                 "mac": { "type": "string", "description": "MAC de la primera NIC (opcional)" },
                 "nics": {
@@ -296,7 +298,8 @@ fn tools() -> Vec<Value> {
                     "properties": {
                         "user": { "type": "string" },
                         "password": { "type": "string" },
-                        "ssh_key": { "type": "string" }
+                        "ssh_key": { "type": "string" },
+                        "profile": { "type": "string", "description": "cloud-init (genérico) o alpine-tiny (Alpine Tiny Cloud offline: contraseña para root y alpine)" }
                     }
                 }
             }), &["lab_id", "name"])

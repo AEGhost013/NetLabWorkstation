@@ -5,12 +5,12 @@
 //! routers netns, KVM, TAP/TUN, QEMU, qemu-img, xorriso (opcional), módulos del
 //! kernel e `ip`. No modifica el sistema.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Command;
 
 /// Resultado de una comprobación individual.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Check {
     /// Nombre legible de la comprobación.
     pub name: String,

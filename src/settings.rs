@@ -33,6 +33,9 @@ pub struct IsoEntry {
 pub struct IsoListing {
     pub iso_dir: Option<String>,
     pub isos: Vec<IsoEntry>,
+    /// Imágenes de disco `*.qcow2` del mismo directorio (p. ej. Alpine Cloud).
+    #[serde(default)]
+    pub images: Vec<IsoEntry>,
     pub recent: Vec<IsoEntry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -91,9 +94,10 @@ pub fn validate_iso_dir(raw: &str) -> Result<PathBuf> {
     Ok(canon)
 }
 
-/// Lista las ISO (`*.iso`, sin distinguir mayúsculas) de un directorio,
-/// ordenadas por nombre. Las entradas ilegibles o que no son archivos se omiten.
-pub fn scan_dir(dir: &Path) -> Vec<IsoEntry> {
+/// Lista los archivos con una de las extensiones dadas (sin distinguir
+/// mayúsculas) en `dir`, ordenados por nombre. Omite entradas ilegibles o que
+/// no sean archivos regulares.
+fn scan_ext(dir: &Path, exts: &[&str]) -> Vec<IsoEntry> {
     let mut out = Vec::new();
     let Ok(rd) = fs::read_dir(dir) else {
         return out;
@@ -101,12 +105,12 @@ pub fn scan_dir(dir: &Path) -> Vec<IsoEntry> {
     for entry in rd.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        let is_iso = path
+        let matches = path
             .extension()
             .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("iso"))
+            .map(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)))
             .unwrap_or(false);
-        if !is_iso {
+        if !matches {
             continue;
         }
         let meta = match fs::metadata(&path) {
@@ -124,14 +128,30 @@ pub fn scan_dir(dir: &Path) -> Vec<IsoEntry> {
     out
 }
 
+/// Lista las ISO (`*.iso`, sin distinguir mayúsculas) de un directorio,
+/// ordenadas por nombre. Las entradas ilegibles o que no son archivos se omiten.
+pub fn scan_dir(dir: &Path) -> Vec<IsoEntry> {
+    scan_ext(dir, &["iso"])
+}
+
+/// Lista las imágenes de disco qcow2 (`*.qcow2`) de un directorio, ordenadas
+/// por nombre. Se usan como disco base de VMs cloud (Alpine Cloud, etc.).
+pub fn scan_images_dir(dir: &Path) -> Vec<IsoEntry> {
+    scan_ext(dir, &["qcow2"])
+}
+
 /// Construye el listado que consume la UI combinando el directorio configurado
 /// y las ISOs recientes, marcando las que ya no existen.
 pub fn listing(settings: &Settings) -> IsoListing {
     let mut isos = Vec::new();
+    let mut images = Vec::new();
     let mut error = None;
     if let Some(dir) = &settings.iso_dir {
         match validate_iso_dir(dir) {
-            Ok(path) => isos = scan_dir(&path),
+            Ok(path) => {
+                isos = scan_dir(&path);
+                images = scan_images_dir(&path);
+            }
             Err(err) => error = Some(err.to_string()),
         }
     }
@@ -155,6 +175,7 @@ pub fn listing(settings: &Settings) -> IsoListing {
     IsoListing {
         iso_dir: settings.iso_dir.clone(),
         isos,
+        images,
         recent,
         error,
     }
@@ -183,6 +204,27 @@ mod tests {
         remember_iso(&mut s, "/tmp/a.iso");
         assert_eq!(s.recent_isos.len(), 2);
         assert_eq!(s.recent_isos[0], "/tmp/a.iso");
+    }
+
+    #[test]
+    fn lista_qcow2_del_directorio_de_isos() {
+        let dir = std::env::temp_dir().join(format!("netlab-settings-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("alpine.qcow2"), b"QFI\xfb").unwrap();
+        fs::write(dir.join("debian.iso"), b"iso").unwrap();
+        fs::write(dir.join("notas.txt"), b"x").unwrap();
+        let images = scan_images_dir(&dir);
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].name, "alpine.qcow2");
+        let s = Settings {
+            iso_dir: Some(dir.to_string_lossy().to_string()),
+            recent_isos: Vec::new(),
+        };
+        let l = listing(&s);
+        assert_eq!(l.isos.len(), 1);
+        assert_eq!(l.images.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

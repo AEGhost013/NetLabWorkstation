@@ -11,16 +11,20 @@
 
   /** Plantillas de VM ofrecidas en el modal de creación (valores por defecto). */
   const VM_TEMPLATES = {
-    custom: { label: 'Personalizado', memory_mb: 512, cpus: 1, disk_gb: 8, ci: false, user: 'netlab' },
-    linux: { label: 'Linux ligero', memory_mb: 512, cpus: 1, disk_gb: 8, ci: false, user: 'netlab' },
-    cloud: { label: 'Debian/Ubuntu cloud (cloud-init)', memory_mb: 1024, cpus: 1, disk_gb: 10, ci: true, user: 'netlab' },
-    router: { label: 'Router / firewall', memory_mb: 512, cpus: 2, disk_gb: 4, ci: false, user: 'netlab' },
-    server: { label: 'Servidor', memory_mb: 2048, cpus: 2, disk_gb: 20, ci: false, user: 'netlab' },
+    custom: { label: 'Personalizado', memory_mb: 512, cpus: 1, disk_gb: 8, ci: false, user: 'root' },
+    linux: { label: 'Linux ligero', memory_mb: 512, cpus: 1, disk_gb: 8, ci: false, user: 'root' },
+    cloud: { label: 'Debian/Ubuntu cloud (cloud-init)', memory_mb: 1024, cpus: 1, disk_gb: 10, ci: true, user: 'root' },
+    alpine: { label: 'Alpine Cloud (qcow2 + Tiny Cloud sin red)', memory_mb: 1024, cpus: 2, disk_gb: 2, ci: true, alpine: true, user: 'root' },
+    router: { label: 'Router / firewall', memory_mb: 512, cpus: 2, disk_gb: 4, ci: false, user: 'root' },
+    server: { label: 'Servidor', memory_mb: 2048, cpus: 2, disk_gb: 20, ci: false, user: 'root' },
   };
   NL.VM_TEMPLATES = VM_TEMPLATES;
 
-  /** Badge HTML con el estado (running/stopped/error) de una VM. */
-  const badge = (s) => `<span class="badge ${esc(s)}">${esc(s)}</span>`;
+  /**
+   * Badge HTML con el estado (running/stopped/error) de una VM o interfaz.
+   * La clase conserva el valor técnico para el color; el texto va en español.
+   */
+  const badge = (s) => `<span class="badge ${esc(s)}" title="${esc(s)}">${esc(NL.stateLabel(s))}</span>`;
   /** Busca una VM del estado actual por nombre. */
   const vmByName = (name) => (state.data?.vms || []).find((v) => v.name === name);
   /** Lista de NICs de una VM, con compatibilidad para VMs de una sola NIC. */
@@ -41,7 +45,7 @@
       const running = vm.state === 'running';
       const nics = nicList(vm);
       return `<tr>
-        <td><strong>${esc(vm.name)}</strong>${vm.cloud_init ? ' <span class="tag">cloud-init</span>' : ''}${vm.error ? `<div class="err-text">${esc(NL.truncate(vm.error, 140))}</div>` : ''}</td>
+        <td><strong>${esc(vm.name)}</strong>${vm.cloud_init ? ` <span class="tag">${vm.cloud_init_profile === 'alpine-tiny' ? 'Tiny Cloud' : 'cloud-init'}</span>` : ''}${vm.offline ? ' <span class="tag">sin red</span>' : ''}${vm.error ? `<div class="err-text">${esc(NL.truncate(vm.error, 140))}</div>` : ''}</td>
         <td>${badge(vm.state)}</td>
         <td class="mono">${esc(nics.map((n) => n.bridge).join(', ') || '—')}</td>
         <td class="mono">${esc(nics.map((n) => n.mac).join(' · ') || '—')}</td>
@@ -100,7 +104,7 @@
       const serialOpen = NL.hasPanel(`serial:${labId}:${vm.name}`);
       const vncOpen = NL.hasPanel(`vnc:${labId}:${vm.name}`);
       return `<tr>
-        <td><strong>${esc(vm.name)}</strong>${vm.cloud_init ? ' <span class="tag">cloud-init</span>' : ''}</td>
+        <td><strong>${esc(vm.name)}</strong>${vm.cloud_init ? ` <span class="tag">${vm.cloud_init_profile === 'alpine-tiny' ? 'Tiny Cloud' : 'cloud-init'}</span>` : ''}${vm.offline ? ' <span class="tag">sin red</span>' : ''}</td>
         <td>${badge(vm.state)}</td>
         <td class="mono">${running ? 'serial viva' : 'detenida'} · ${vm.vnc ? 'VNC listo' : 'VNC no disponible'}${serialOpen ? ' · <span class="panel-badge">panel serial abierto</span>' : ''}${vncOpen ? ' · <span class="panel-badge">panel VNC abierto</span>' : ''}</td>
         <td><div class="table-actions">
@@ -149,18 +153,68 @@
       const info = $('#isoDirInfo');
       if (info) {
         const { recent, dir, error, iso_dir } = NL.isoEntries();
+        const images = NL.imageEntries();
         if (!iso_dir) {
           info.textContent = 'Sin directorio configurado. Las ISOs recientes siguen disponibles en el desplegable.';
         } else {
-          info.textContent = `Directorio activo: ${iso_dir} · ${dir.length} ISO(s) en el directorio · ${recent.length} reciente(s).${error ? ` ${error}` : ''}`;
+          info.textContent = `Directorio activo: ${iso_dir} · ${dir.length} ISO(s) y ${images.length} imagen(es) qcow2 en el directorio · ${recent.length} reciente(s).${error ? ` ${error}` : ''}`;
         }
       }
       NL.renderIsoRecent();
       NL.renderIsoDatalist();
+      NL.renderImageDatalist();
     } catch (err) {
       const info = $('#isoDirInfo');
       if (info) info.textContent = `No se pudieron leer las ISOs: ${err.message}`;
     }
+  };
+
+  /**
+   * Sube una ISO o imagen qcow2 al directorio de ISOs configurado mediante
+   * `POST /api/isos/upload` y refresca los desplegables. Si se pasa `inputEl`,
+   * rellena ese campo con la ruta resultante.
+   */
+  NL.uploadIso = async (file, inputEl) => {
+    if (!file) return null;
+    if (!file.size) {
+      NL.toast('Archivo vacío', 'err', file.name);
+      return null;
+    }
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    if (!['iso', 'img', 'qcow2'].includes(ext)) {
+      NL.toast('Formato no admitido', 'err', 'Usa una imagen .iso, .img o .qcow2');
+      return null;
+    }
+    NL.toast('Subiendo imagen…', 'ok', `${file.name} · ${NL.fmtBytes(file.size)}`);
+    try {
+      const res = await api(`/api/isos/upload?name=${enc(file.name)}`, { method: 'POST', body: file });
+      if (inputEl) inputEl.value = res.path;
+      await NL.refreshIsos();
+      NL.toast('Imagen cargada', 'ok', `${res.name} · ${NL.fmtBytes(res.size)}`);
+      return res.path;
+    } catch (err) {
+      NL.toast('No se pudo cargar la imagen', 'err', err.message);
+      return null;
+    }
+  };
+
+  /** Abre el selector de archivos y sube la imagen elegida al campo `inputId`. */
+  NL.pickIsoFor = (inputId) => {
+    let picker = document.getElementById('isoPickerInput');
+    if (!picker) {
+      picker = document.createElement('input');
+      picker.type = 'file';
+      picker.id = 'isoPickerInput';
+      picker.hidden = true;
+      document.body.appendChild(picker);
+    }
+    picker.accept = inputId.toLowerCase().includes('diskimage') ? '.qcow2' : '.iso,.img';
+    picker.onchange = async () => {
+      const file = picker.files && picker.files[0];
+      picker.value = '';
+      if (file) await NL.uploadIso(file, document.getElementById(inputId));
+    };
+    picker.click();
   };
 
   /** Carga los ajustes vigentes y rellena el campo de directorio de ISOs. */
@@ -306,6 +360,52 @@
     });
   };
 
+  /* ---------------- modal de ISO de arranque ---------------- */
+
+  /**
+   * Abre el modal para cambiar o retirar la ISO de arranque de una VM.
+   * Refresca el listado antes de abrir para incluir ISOs recientes y del
+   * directorio configurado. Con la VM en marcha no se permite el cambio.
+   */
+  NL.openIsoModal = async (name) => {
+    const vm = vmByName(name);
+    if (!vm) {
+      NL.toast('VM no encontrada', 'err', name);
+      return;
+    }
+    if (vm.state === 'running') {
+      NL.toast('Detén la VM para cambiar la ISO', 'err', `${name} está en marcha`);
+      return;
+    }
+    try { await NL.refreshIsos(); } catch { /* se usa el listado en caché */ }
+    const current = vm.iso ? NL.baseName(vm.iso) : 'Sin ISO (arranque desde disco)';
+    NL.openModal({
+      title: `ISO de arranque de ${name}`,
+      desc: 'La ISO se conecta como CD-ROM de solo lectura. El cambio se aplica en el próximo arranque.',
+      submitLabel: 'Aplicar ISO',
+      wide: true,
+      body: `
+        <p class="form-hint">ISO actual: <span class="mono">${esc(current)}</span>${vm.iso ? `<span class="mono muted"> · ${esc(vm.iso)}</span>` : ''}</p>
+        <div class="form-grid">
+          <label class="field full">Elegir del listado
+            <select name="iso">${NL.isoOptions(vm.iso)}</select>
+          </label>
+          <label class="field full">…o escribir una ruta
+            <input name="iso_path" list="isoDatalist" placeholder="/home/netlab/isos/debian.iso" autocomplete="off" spellcheck="false">
+            <datalist id="isoDatalist">${NL.isoDatalistHtml()}</datalist>
+          </label>
+        </div>
+        <p class="form-hint">Si escribes una ruta, tiene prioridad sobre el listado. Deja ambos vacíos para arrancar desde el disco.</p>`,
+      onSubmit: async (data) => {
+        const iso = (data.iso_path || '').trim() || data.iso || '';
+        await api(`/api/labs/${enc(state.currentLabId)}/vms/${enc(name)}/iso`, { method: 'POST', body: { iso: iso || null } });
+        await NL.refreshIsos();
+        NL.toast(iso ? 'ISO actualizada' : 'ISO retirada', 'ok', iso ? NL.baseName(iso) : name);
+        await NL.refreshState(false);
+      },
+    });
+  };
+
   /* ---------------- modal de VM (multi-NIC, MAC, plantilla, cloud-init) ---------------- */
 
   /** Fila HTML de una NIC en el formulario de VM (selector de bridge y MAC). */
@@ -339,7 +439,26 @@
         <label class="field">Memoria (MiB)<input name="memory_mb" id="vmMem" type="number" min="128" max="65536" step="64" value="512" required></label>
         <label class="field">vCPUs<input name="cpus" id="vmCpus" type="number" min="1" max="64" value="1" required></label>
         <label class="field">Disco (GiB)<input name="disk_gb" id="vmDisk" type="number" min="1" max="512" value="8" required></label>
-        <label class="field full">ISO de arranque (desplegable o ruta)<input name="iso" id="vmIso" list="isoDatalist" placeholder="/home/netlab/isos/debian.iso o elige una" autocomplete="off" spellcheck="false"><datalist id="isoDatalist">${NL.isoDatalistHtml()}</datalist></label>
+        <div class="field full">
+          <label for="vmIso">ISO de arranque (desplegable o ruta)</label>
+          <div class="field-row">
+            <input name="iso" id="vmIso" list="isoDatalist" placeholder="/home/netlab/isos/debian.iso o elige una" autocomplete="off" spellcheck="false">
+            <button type="button" class="btn btn-ghost btn-sm" data-iso-upload="vmIso" title="Subir un archivo .iso/.img al directorio de ISOs">Subir ISO…</button>
+          </div>
+          <datalist id="isoDatalist">${NL.isoDatalistHtml()}</datalist>
+        </div>
+        <div class="field full">
+          <label for="vmDiskImage">Imagen qcow2 base (opcional, p. ej. Alpine Cloud tiny)</label>
+          <div class="field-row">
+            <input name="disk_image" id="vmDiskImage" list="imageDatalist" placeholder="/home/netlab/isos/alpine-3.25.1-x86_64-limine-tiny-r0.qcow2" autocomplete="off" spellcheck="false">
+            <button type="button" class="btn btn-ghost btn-sm" data-iso-upload="vmDiskImage" title="Subir una imagen .qcow2 al directorio de ISOs">Subir qcow2…</button>
+          </div>
+          <datalist id="imageDatalist">${NL.imageDatalistHtml()}</datalist>
+        </div>
+        <p class="form-hint full">Si indicas una imagen qcow2 se copia como disco de la VM (el archivo original no se modifica) y se ignora el tamaño de disco nuevo.</p>
+      </div>
+      <div class="modal-section">
+        <label class="inline-check"><input type="checkbox" id="vmOffline"> VM aislada sin red (arranca con <span class="mono">-nic none</span>)</label>
       </div>
       <div class="modal-section">
         <div class="modal-section-head"><h4>Interfaces de red</h4><button type="button" class="btn btn-ghost btn-sm" id="addNicBtn">+ Añadir NIC</button></div>
@@ -349,10 +468,16 @@
       <div class="modal-section">
         <label class="inline-check"><input type="checkbox" id="vmCloudInit"> Añadir seed cloud-init (NoCloud, volumen «cidata»)</label>
         <div id="ciFields" class="form-grid hidden" style="margin-top:10px">
-          <label class="field">Usuario<input name="ci_user" id="ciUser" value="netlab" maxlength="32" autocomplete="off"></label>
-          <label class="field">Contraseña (opcional)<input name="ci_password" id="ciPassword" type="password" maxlength="128" autocomplete="new-password"></label>
-          <label class="field full">Clave pública SSH (opcional)<textarea name="ci_ssh_key" id="ciSshKey" rows="2" placeholder="ssh-ed25519 AAAA…" spellcheck="false"></textarea></label>
-          <p class="form-hint full">Genera user-data/meta-data y un seed.iso con xorriso; se conecta como disco virtio de solo lectura. En cloud-init el usuario tendrá sudo sin contraseña y arranque por consola serial.</p>
+          <label class="field">Perfil de aprovisionamiento
+            <select name="ci_profile" id="vmCiProfile">
+              <option value="cloud-init">cloud-init estándar (Debian/Ubuntu)</option>
+              <option value="alpine-tiny">Alpine Tiny Cloud (offline: root + alpine)</option>
+            </select>
+          </label>
+          <label class="field" id="ciUserField">Usuario<input name="ci_user" id="ciUser" value="root" maxlength="32" autocomplete="off"></label>
+          <label class="field">Contraseña<span id="ciPassReq" class="muted"> (opcional)</span><input name="ci_password" id="ciPassword" type="password" maxlength="128" autocomplete="new-password"></label>
+          <label class="field full" id="ciSshField">Clave pública SSH (opcional)<textarea name="ci_ssh_key" id="ciSshKey" rows="2" placeholder="ssh-ed25519 AAAA…" spellcheck="false"></textarea></label>
+          <p class="form-hint full" id="ciHint">Genera user-data/meta-data y un seed.iso con xorriso; se conecta como disco de solo lectura. En cloud-init el usuario tendrá sudo sin contraseña y arranque por consola serial.</p>
         </div>
       </div>`;
 
@@ -369,25 +494,39 @@
           mac: $('.nic-edit-mac', row).value.trim() || null,
         }));
         const ciOn = $('#vmCloudInit', formEl).checked;
+        const profile = $('#vmCiProfile', formEl).value;
+        const offline = $('#vmOffline', formEl).checked;
+        const password = $('#ciPassword', formEl).value || null;
+        const diskImage = $('#vmDiskImage', formEl).value.trim() || null;
         const spec = {
           name: $('input[name="name"]', formEl).value.trim(),
           memory_mb: Number($('#vmMem', formEl).value),
           cpus: Number($('#vmCpus', formEl).value),
           disk_gb: Number($('#vmDisk', formEl).value),
           iso: $('#vmIso', formEl).value.trim() || null,
-          bridge: nics[0]?.bridge || '',
-          mac: nics[0]?.mac || null,
-          nics,
+          disk_image: diskImage,
+          offline,
+          bridge: offline ? '' : (nics[0]?.bridge || ''),
+          mac: offline ? null : (nics[0]?.mac || null),
+          nics: offline ? [] : nics,
           cloud_init: ciOn ? {
-            user: $('#ciUser', formEl).value.trim() || 'netlab',
-            password: $('#ciPassword', formEl).value || null,
+            user: $('#ciUser', formEl).value.trim() || 'root',
+            password,
             ssh_key: $('#ciSshKey', formEl).value.trim() || null,
+            profile,
           } : null,
         };
         if (!spec.name) throw new Error('Indica un nombre para la VM');
-        if (!nics.length) throw new Error('Añade al menos una NIC');
+        if (!offline && !nics.length) throw new Error('Añade al menos una NIC o marca «VM aislada sin red»');
+        if (ciOn && profile === 'alpine-tiny') {
+          if (!password) throw new Error('Alpine Tiny Cloud necesita una contraseña para root y alpine');
+          if (!diskImage) throw new Error('Indica una imagen qcow2 de Alpine Cloud (disco base)');
+        }
+        if (ciOn && profile === 'cloud-init' && diskImage && /(^|[^a-z])nocloud([^a-z]|$)/i.test(diskImage)) {
+          throw new Error('Las imágenes Debian «nocloud» no incluyen cloud-init, así que no aplican usuario ni contraseña. Usa la variante «genericcloud» o «generic» de Debian Cloud.');
+        }
         const res = await api(`/api/labs/${enc(state.currentLabId)}/vms`, { method: 'POST', body: spec });
-        NL.toast('VM creada', 'ok', `${res.name} · ${nics.length} NIC(s)${ciOn ? ' · cloud-init' : ''}`);
+        NL.toast('VM creada', 'ok', `${res.name} · ${offline ? 'sin red' : `${nics.length} NIC(s)`}${ciOn ? (profile === 'alpine-tiny' ? ' · Alpine Tiny Cloud' : ' · cloud-init') : ''}${diskImage ? ' · imagen qcow2' : ''}`);
         state.selected = { kind: 'vm', name: res.name };
         await NL.refreshIsos();
         await NL.refreshState(false);
@@ -419,6 +558,15 @@
       syncRows();
     });
 
+    const syncCiProfile = () => {
+      const alpine = $('#vmCiProfile', form).value === 'alpine-tiny';
+      $('#ciUserField', form).classList.toggle('hidden', alpine);
+      $('#ciSshField', form).classList.toggle('hidden', alpine);
+      $('#ciPassReq', form).textContent = alpine ? ' (obligatoria)' : ' (opcional)';
+      $('#ciHint', form).textContent = alpine
+        ? 'Genera user-data/meta-data y un seed.iso (cidata) con hashed_passwd (SHA-512 crypt) y lock_passwd: false para root y alpine, ssh_pwauth: true; se conecta como CD-ROM de solo lectura. Arranque desatendido y sin red.'
+        : 'Genera user-data/meta-data y un seed.iso con xorriso; se conecta como disco de solo lectura. La contraseña se envía como hash SHA-512 (hashed_passwd); el usuario tendrá sudo sin contraseña. La imagen debe incluir cloud-init (p. ej. Debian «genericcloud» o «generic», no «nocloud») y las credenciales solo se aplican en el primer arranque.';
+    };
     $('#vmTemplate', form).addEventListener('change', (e) => {
       const t = VM_TEMPLATES[e.target.value] || VM_TEMPLATES.custom;
       $('#vmMem', form).value = t.memory_mb;
@@ -427,11 +575,18 @@
       const ci = $('#vmCloudInit', form);
       ci.checked = t.ci;
       $('#ciFields', form).classList.toggle('hidden', !t.ci);
-      if (t.ci) $('#ciUser', form).value = t.user;
+      if (t.ci) {
+        $('#vmCiProfile', form).value = t.alpine ? 'alpine-tiny' : 'cloud-init';
+        $('#ciUser', form).value = t.user || 'root';
+        $('#vmOffline', form).checked = !!t.alpine;
+      }
+      syncCiProfile();
     });
     $('#vmCloudInit', form).addEventListener('change', (e) => {
       $('#ciFields', form).classList.toggle('hidden', !e.target.checked);
     });
+    $('#vmCiProfile', form).addEventListener('change', syncCiProfile);
+    syncCiProfile();
   };
 
   /* ---------------- instantáneas de VM ---------------- */

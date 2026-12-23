@@ -474,6 +474,42 @@ fn lab_topology_lifecycle() {
         seed.display()
     );
     assert!(seed.metadata().unwrap().len() > 2048);
+    // cloud-init estándar: contraseña como hash SHA-512, nunca en claro.
+    let ci_dir = seed.parent().unwrap();
+    let user_data = std::fs::read_to_string(ci_dir.join("user-data")).unwrap();
+    assert!(user_data.contains("name: \"netlab\""), "{user_data}");
+    assert!(user_data.contains("hashed_passwd: \"$6$"), "{user_data}");
+    assert!(
+        !user_data.contains("plain_text_passwd") && !user_data.contains("secreto-integracion"),
+        "la contraseña no debe escribirse en claro: {user_data}"
+    );
+    assert!(!user_data.contains("disable_root:"), "{user_data}");
+
+    // Con usuario root se habilita su login (cloud-init lo bloquea por defecto).
+    let (status, vm_root) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/vms"),
+        Some(json!({
+            "name": "pc-root",
+            "memory_mb": 256,
+            "cpus": 1,
+            "disk_gb": 1,
+            "nics": [],
+            "offline": true,
+            "cloud_init": { "user": "root", "password": "otra-clave" }
+        })),
+    );
+    assert_eq!(status, 200, "crear VM root: {vm_root}");
+    let root_data = std::fs::read_to_string(
+        PathBuf::from(vm_root["disk"].as_str().unwrap()).with_file_name("cloud-init/user-data"),
+    )
+    .unwrap();
+    assert!(root_data.contains("disable_root: false"), "{root_data}");
+    assert!(root_data.contains("name: \"root\""), "{root_data}");
+    assert!(root_data.contains("hashed_passwd: \"$6$"), "{root_data}");
+    assert!(!root_data.contains("otra-clave"), "{root_data}");
+    let (status, _) = server.api("DELETE", &format!("/api/labs/{id}/vms/pc-root"), None);
+    assert_eq!(status, 200);
 
     // Mover una NIC de bridge desde el inspector.
     let (status, moved) = server.api(
@@ -575,6 +611,192 @@ fn lab_topology_lifecycle() {
         std::thread::sleep(Duration::from_millis(120));
     }
     let _ = std::fs::remove_file(iso);
+}
+
+#[test]
+fn alpine_qcow2_offline_tiny_cloud() {
+    if !userns_available() {
+        eprintln!("omitido: unshare -Urnm no está disponible en este entorno");
+        return;
+    }
+    if !has_bin("qemu-img") {
+        eprintln!("omitido: qemu-img no está instalado");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("netlab-it-{}-alpine-img", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir imágenes");
+    let image = dir.join("alpine-3.25.1-x86_64-limine-tiny-r0.qcow2");
+    let out = Command::new("qemu-img")
+        .args(["create", "-f", "qcow2"])
+        .arg(&image)
+        .arg("1M")
+        .output()
+        .expect("qemu-img create");
+    assert!(
+        out.status.success(),
+        "qemu-img create: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let fake = dir.join("no-es-qcow2.qcow2");
+    std::fs::write(&fake, b"esto no es qcow2").unwrap();
+
+    let server = Server::start("alpine");
+    // El directorio de ISOs configura también las imágenes qcow2 listadas.
+    let (status, saved) = server.api(
+        "POST",
+        "/api/settings",
+        Some(json!({ "iso_dir": dir.to_string_lossy() })),
+    );
+    assert_eq!(status, 200, "ajustes: {saved}");
+    let (status, listing) = server.api("GET", "/api/isos", None);
+    assert_eq!(status, 200, "listado: {listing}");
+    assert_eq!(
+        listing["images"][0]["name"],
+        "alpine-3.25.1-x86_64-limine-tiny-r0.qcow2"
+    );
+
+    let id = server.create_lab("Integración Alpine");
+    server.wait_lab(&id, "bridge lab0", |s| {
+        s["bridges"]
+            .as_array()
+            .map(|b| b.iter().any(|x| x["name"] == "lab0"))
+            .unwrap_or(false)
+    });
+
+    // Imagen que no es qcow2: se rechaza sin crear la VM.
+    let (status, err) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/vms"),
+        Some(json!({
+            "name": "alpine-malo",
+            "disk_image": fake.to_string_lossy(),
+            "offline": true,
+            "nics": []
+        })),
+    );
+    assert_eq!(status, 400, "imagen inválida debe fallar: {err}");
+
+    // Alpine Cloud offline: copia el qcow2, genera seed Tiny Cloud y no usa NICs.
+    let (status, vm) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/vms"),
+        Some(json!({
+            "name": "alpine1",
+            "memory_mb": 256,
+            "cpus": 1,
+            "disk_gb": 1,
+            "disk_image": image.to_string_lossy(),
+            "offline": true,
+            "nics": [],
+            "cloud_init": {
+                "user": "alpine",
+                "password": "tupassword",
+                "profile": "alpine-tiny"
+            }
+        })),
+    );
+    assert_eq!(status, 200, "crear VM Alpine: {vm}");
+    assert_eq!(vm["offline"], true);
+    assert_eq!(vm["cloud_init"], true);
+    assert_eq!(vm["cloud_init_profile"], "alpine-tiny");
+    assert!(vm["nics"].as_array().unwrap().is_empty());
+    assert!(vm["disk_image"]
+        .as_str()
+        .unwrap()
+        .ends_with("alpine-3.25.1-x86_64-limine-tiny-r0.qcow2"));
+
+    // El disco de la VM es una copia qcow2 y el original sigue intacto.
+    let (status, _, disk) = server
+        .request(
+            "GET",
+            &format!("/api/labs/{id}/vms/alpine1/disk?token={}", server.token),
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(&disk[..4], b"QFI\xfb");
+    assert!(image.is_file());
+
+    // Seed cidata con hashed_passwd para root y alpine (Tiny Cloud no lee chpasswd).
+    let vm_dir = server
+        .home
+        .join("labs")
+        .join(&id)
+        .join("vms")
+        .join("alpine1");
+    let user_data = std::fs::read_to_string(vm_dir.join("cloud-init/user-data")).unwrap();
+    assert!(user_data.contains("name: root"));
+    assert!(user_data.contains("name: alpine"));
+    assert!(user_data.contains("hashed_passwd: \"$6$"));
+    assert!(user_data.contains("lock_passwd: false"));
+    assert!(!user_data.contains("chpasswd:"));
+    assert!(user_data.contains("ssh_pwauth: true"));
+    let meta = std::fs::read_to_string(vm_dir.join("cloud-init/meta-data")).unwrap();
+    assert!(meta.contains("local-hostname: \"alpine1\""));
+    assert!(vm_dir.join("cloud-init/seed.iso").is_file());
+
+    let (status, _) = server.api("DELETE", &format!("/api/labs/{id}"), None);
+    assert_eq!(status, 200);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn borrar_nodo_vm_elimina_disco_y_no_reutiliza_restos() {
+    if !userns_available() {
+        eprintln!("omitido: unshare -Urnm no está disponible en este entorno");
+        return;
+    }
+    if !has_bin("qemu-img") {
+        eprintln!("omitido: qemu-img no está instalado");
+        return;
+    }
+    let server = Server::start("stale-disk");
+    let id = server.create_lab("Integración disco obsoleto");
+    server.wait_lab(&id, "bridge lab0", |s| {
+        s["bridges"]
+            .as_array()
+            .map(|b| b.iter().any(|x| x["name"] == "lab0"))
+            .unwrap_or(false)
+    });
+    let (status, node) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/nodes"),
+        Some(json!({
+            "name": "server", "kind": "equipment", "backend": "vm",
+            "subtype": "cloud", "ports": 1,
+            "vm": { "memory_mb": 128, "cpus": 1, "disk_gb": 1 }
+        })),
+    );
+    assert_eq!(status, 200, "crear nodo VM: {node}");
+    let disk = server
+        .home
+        .join("labs")
+        .join(&id)
+        .join("vms/server/disk.qcow2");
+    assert!(disk.is_file(), "el disco debe existir: {}", disk.display());
+
+    // Eliminar el nodo lógico debe borrar también su disco: si no, recrear
+    // una VM con el mismo nombre reutilizaría el sistema operativo anterior.
+    let (status, _) = server.api("DELETE", &format!("/api/labs/{id}/nodes/vm:server"), None);
+    assert_eq!(status, 200, "eliminar nodo VM");
+    assert!(!disk.exists(), "el disco debe eliminarse al borrar el nodo");
+
+    // Un disco huérfano tampoco se reutiliza en silencio al crear una VM.
+    let stale = server.home.join("labs").join(&id).join("vms/huerfana");
+    std::fs::create_dir_all(&stale).unwrap();
+    std::fs::write(stale.join("disk.qcow2"), b"QFI\xfbresto").unwrap();
+    let (status, err) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/vms"),
+        Some(json!({ "name": "huerfana", "disk_gb": 1, "offline": true })),
+    );
+    assert_eq!(status, 400, "disco huérfano debe rechazarse: {err}");
+
+    let (status, _) = server.api("DELETE", &format!("/api/labs/{id}"), None);
+    assert_eq!(status, 200);
 }
 
 #[test]
@@ -1806,4 +2028,59 @@ fn mcp_stdio_expone_herramientas_y_habla_con_la_api() {
         status.success(),
         "el servidor MCP debe salir limpio al cerrar stdin"
     );
+}
+
+#[test]
+fn iso_upload_endpoint() {
+    let server = Server::start("iso-upload");
+    let token = server.token.clone();
+    let upload = |name: &str, body: &[u8]| {
+        let path = format!("/api/isos/upload?name={name}");
+        let (status, _, resp) = server
+            .request(
+                "POST",
+                &path,
+                Some(&token),
+                Some(body),
+                &[("Content-Type", "application/octet-stream")],
+            )
+            .expect("subida de ISO");
+        (status, String::from_utf8_lossy(&resp).to_string())
+    };
+
+    // Sin directorio configurado se crea <home>/isos y se guarda el ajuste.
+    let (status, body) = upload("debian.iso", b"ISO falsa de prueba");
+    assert_eq!(status, 200, "subida ISO: {body}");
+    let isos_dir = server.home.join("isos");
+    let saved = isos_dir.join("debian.iso");
+    assert_eq!(std::fs::read(&saved).unwrap(), b"ISO falsa de prueba");
+    let (_, settings) = server.api("GET", "/api/settings", None);
+    assert_eq!(
+        settings["iso_dir"].as_str(),
+        Some(isos_dir.to_string_lossy().as_ref())
+    );
+    let (_, listing) = server.api("GET", "/api/isos", None);
+    assert!(listing["isos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["name"] == "debian.iso"));
+
+    // Nombres con ruta o extensión no admitida: 400.
+    assert_eq!(upload("../fuera.iso", b"x").0, 400);
+    assert_eq!(upload("script.sh", b"x").0, 400);
+
+    // Un qcow2 con firma inválida se rechaza sin dejar archivo ni temporal.
+    assert_eq!(upload("malo.qcow2", b"esto no es qcow2").0, 400);
+    assert!(!isos_dir.join("malo.qcow2").exists());
+    assert!(!isos_dir.join(".malo.qcow2.upload").exists());
+
+    // Un qcow2 con firma válida se acepta.
+    let (status, body) = upload("base.qcow2", b"QFI\xfb resto");
+    assert_eq!(status, 200, "subida qcow2: {body}");
+
+    // No se sobrescribe sin overwrite; con overwrite=true sí.
+    assert_eq!(upload("debian.iso", b"otra").0, 400);
+    assert_eq!(upload("debian.iso&overwrite=true", b"otra").0, 200);
+    assert_eq!(std::fs::read(&saved).unwrap(), b"otra");
 }

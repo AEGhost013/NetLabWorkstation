@@ -1,0 +1,133 @@
+# Seguridad
+
+## Principios
+
+1. **No tocar la red del host**: todo el L2 de laboratorio queda dentro de su
+   netns. El backend nunca ejecuta `ip`, `iptables` ni rutas del host.
+2. **Sin daemons de contenedores**: no Docker, Podman ni libvirt.
+3. **Uplink solo con autorización explícita** y a través de `uplink-helper` con
+   `sudo -n`.
+4. **Mínimo privilegio**: el backend corre sin privilegios de red en el host;
+   el supervisor es root solo dentro de su user namespace.
+5. **Estado y credenciales locales**: `session.token` y `lab.json` con permisos
+   0600; nunca se commitean ni se imprimen en logs.
+
+## Superficie de red
+
+- Bind exclusivo en `127.0.0.1` (no configurable a otra interfaz).
+- Validación de la cabecera `Host` contra loopback (anti DNS-rebinding).
+- Validación de `Origin`/`Sec-Fetch-Site` (CSRF): solo loopback y same-origin
+  en peticiones que modifican estado.
+- CORS no habilitado; la UI y la API comparten origen.
+
+## Autenticación de sesión
+
+- Al arrancar se genera un token aleatorio de 256 bits (`/dev/urandom`, con
+  fallback a dos UUID v4) y se escribe en `<home>/session.token` (0600,
+  escritura atómica tmp+rename).
+- El token se inyecta en `index.html` como `<meta name="netlab-token">` y se
+  exige en `x-netlab-token` o `?token=` en toda la API salvo `/api/health`.
+- **Caducidad por inactividad**: `NETLAB_IDLE_SECS` (por defecto 12 h). Los
+  `GET` pasivos no renuevan; las operaciones que modifican estado y las
+  terminales llaman a `touch()`. Al expirar, el token rota y hay que recargar
+  la página.
+- El token no se imprime en logs ni se incluye en ejemplos reales.
+
+## Cabeceras y contenido
+
+- CSP estricta: `default-src 'self'` (sin scripts inline; el token va en un
+  `<meta>` y los JS son archivos servidos por el backend).
+- `X-Frame-Options: DENY`.
+- `X-Content-Type-Options: nosniff`.
+- `Referrer-Policy: no-referrer`.
+- `Cache-Control: no-store`.
+- Assets servidos con tipo MIME calculado; el frontend escapa todo dato
+  dinámico con `NL.esc()` y codifica URLs.
+
+## Aislamiento de laboratorios
+
+- Cada laboratorio corre en `unshare -Urnm` (user + mount + net namespace).
+- `sysfs` se remonta de forma privada en el mount namespace para que el
+  supervisor solo vea sus interfaces.
+- Los QEMU se lanzan desde un hilo persistente con `PR_SET_PDEATHSIG`, por lo
+  que mueren con el supervisor y no mantienen vivo el netns.
+- El shell del laboratorio es `root` **solo dentro del user namespace** (uid 0
+  mapeado al usuario sin privilegios del servicio) y está aislado en red. No es
+  root del host. Comparte el sistema de archivos del usuario del backend, así
+  que puede leer/escribir lo que ese usuario pueda, incluido el estado de
+  NetLab. Para aislar el estado se recomienda el usuario dedicado `netlab`.
+- El terminal del host se ejecuta fuera del netns; exige confirmación explícita
+  en la UI y `confirm=host` en el backend.
+
+## Uplink autorizado
+
+- Único proceso root real: `uplink-helper`, invocado con `sudo -n` y acotado
+  por `/etc/sudoers.d/netlab-workstation` únicamente a ese subcomando.
+- El helper valida:
+  - que se ejecuta como root (`geteuid() == 0`);
+  - que `lab_id` y `host_if` son seguros;
+  - que el PID pertenece a un supervisor de *ese* laboratorio (línea de
+    comandos y propietario);
+  - que existe `/proc/<pid>/ns/net`;
+  - que la interfaz del host no existe ya.
+- Subred `/30` determinista (`10.213.x.0/30`), sin colisión práctica dentro
+  del rango.
+- NAT opcional con `iptables` masquerade/forward solo para esa subred.
+- Estado root en `/run/netlab-uplink/<lab_id>.json`; se limpia al borrar el
+  laboratorio o desinstalar.
+- Sin la regla sudoers el endpoint devuelve error claro y no toca el host.
+
+## Validación de entrada
+
+- `require_id`: id de laboratorio y `job_id` alfanuméricos de 1–64.
+- `safe_vm`: nombre de VM ≤ 24, sin `/`, `..`, punto inicial; solo
+  alfanuméricos, `-`, `_`, `.`.
+- `safe_component`: ≤ 32, sin `/`, `..`, `-` inicial ni `.`/`..`.
+- `iso_upload_name`: un único componente sin rutas ni punto inicial, extensión
+  `.iso`/`.img`/`.qcow2`, máx. 160 caracteres.
+- Nombres de interfaces, bridges, VLAN y snapshots validados antes de usarlos
+  en `ip`/QEMU; nunca se pasa entrada del usuario a una shell.
+- Subidas de ISOs/Imágenes: límite 64 GiB, temporal `.upload` + rename, firma
+  `QFI\xfb` para qcow2, sin sobrescritura salvo `overwrite=true`.
+- Subidas de disco: límite 600 GiB, solo VM detenida, firma `QFI\xfb`,
+  temporal + rename.
+- Descarga de disco: solo VM detenida y nombre validado.
+- Plugins: `entry` relativo dentro del plugin y ejecutable; sin `..` ni rutas
+  absolutas; lanzamiento sin shell; objetivos validados contra el estado real.
+
+## Plugins
+
+- Se cargan solo de directorios locales; nunca de la red.
+- La ejecución exige token y CSRF.
+- Se lanzan sin shell, en sesión/grupo de procesos propio (`setsid`) para poder
+  cancelarlos (SIGTERM → SIGKILL 1,5 s).
+- Capturan como máximo 64 KiB por flujo.
+- Corren con el usuario del servicio **fuera** del netns del lab: un plugin es
+  código local de confianza. En producción `<home>/plugins` pertenece a
+  `netlab`; en desarrollo, cualquiera con escritura en `plugins/` o
+  `NETLAB_PLUGINS_DIR` puede ejecutar código como el backend.
+- La copia sin privilegios de `dumpcap` en
+  `<home>/cache/wireshark-prefix/` no lleva setuid ni capabilities y solo lee
+  el pcap recibido por `stdin`.
+
+## Servicio systemd
+
+- `ProtectSystem=strict`, `ProtectHome=read-only`, `ReadWritePaths` limitado
+  al estado, `PrivateTmp`, `ProtectKernel*`, `ProtectControlGroups`,
+  `ProtectClock`, `ProtectHostname`.
+- `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`.
+- `RestrictNamespaces=~user net mount`.
+- `RestrictSUIDSGID`, `RestrictRealtime`, `LockPersonality`, `UMask=0077`.
+- `NoNewPrivileges=no` únicamente para permitir `sudo -n` al helper de uplink;
+  el resto de la operación corre sin privilegios.
+
+## Reglas para agentes y desarrolladores
+
+- No modificar `wlan0`, `br0`, bridges, taps o rutas del host.
+- No leer ni modificar estado real del usuario en pruebas: usar `NETLAB_HOME`
+  temporal (p. ej. `/tmp/opencode/netlab-test-*`).
+- No borrar `~/.netlab-workstation`, discos qcow2 ni capturas sin permiso.
+- No matar procesos ajenos (backend en 8787, supervisores/QEMU en ejecución)
+  sin avisar y pedir permiso.
+- No imprimir ni commitear `session.token` ni credenciales de cloud-init.
+- No añadir dependencias incompatibles con AGPL-3.0 ni cambiar la licencia.

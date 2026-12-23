@@ -37,6 +37,10 @@ pub enum Request {
     },
     AddVm {
         spec: VmSpec,
+        /// `true` solo al restaurar un laboratorio guardado: conserva el
+        /// `disk.qcow2` existente en lugar de recrearlo o rechazar el alta.
+        #[serde(default)]
+        reuse_disk: bool,
     },
     StartVm {
         name: String,
@@ -179,6 +183,10 @@ pub struct NicSpec {
 }
 
 /// Datos para generar el seed ISO de cloud-init (NoCloud).
+///
+/// `profile` selecciona el formato del `user-data`: `None` (cloud-init
+/// genérico de Debian/Ubuntu) o `Some("alpine-tiny")` para Alpine Tiny Cloud
+/// sin red (contraseñas de `root` y `alpine`, `ssh_pwauth`).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CloudInit {
     #[serde(default = "default_ci_user")]
@@ -187,11 +195,13 @@ pub struct CloudInit {
     pub password: Option<String>,
     #[serde(default)]
     pub ssh_key: Option<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
 }
 
 /// Usuario por defecto creado por cloud-init.
 pub fn default_ci_user() -> String {
-    "netlab".to_string()
+    "root".to_string()
 }
 
 /// Especificación de alta de una VM (la usan la API, los labs y el import).
@@ -217,6 +227,13 @@ pub struct VmSpec {
     pub nics: Vec<NicSpec>,
     #[serde(default)]
     pub cloud_init: Option<CloudInit>,
+    /// Imagen qcow2 base aportada por el usuario (p. ej. Alpine Cloud `tiny`):
+    /// se copia como disco de la VM y el archivo original no se modifica.
+    #[serde(default)]
+    pub disk_image: Option<String>,
+    /// `true` para arrancar sin NICs (`-nic none`, VM totalmente aislada).
+    #[serde(default)]
+    pub offline: bool,
     /// Rol lógico de la VM: `equipment`, `router_vm` o `switch_vm`.
     #[serde(default)]
     pub role: String,
@@ -492,6 +509,15 @@ pub struct VmInfo {
     pub nics: Vec<NicInfo>,
     #[serde(default)]
     pub cloud_init: bool,
+    /// Perfil de cloud-init activo (`alpine-tiny` o `None` para el genérico).
+    #[serde(default)]
+    pub cloud_init_profile: Option<String>,
+    /// Imagen qcow2 base con la que se creó el disco, si la hubo.
+    #[serde(default)]
+    pub disk_image: Option<String>,
+    /// `true` si la VM se arranca sin NICs (`-nic none`).
+    #[serde(default)]
+    pub offline: bool,
     #[serde(default)]
     pub vnc: bool,
     #[serde(default)]

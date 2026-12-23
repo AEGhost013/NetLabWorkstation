@@ -19,6 +19,9 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 libc = "0.2"
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+ureq = { version = "2.12", default-features = false, features = ["json"] }
+tungstenite = "0.29"
 
 [profile.release]
 opt-level = "z"

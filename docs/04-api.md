@@ -1,0 +1,259 @@
+# API HTTP y WebSockets
+
+Base: `http://127.0.0.1:8787` (o el `--port` configurado). La UI y todos los
+clientes hablan con esta API.
+
+## Autenticación, CSRF y cabeceras
+
+- **Token**: `<home>/session.token` (0600, 64 hex). Se inyecta en `index.html`
+  como `<meta name="netlab-token">`. Toda la API salvo `GET /api/health` exige
+  `x-netlab-token: <token>` o `?token=<token>` (descargas y WebSocket).
+- **Sesión**: caduca por inactividad (`NETLAB_IDLE_SECS`, 12 h por defecto).
+  Al caducar, el backend rota el token y responde con error de sesión caducada;
+  la UI avisa y hay que recargar. Los `GET` pasivos no renuevan la sesión; los
+  `POST`/`PUT`/`DELETE` y la interacción en terminales sí (`auth.touch()`).
+- **CSRF**: se valida `Origin` / `Sec-Fetch-Site` (solo loopback y
+  same-origin) en peticiones que modifican estado.
+- **Host**: se valida la cabecera `Host` (anti DNS-rebinding) contra loopback.
+- **Cabeceras de seguridad**: CSP estricta (`default-src 'self'`, sin scripts
+  inline), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy: no-referrer`, `Cache-Control: no-store`.
+- **Errores**: validación → 400; recurso inexistente → 404; conflicto de estado
+  (p. ej. VM en marcha o socket ausente) → 409. El cuerpo suele ser texto con
+  el mensaje en español. Los errores del supervisor se propagan como 400 con
+  el mensaje.
+
+Ejemplo con `curl`:
+
+```bash
+TOKEN=$(cat ~/.netlab-workstation/session.token)
+curl -s -H "x-netlab-token: $TOKEN" http://127.0.0.1:8787/api/labs | jq .
+```
+
+## Validación de identificadores
+
+- `id` de laboratorio, `job_id`: alfanumérico ASCII, 1–64 caracteres.
+- Nombre de VM (`safe_vm`): ≤ 24, alfanumérico más `-_.`, sin `/`, `..` ni
+  punto inicial.
+- Componente de ruta (`safe_component`, routers): ≤ 32, alfanumérico más
+  `-_.`, sin `/`, `..`, `-` inicial ni `.`/`..`.
+- Interfaces, bridges, VLAN y snapshots: validados en el supervisor (longitud y
+  caracteres permitidos) antes de ejecutar `ip`/QEMU.
+
+## Endpoints REST
+
+### Sistema, ajustes e ISOs
+
+| Método | Ruta | Cuerpo / query | Respuesta / notas |
+|---|---|---|---|
+| `GET` | `/api/health` | — | `{ok, version}`. Sin token. |
+| `GET` | `/api/preflight` | — | `{checks: Check[], all_required_ok}` |
+| `GET` | `/api/settings` | — | `{iso_dir, recent_count}` |
+| `POST` | `/api/settings` | `{iso_dir: string\|null}` | `{iso_dir}`; valida directorio absoluto, existente y legible |
+| `GET` | `/api/isos` | — | `{iso_dir, isos[], images[], recent[], error?}`; `isos`/`images` son `{name, path, size, exists}` |
+| `POST` | `/api/isos/upload?name=<archivo>[&overwrite=true]` | binario | Sube `.iso`/`.img`/`.qcow2` (máx. 64 GiB). Valida nombre y firma `QFI\xfb` en qcow2. Escribe temporal y renombra. Sin directorio configurado crea y guarda `<home>/isos`. |
+
+### Plugins
+
+| Método | Ruta | Cuerpo / query | Respuesta |
+|---|---|---|---|
+| `GET` | `/api/plugins` | — | `{plugins: PluginInfo[], dirs: string[]}` |
+| `POST` | `/api/plugins/{id}/run` | `{action, lab_id, target?: {kind, name}}` | `PluginJob` |
+| `GET` | `/api/plugins/jobs?lab_id=<id>` | — | `{jobs: PluginJob[]}` |
+| `GET` | `/api/plugins/jobs/{job_id}` | — | `PluginJob` |
+| `POST` | `/api/plugins/jobs/{job_id}/cancel` | — | `PluginJob` cancelado |
+
+`target.kind` ∈ `lab`, `interface`, `bridge`, `vm`; `name` debe existir en el
+estado real del laboratorio (`lab` ignora el nombre). Lanzar un plugin registra
+`plugin:<id>/<acción>` en la auditoría del lab. Ver [08-plugins.md](08-plugins.md).
+
+### Laboratorios
+
+| Método | Ruta | Cuerpo / query | Respuesta |
+|---|---|---|---|
+| `GET` | `/api/labs` | — | `LabSummary[]` = `{id, name, alive, created_at}` |
+| `POST` | `/api/labs` | `{name}` | `LabSummary` |
+| `DELETE` | `/api/labs/{id}` | — | `{ok: true}`; cancela jobs del lab y limpia uplink |
+| `GET` | `/api/labs/{id}/state` | — | `LabState` (interfaces, bridges, VMs, logical, events, generated_at) |
+| `GET` | `/api/labs/{id}/export` | — | Descarga JSON (`netlab-<id>.json`) con la topología exportable |
+| `POST` | `/api/labs/import` | `{name?, config: LabConfig}` | `{lab: LabSummary, warnings: string[]}` |
+| `GET` | `/api/labs/{id}/topology-snapshots` | — | `{snapshots: TopologySnapshotSummary[]}` |
+| `POST` | `/api/labs/{id}/topology-snapshots` | `{name}` | `TopologySnapshotSummary` |
+| `POST` | `/api/labs/{id}/topology-snapshots/{name}/restore` | — | `{lab, warnings}` (crea lab nuevo) |
+| `POST` | `/api/labs/{id}/uplink` | `{nat?: bool, host_if?: string, l2?: bool}` | `{ok: true, detail}`; registra evento `uplink` en auditoría |
+
+### Topología lógica, cables y routers
+
+| Método | Ruta | Cuerpo | Respuesta / notas |
+|---|---|---|---|
+| `POST` | `/api/labs/{id}/nodes` | `NodeCreateRequest` | Nodo lógico creado y primitiva (VM, netns, bridge) |
+| `DELETE` | `/api/labs/{id}/nodes/{node}` | — | Borra nodo, cables y primitiva |
+| `POST` | `/api/labs/{id}/nodes/{node}/ports` | — | Añade puerto/NIC lógica |
+| `DELETE` | `/api/labs/{id}/nodes/{node}/ports/{port}` | — | Quita puerto libre (sin cables) |
+| `POST` | `/api/labs/{id}/nodes/{node}/config` | `{config: RouterConfig, ports: RouterPortConfig[]}` | Configura router netns (IPv4 por puerto, forwarding, gateway, NAT) |
+| `POST` | `/api/labs/{id}/cables` | `{a: {node, port}, b: {node, port}}` | Conecta puertos creando tap/veth/bridge auxiliar |
+| `DELETE` | `/api/labs/{id}/cables/{cable}` | — | Elimina cable y sus primitivas |
+| `POST` | `/api/labs/{id}/layout` | `{view: "logical"\|"hood", positions: {id: {x, y}}}` | Guarda posiciones de la vista |
+| `POST` | `/api/labs/{id}/interfaces/{iface}/master` | `{master: string\|null}` | Esclaviza interfaz a bridge o la libera; sincroniza cables lógicos |
+
+### Red L2 (bridges, veth, VLAN)
+
+| Método | Ruta | Cuerpo | Notas |
+|---|---|---|---|
+| `POST` | `/api/labs/{id}/bridges` | `{name}` | Crea bridge (y nodo switch lógico) |
+| `DELETE` | `/api/labs/{id}/bridges/{name}` | — | Solo si no tiene puertos |
+| `POST` | `/api/labs/{id}/links` | `{name, peer}` | Crea veth con dos extremos |
+| `DELETE` | `/api/labs/{id}/links/{name}` | — | Borra veth |
+| `POST` | `/api/labs/{id}/vlans` | `{parent, id, name?}` | VLAN 802.1Q (id 1–4094) |
+
+### VMs
+
+| Método | Ruta | Cuerpo / query | Notas |
+|---|---|---|---|
+| `POST` | `/api/labs/{id}/vms` | `VmSpec` | Crea VM; si trae ISO la recuerda en ajustes |
+| `DELETE` | `/api/labs/{id}/vms/{name}` | `?keep_disk=true` | Borra VM y, por defecto, su disco |
+| `POST` | `/api/labs/{id}/vms/{name}/start` | — | Arranca QEMU |
+| `POST` | `/api/labs/{id}/vms/{name}/stop` | `{force?: bool}` | Apagado ordenado ACPI o forzado |
+| `POST` | `/api/labs/{id}/vms/{name}/attach` | `{bridge, nic?: usize}` | Mueve una NIC a otro bridge (VM detenida) |
+| `POST` | `/api/labs/{id}/vms/{name}/iso` | `{iso: string\|null}` | Fija o expulsa ISO (VM detenida); recuerda ISO |
+| `GET` | `/api/labs/{id}/vms/{name}/serial` | `?tail=<n>` (1024–200000, def. 20000) | Texto plano con el log serial |
+| `GET` | `/api/labs/{id}/vms/{name}/disk` | `?token=…` | Descarga `disk.qcow2`; requiere VM detenida |
+| `PUT` | `/api/labs/{id}/vms/{name}/disk` | binario qcow2 | Restaura disco; requiere VM detenida, firma `QFI\xfb`, máx. 600 GiB |
+| `GET` | `/api/labs/{id}/vms/{name}/snapshots` | — | Lista instantáneas (QMP en caliente, `qemu-img` en frío) |
+| `POST` | `/api/labs/{id}/vms/{name}/snapshots` | `{name}` | Crea instantánea |
+| `POST` | `/api/labs/{id}/vms/{name}/snapshots/{snap}/restore` | — | Restaura |
+| `DELETE` | `/api/labs/{id}/vms/{name}/snapshots/{snap}` | — | Elimina |
+
+### WebSockets
+
+Todos exigen token por query (`?token=…`) y, salvo que se indique, el
+laboratorio existente. Los binarios/texto se reenvían tal cual.
+
+| Ruta | Uso | Errores |
+|---|---|---|
+| `/ws/labs/{id}/shell` | Shell PTY dentro del netns del lab (`shell.sock`) | 404 si no existe el lab |
+| `/ws/labs/{id}/routers/{name}/shell` | Shell PTY dentro del netns de un router ligero | 400 parámetros, 409 si no está en ejecución |
+| `/ws/labs/{id}/vms/{name}/serial` | Consola serial interactiva de una VM (`term.sock`) | 400/404/409 |
+| `/ws/labs/{id}/vms/{name}/vnc` | Proxy VNC para noVNC (`vnc.sock`) | 400/404/409 |
+| `/ws/host/shell?confirm=host&token=…` | Shell del host fuera del netns | Exige `confirm=host` |
+
+El shell del host imprime un aviso de que se ejecuta fuera del netns y mata el
+proceso (`SIGHUP` → `SIGKILL` tras 800 ms) al cerrar el WebSocket.
+
+## Cuerpos principales
+
+### `VmSpec`
+
+```json
+{
+  "name": "pc1",
+  "memory_mb": 512,
+  "cpus": 1,
+  "disk_gb": 8,
+  "iso": "/ruta/debian.iso",
+  "bridge": "lab0",
+  "mac": "52:54:00:12:34:56",
+  "nics": [{ "bridge": "lab0", "mac": null }],
+  "cloud_init": {
+    "user": "root",
+    "password": "secreto",
+    "ssh_key": "ssh-ed25519 AAAA...",
+    "profile": null
+  },
+  "disk_image": "/ruta/alpine.qcow2",
+  "offline": false,
+  "role": "equipment",
+  "subtype": "pc"
+}
+```
+
+- `memory_mb` 512, `cpus` 1, `disk_gb` 8 por defecto.
+- Hasta 8 NICs (`MAX_NICS`).
+- `bridge`/`mac` son compatibilidad para la primera NIC; `nics` tiene prioridad.
+- `cloud_init.profile`: `null`/`generic`/`cloud-init` (Debian/Ubuntu) o
+  `alpine-tiny` (Alpine Tiny Cloud).
+- `disk_image`: imagen qcow2 base que se copia con `qemu-img convert`.
+- `offline: true`: QEMU arranca con `-nic none`.
+- `role`: `equipment`, `router_vm`, `switch_vm`.
+- `subtype`: `pc`, `server`, `cloud`, `alpine`, `vm`, etc.
+
+### `NodeCreateRequest`
+
+```json
+{
+  "name": "router1",
+  "kind": "equipment | router | switch | internet",
+  "backend": "vm | netns | bridge | uplink",
+  "subtype": "pc | server | cloud | alpine | router-netns | router-vm | switch-bridge | switch-vm | internet",
+  "ports": 2,
+  "x": 120.0,
+  "y": 80.0,
+  "vm": { "...VmSpec..." }
+}
+```
+
+### `CableBody`
+
+```json
+{ "a": { "node": "node-id-a", "port": "port-id-a" },
+  "b": { "node": "node-id-b", "port": "port-id-b" } }
+```
+
+### `RouterConfigBody`
+
+```json
+{
+  "config": {
+    "forwarding": true,
+    "nat": true,
+    "default_gateway": "10.0.0.1",
+    "wan_port": "port-id"
+  },
+  "ports": [ { "id": "port-id", "ipv4": "10.0.0.2/24" } ]
+}
+```
+
+### `LayoutBody`
+
+```json
+{ "view": "logical", "positions": { "node-id": { "x": 100, "y": 200 } } }
+```
+
+### `UplinkBody`
+
+```json
+{ "nat": true, "host_if": "nluplink0", "l2": true }
+```
+
+## Errores y respuestas del supervisor
+
+Los endpoints que delegan en el supervisor devuelven el `data` de
+`RpcResponse` como JSON (el formato concreto depende de la operación). Las
+operaciones síncronas con timeout en el backend pueden devolver error si el
+supervisor no responde en 20 s (40 s en snapshots, 10 s en layout).
+
+El estado completo (`LabState`) incluye:
+
+```json
+{
+  "lab_id": "abc123",
+  "interfaces": [
+    { "name": "lab0", "kind": "bridge", "state": "up", "mac": "...",
+      "mtu": 1500, "addresses": [], "master": null,
+      "rx_bytes": 0, "tx_bytes": 0, "internal": false }
+  ],
+  "bridges": [ { "name": "lab0", "state": "up", "ports": [], "internal": false } ],
+  "vms": [ { "name": "pc1", "state": "stopped", "bridge": "lab0",
+             "tap": "tap-pc1-0", "mac": "...", "memory_mb": 512,
+             "cpus": 1, "disk_gb": 8, "disk": "/.../disk.qcow2",
+             "iso": null, "serial_log": "/.../serial.log", "pid": null,
+             "error": null, "nics": [], "cloud_init": false,
+             "cloud_init_profile": null, "disk_image": null,
+             "offline": false, "vnc": false, "role": "", "subtype": "" } ],
+  "logical": { "nodes": [], "cables": [], "hood_positions": {}, "uplink": null },
+  "events": [ { "ts": 0, "action": "add-bridge", "ok": true, "detail": "..." } ],
+  "generated_at": 0
+}
+```
+
+Ver todos los campos en [05-modelo-datos.md](05-modelo-datos.md).
