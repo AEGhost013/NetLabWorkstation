@@ -9,9 +9,11 @@
 mod api;
 mod app;
 mod dialogs;
+mod term_emu;
 mod terminal;
 mod topology;
 mod views;
+mod vnc;
 
 use anyhow::{anyhow, bail, Context};
 use app::NativeApp;

@@ -25,7 +25,12 @@ impl NativeApp {
         self.topo_zoom = 1.0;
         self.topo_pan = egui::Vec2::ZERO;
         self.drag_node = None;
-        self.terminal = None;
+        self.hood_drag = None;
+        self.hood_selected = None;
+        self.hood_zoom = 1.0;
+        self.hood_pan = egui::Vec2::ZERO;
+        self.close_terminal();
+        self.close_vnc();
         self.jobs.clear();
         self.topo_snaps.clear();
         self.refresh_state();
@@ -73,6 +78,20 @@ impl NativeApp {
                                 self.selected_cable = None;
                             }
                         }
+                        if self.hood_drag.is_none() {
+                            self.hood_positions = state.logical.hood_positions.clone();
+                        }
+                        if let Some((kind, name)) = &self.hood_selected {
+                            let exists = match kind.as_str() {
+                                "vm" => state.vms.iter().any(|v| &v.name == name),
+                                "bridge" => state.bridges.iter().any(|b| &b.name == name),
+                                "iface" => state.interfaces.iter().any(|i| &i.name == name),
+                                _ => false,
+                            };
+                            if !exists {
+                                self.hood_selected = None;
+                            }
+                        }
                         self.last_state_poll = Instant::now();
                         self.lab_state = Some(*state);
                     }
@@ -98,6 +117,7 @@ impl NativeApp {
                     }
                     if self.view == View::Settings {
                         self.refresh_topo_snaps();
+                        self.spawn_task(|c| Msg::Isos(c.isos()));
                     }
                 }
                 Err(err) => self.toast(format!("{label}: {err}"), true),

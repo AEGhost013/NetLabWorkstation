@@ -13,6 +13,7 @@ use std::time::Instant;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::native) enum View {
     Topology,
+    Hood,
     Machines,
     Network,
     Terminal,
@@ -25,6 +26,7 @@ impl View {
     pub(in crate::native) fn label(self) -> &'static str {
         match self {
             View::Topology => "Topología",
+            View::Hood => "Bajo el capó",
             View::Machines => "Máquinas",
             View::Network => "Red",
             View::Terminal => "Terminal",
@@ -34,8 +36,9 @@ impl View {
         }
     }
 
-    pub(in crate::native) const ALL: [View; 7] = [
+    pub(in crate::native) const ALL: [View; 8] = [
         View::Topology,
+        View::Hood,
         View::Machines,
         View::Network,
         View::Terminal,
@@ -218,7 +221,7 @@ pub(in crate::native) enum TermCmd {
 
 pub(in crate::native) struct TerminalSession {
     pub(in crate::native) title: String,
-    pub(in crate::native) output: Arc<Mutex<String>>,
+    pub(in crate::native) screen: Arc<Mutex<crate::native::term_emu::TermEmu>>,
     pub(in crate::native) input: Sender<TermCmd>,
     pub(in crate::native) alive: Arc<AtomicBool>,
 }
@@ -249,6 +252,13 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) topo_pan: egui::Vec2,
     pub(in crate::native) drag_node: Option<(String, egui::Vec2)>,
     pub(in crate::native) drag_moved: bool,
+    // vista «Bajo el capó»
+    pub(in crate::native) hood_positions: HashMap<String, Position>,
+    pub(in crate::native) hood_zoom: f32,
+    pub(in crate::native) hood_pan: egui::Vec2,
+    pub(in crate::native) hood_drag: Option<(String, egui::Vec2)>,
+    pub(in crate::native) hood_drag_moved: bool,
+    pub(in crate::native) hood_selected: Option<(String, String)>,
     // vistas / ajustes
     pub(in crate::native) settings: Option<SettingsResponse>,
     pub(in crate::native) isos: Option<crate::settings::IsoListing>,
@@ -258,6 +268,10 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) jobs: Vec<crate::plugins::PluginJob>,
     pub(in crate::native) plugin_targets: HashMap<String, (String, String)>,
     pub(in crate::native) iso_dir_edit: String,
+    pub(in crate::native) iso_upload_path: String,
+    pub(in crate::native) iso_upload_overwrite: bool,
+    pub(in crate::native) disk_upload_paths: HashMap<String, String>,
+    pub(in crate::native) disk_download_paths: HashMap<String, String>,
     pub(in crate::native) export_path: String,
     pub(in crate::native) import_path: String,
     pub(in crate::native) import_name: String,
@@ -265,9 +279,9 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) host_confirm: bool,
     pub(in crate::native) vm_attach_bridge: HashMap<String, String>,
     pub(in crate::native) master_edit: HashMap<String, String>,
-    // terminal
+    // terminal y VNC
+    pub(in crate::native) vnc: Option<crate::native::vnc::VncSession>,
     pub(in crate::native) terminal: Option<TerminalSession>,
-    pub(in crate::native) term_input: String,
     // diálogos
     pub(in crate::native) show_new_lab: bool,
     pub(in crate::native) new_lab_name: String,
@@ -329,6 +343,12 @@ impl NativeApp {
             topo_pan: egui::Vec2::ZERO,
             drag_node: None,
             drag_moved: false,
+            hood_positions: HashMap::new(),
+            hood_zoom: 1.0,
+            hood_pan: egui::Vec2::ZERO,
+            hood_drag: None,
+            hood_drag_moved: false,
+            hood_selected: None,
             settings: None,
             isos: None,
             preflight: None,
@@ -337,6 +357,10 @@ impl NativeApp {
             jobs: Vec::new(),
             plugin_targets: HashMap::new(),
             iso_dir_edit: String::new(),
+            iso_upload_path: String::new(),
+            iso_upload_overwrite: false,
+            disk_upload_paths: HashMap::new(),
+            disk_download_paths: HashMap::new(),
             export_path: String::new(),
             import_path: String::new(),
             import_name: String::new(),
@@ -344,8 +368,8 @@ impl NativeApp {
             host_confirm: false,
             vm_attach_bridge: HashMap::new(),
             master_edit: HashMap::new(),
+            vnc: None,
             terminal: None,
-            term_input: String::new(),
             show_new_lab: false,
             new_lab_name: String::new(),
             show_vm_form: false,

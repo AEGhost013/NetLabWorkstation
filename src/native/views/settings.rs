@@ -4,7 +4,7 @@ use crate::native::app::*;
 use eframe::egui;
 use serde_json::Value;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 impl NativeApp {
     pub(in crate::native) fn view_settings(&mut self, ui: &mut egui::Ui) {
@@ -95,14 +95,40 @@ impl NativeApp {
                 for img in &list.images {
                     ui.label(format!("[qcow2] {} · {} · {}", img.name, fmt_bytes(img.size), img.path));
                 }
+            }
+            ui.collapsing("Subir ISO", |ui| {
+                let mut path = self.iso_upload_path.clone();
+                let mut overwrite = self.iso_upload_overwrite;
+                ui.horizontal(|ui| {
+                    ui.label("Archivo local:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut path)
+                            .desired_width(420.0)
+                            .hint_text("/ruta/imagen.iso"),
+                    );
+                    ui.checkbox(&mut overwrite, "Sobrescribir si existe");
+                });
+                let trimmed = path.trim().to_string();
+                if ui
+                    .add_enabled(!trimmed.is_empty(), egui::Button::new("Subir ISO"))
+                    .clicked()
+                {
+                    let src = trimmed.clone();
+                    self.spawn_action("Subir ISO", move |c| {
+                        c.upload_iso_file(Path::new(&src), overwrite)?;
+                        Ok(base_name(&src))
+                    });
+                }
                 ui.label(
                     egui::RichText::new(
-                        "La subida de ISOs y discos se hace desde la UI web o copiando archivos al directorio.",
+                        "Se sube en streaming al directorio de ISOs configurado (límite del servidor).",
                     )
                     .color(MUTED)
                     .small(),
                 );
-            }
+                self.iso_upload_path = path;
+                self.iso_upload_overwrite = overwrite;
+            });
             ui.separator();
             ui.heading("Exportar / importar laboratorio");
             ui.horizontal(|ui| {

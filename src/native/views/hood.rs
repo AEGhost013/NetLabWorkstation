@@ -1,0 +1,1224 @@
+//! Vista «Bajo el capó»: topología real del netns con bridges, VMs, taps,
+//! veth/VLAN y sus enlaces, con posiciones personalizables por laboratorio
+//! (`POST /layout` con `view: "hood"`), inspector y acciones directas.
+//!
+//! La disposición automática replica la de la UI web: bridges en una fila,
+//! VMs alrededor de su bridge primario y el resto de interfaces debajo. Las
+//! posiciones arrastradas se guardan en `logical.hood_positions` con claves
+//! `bridge:<nombre>`, `vm:<nombre>` e `iface:<nombre>`.
+
+use crate::native::app::*;
+use crate::protocol::*;
+use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use std::collections::{HashMap, HashSet};
+use std::f32::consts::PI;
+
+const WORLD_W: f32 = 820.0;
+const BRIDGE_W: f32 = 156.0;
+const BRIDGE_H: f32 = 56.0;
+const VM_W: f32 = 156.0;
+const VM_H: f32 = 60.0;
+const IFACE_W: f32 = 120.0;
+const IFACE_H: f32 = 36.0;
+
+fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn world_to_screen(rect: Rect, pan: Vec2, zoom: f32, world: Pos2) -> Pos2 {
+    Pos2::new(
+        rect.min.x + pan.x + world.x * zoom,
+        rect.min.y + pan.y + world.y * zoom,
+    )
+}
+
+fn screen_to_world(rect: Rect, pan: Vec2, zoom: f32, screen: Pos2) -> Pos2 {
+    Pos2::new(
+        (screen.x - rect.min.x - pan.x) / zoom,
+        (screen.y - rect.min.y - pan.y) / zoom,
+    )
+}
+
+fn tap_set(lab: &LabState) -> HashSet<String> {
+    let mut taps = HashSet::new();
+    for vm in &lab.vms {
+        for nic in &vm.nics {
+            taps.insert(nic.tap.clone());
+        }
+        if !vm.tap.is_empty() {
+            taps.insert(vm.tap.clone());
+        }
+    }
+    taps
+}
+
+/// Interfaces extra que se muestran en «Bajo el capó» (excluye loopback,
+/// bridges y taps de VM, que ya aparecen en sus nodos).
+fn extra_ifaces<'a>(lab: &'a LabState, taps: &HashSet<String>) -> Vec<&'a Iface> {
+    lab.interfaces
+        .iter()
+        .filter(|i| !matches!(i.kind.as_str(), "loopback" | "bridge") && !taps.contains(&i.name))
+        .collect()
+}
+
+/// Calcula la disposición automática de todos los nodos del hood en
+/// coordenadas de mundo.
+fn base_hood_positions(lab: &LabState, extra: &[&Iface]) -> HashMap<String, Pos2> {
+    let mut pos: HashMap<String, Pos2> = HashMap::new();
+    let nb = lab.bridges.len().max(1) as f32;
+    let margin = if lab.bridges.len() > 1 { 105.0 } else { 0.0 };
+    let slot = (WORLD_W - margin * 2.0) / nb;
+    let mut bridge_pos: HashMap<String, Pos2> = HashMap::new();
+    for (i, bridge) in lab.bridges.iter().enumerate() {
+        let p = Pos2::new(margin + slot * (i as f32 + 0.5), 325.0);
+        bridge_pos.insert(bridge.name.clone(), p);
+        pos.insert(format!("bridge:{}", bridge.name), p);
+    }
+    let mut attached: HashMap<&str, Vec<&VmInfo>> = HashMap::new();
+    for bridge in &lab.bridges {
+        attached.entry(bridge.name.as_str()).or_default();
+    }
+    let mut loose: Vec<&VmInfo> = Vec::new();
+    for vm in &lab.vms {
+        let primary = vm
+            .nics
+            .first()
+            .map(|n| n.bridge.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(vm.bridge.as_str());
+        if let Some(list) = attached.get_mut(primary) {
+            list.push(vm);
+        } else {
+            loose.push(vm);
+        }
+    }
+    for (bridge, list) in attached {
+        let Some(bp) = bridge_pos.get(bridge).copied() else {
+            continue;
+        };
+        let n = list.len();
+        if n == 0 {
+            continue;
+        }
+        let spread = 238.0f32.min(62.0 * n as f32);
+        let half = (spread / 2.0) * PI / 180.0;
+        let max_x = 58.0f32.max(bp.x.min(WORLD_W - bp.x) - 86.0);
+        let radius = 188.0f32.min(max_x / half.sin().max(0.24));
+        for (k, vm) in list.iter().enumerate() {
+            let deg = if n == 1 {
+                270.0
+            } else {
+                270.0 - spread / 2.0 + (k as f32 / (n - 1) as f32) * spread
+            };
+            let rad = deg * PI / 180.0;
+            pos.insert(
+                format!("vm:{}", vm.name),
+                Pos2::new(bp.x + rad.cos() * radius, bp.y + rad.sin() * radius * 0.92),
+            );
+        }
+    }
+    let nl = loose.len();
+    for (k, vm) in loose.iter().enumerate() {
+        let spacing = 160.0f32.min(640.0 / nl.max(1) as f32);
+        let x = WORLD_W / 2.0 + (k as f32 - (nl.saturating_sub(1)) as f32 / 2.0) * spacing;
+        pos.insert(format!("vm:{}", vm.name), Pos2::new(x, 500.0));
+    }
+    let ni = extra.len().max(1) as f32;
+    for (k, iface) in extra.iter().enumerate() {
+        let x = if extra.len() == 1 {
+            WORLD_W / 2.0
+        } else {
+            72.0 + (k as f32 * (WORLD_W - 144.0)) / (ni - 1.0)
+        };
+        pos.insert(format!("iface:{}", iface.name), Pos2::new(x, 592.0));
+    }
+    pos
+}
+
+struct Hit {
+    kind: &'static str,
+    name: String,
+    half_w: f32,
+    half_h: f32,
+}
+
+impl NativeApp {
+    pub(in crate::native) fn view_hood(&mut self, ui: &mut egui::Ui) {
+        let Some(lab) = self.lab_state.clone() else {
+            return;
+        };
+        egui::Panel::right("hood-inspector")
+            .resizable(true)
+            .default_size(330.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    self.hood_inspector(ui, &lab);
+                });
+            });
+
+        ui.horizontal(|ui| {
+            ui.heading("Bajo el capó");
+            ui.separator();
+            if ui.button("+ Bridge").clicked() {
+                self.bridge_name.clear();
+                self.show_new_bridge = true;
+            }
+            if ui.button("+ veth").clicked() {
+                self.link_name.clear();
+                self.link_peer.clear();
+                self.show_new_link = true;
+            }
+            if ui.button("+ VLAN").clicked() {
+                self.vlan_parent = lab
+                    .interfaces
+                    .first()
+                    .map(|i| i.name.clone())
+                    .unwrap_or_default();
+                self.vlan_id = 10;
+                self.show_new_vlan = true;
+            }
+            if ui.button("−").on_hover_text("Alejar").clicked() {
+                self.hood_zoom = (self.hood_zoom * 0.85).max(0.35);
+            }
+            if ui.button("+").on_hover_text("Acercar").clicked() {
+                self.hood_zoom = (self.hood_zoom * 1.15).min(2.4);
+            }
+            if ui.button("⌖").on_hover_text("Centrar").clicked() {
+                self.hood_zoom = 1.0;
+                self.hood_pan = Vec2::ZERO;
+            }
+            if ui
+                .button("⟲")
+                .on_hover_text("Restablecer disposición guardada")
+                .clicked()
+            {
+                self.hood_positions.clear();
+                self.hood_zoom = 1.0;
+                self.hood_pan = Vec2::ZERO;
+                if let Some(state) = &mut self.lab_state {
+                    state.logical.hood_positions.clear();
+                }
+                if let Some(lab_id) = self.current_lab.clone() {
+                    let empty: HashMap<String, Position> = HashMap::new();
+                    self.spawn_action("", move |c| {
+                        c.set_layout(&lab_id, "hood", &empty)?;
+                        Ok(String::new())
+                    });
+                }
+            }
+            ui.label(
+                egui::RichText::new(
+                    "Arrastra nodos · clic para inspeccionar · rueda para zoom · botón central para desplazar",
+                )
+                .color(MUTED)
+                .small(),
+            );
+        });
+        ui.separator();
+
+        let size = egui::vec2(
+            ui.available_width().max(200.0),
+            ui.available_height().max(200.0),
+        );
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        if response.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll.abs() > 0.1 {
+                if let Some(ptr) = ui.input(|i| i.pointer.hover_pos()) {
+                    let old_zoom = self.hood_zoom;
+                    let new_zoom = (old_zoom * (1.0 + scroll * 0.0015)).clamp(0.35, 2.4);
+                    if (new_zoom - old_zoom).abs() > f32::EPSILON {
+                        let world = screen_to_world(rect, self.hood_pan, old_zoom, ptr);
+                        self.hood_zoom = new_zoom;
+                        self.hood_pan = Vec2::new(
+                            ptr.x - rect.min.x - world.x * new_zoom,
+                            ptr.y - rect.min.y - world.y * new_zoom,
+                        );
+                    }
+                }
+            }
+        }
+        if response.dragged_by(egui::PointerButton::Middle) {
+            self.hood_pan += response.drag_delta();
+        }
+
+        let pan = self.hood_pan;
+        let zoom = self.hood_zoom;
+        let taps = tap_set(&lab);
+        let extra = extra_ifaces(&lab, &taps);
+        let mut worlds = base_hood_positions(&lab, &extra);
+        for (key, p) in &self.hood_positions {
+            if worlds.contains_key(key) {
+                worlds.insert(key.clone(), Pos2::new(p.x as f32, p.y as f32));
+            }
+        }
+
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        let primary_pressed = ui.input(|i| i.pointer.primary_pressed());
+        let primary_down = ui.input(|i| i.pointer.primary_down());
+        let primary_released = ui.input(|i| i.pointer.primary_released());
+
+        // Lista de elementos con tamaño para hit-testing (el último dibujado
+        // queda encima: primero bridges, luego VMs y finalmente interfaces).
+        let mut hits: Vec<Hit> = Vec::new();
+        for bridge in &lab.bridges {
+            hits.push(Hit {
+                kind: "bridge",
+                name: bridge.name.clone(),
+                half_w: BRIDGE_W / 2.0,
+                half_h: BRIDGE_H / 2.0,
+            });
+        }
+        for vm in &lab.vms {
+            hits.push(Hit {
+                kind: "vm",
+                name: vm.name.clone(),
+                half_w: VM_W / 2.0,
+                half_h: VM_H / 2.0,
+            });
+        }
+        for iface in &extra {
+            hits.push(Hit {
+                kind: "iface",
+                name: iface.name.clone(),
+                half_w: IFACE_W / 2.0,
+                half_h: IFACE_H / 2.0,
+            });
+        }
+
+        if primary_pressed {
+            if let Some(ptr) = pointer {
+                if rect.contains(ptr) {
+                    let world = screen_to_world(rect, pan, zoom, ptr);
+                    let pad = 8.0 / zoom;
+                    let mut picked: Option<Hit> = None;
+                    for hit in hits.iter().rev() {
+                        let key = format!("{}:{}", hit.kind, hit.name);
+                        let Some(pos) = worlds.get(&key).copied() else {
+                            continue;
+                        };
+                        let r = Rect::from_center_size(
+                            pos,
+                            Vec2::new((hit.half_w + pad) * 2.0, (hit.half_h + pad) * 2.0),
+                        );
+                        if r.contains(world) {
+                            picked = Some(Hit {
+                                kind: hit.kind,
+                                name: hit.name.clone(),
+                                half_w: hit.half_w,
+                                half_h: hit.half_h,
+                            });
+                            break;
+                        }
+                    }
+                    if let Some(hit) = picked {
+                        let key = format!("{}:{}", hit.kind, hit.name);
+                        self.hood_selected = Some((hit.kind.to_string(), hit.name.clone()));
+                        if let Some(pos) = worlds.get(&key).copied() {
+                            self.hood_drag = Some((key, world - pos));
+                            self.hood_drag_moved = false;
+                        }
+                        ui.ctx().request_repaint();
+                    } else if self.hood_selected.take().is_some() {
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
+        }
+
+        if primary_down {
+            if let (Some((key, offset)), Some(ptr)) = (self.hood_drag.clone(), pointer) {
+                if rect.contains(ptr) {
+                    let world = screen_to_world(rect, pan, zoom, ptr);
+                    let new_pos = world - offset;
+                    if let Some(old) = worlds.get(&key).copied() {
+                        if (old - new_pos).length() > 1.5 {
+                            self.hood_drag_moved = true;
+                        }
+                    }
+                    worlds.insert(key, new_pos);
+                }
+            }
+        }
+
+        if primary_released {
+            if let Some((key, _)) = self.hood_drag.take() {
+                if self.hood_drag_moved {
+                    if let Some(p) = worlds.get(&key).copied() {
+                        let mut custom = self.hood_positions.clone();
+                        custom.insert(
+                            key.clone(),
+                            Position {
+                                x: p.x as f64,
+                                y: p.y as f64,
+                            },
+                        );
+                        self.hood_positions = custom.clone();
+                        if let Some(state) = &mut self.lab_state {
+                            state.logical.hood_positions = custom.clone();
+                        }
+                        if let Some(lab_id) = self.current_lab.clone() {
+                            self.spawn_action("", move |c| {
+                                c.set_layout(&lab_id, "hood", &custom)?;
+                                Ok(String::new())
+                            });
+                        }
+                    }
+                }
+                self.hood_drag_moved = false;
+            }
+        }
+
+        // Recalcular posiciones finales tras el arrastre y pintar.
+        let mut draw_worlds = base_hood_positions(&lab, &extra);
+        for (key, p) in &self.hood_positions {
+            if draw_worlds.contains_key(key) {
+                draw_worlds.insert(key.clone(), Pos2::new(p.x as f32, p.y as f32));
+            }
+        }
+        // Mantener la posición visual del nodo que se esté arrastrando.
+        if let Some((key, _)) = &self.hood_drag {
+            if let Some(p) = worlds.get(key) {
+                draw_worlds.insert(key.clone(), *p);
+            }
+        }
+        self.paint_hood(ui, rect, &lab, &extra, &draw_worlds, pan, zoom);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_hood(
+        &self,
+        ui: &mut egui::Ui,
+        rect: Rect,
+        lab: &LabState,
+        extra: &[&Iface],
+        worlds: &HashMap<String, Pos2>,
+        pan: Vec2,
+        zoom: f32,
+    ) {
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, Color32::from_rgb(5, 9, 18));
+        let step = 40.0 * zoom;
+        if step > 8.0 {
+            let grid_color = Color32::from_rgba_unmultiplied(148, 163, 184, 22);
+            let mut x = rect.min.x + pan.x.rem_euclid(step);
+            while x < rect.max.x {
+                painter.line_segment(
+                    [Pos2::new(x, rect.min.y), Pos2::new(x, rect.max.y)],
+                    Stroke::new(1.0, grid_color),
+                );
+                x += step;
+            }
+            let mut y = rect.min.y + pan.y.rem_euclid(step);
+            while y < rect.max.y {
+                painter.line_segment(
+                    [Pos2::new(rect.min.x, y), Pos2::new(rect.max.x, y)],
+                    Stroke::new(1.0, grid_color),
+                );
+                y += step;
+            }
+        }
+
+        let bridge_pos = |name: &str| -> Option<Pos2> {
+            worlds
+                .get(&format!("bridge:{name}"))
+                .copied()
+                .map(|p| world_to_screen(rect, pan, zoom, p))
+        };
+        let selected = |kind: &str, name: &str| -> bool {
+            self.hood_selected
+                .as_ref()
+                .map(|(k, n)| k == kind && n == name)
+                .unwrap_or(false)
+        };
+        let line_color = Color32::from_rgb(52, 211, 153);
+        let muted_line = Color32::from_rgb(71, 85, 105);
+        let hot_line = Color32::from_rgb(251, 191, 36);
+
+        // Enlaces VM -> bridge (uno por NIC) e interfaz -> master.
+        for vm in &lab.vms {
+            let Some(vp) = worlds.get(&format!("vm:{}", vm.name)) else {
+                continue;
+            };
+            let vp = world_to_screen(rect, pan, zoom, *vp);
+            let nics: Vec<(String, String)> = if vm.nics.is_empty() {
+                vec![(vm.bridge.clone(), vm.tap.clone())]
+            } else {
+                vm.nics
+                    .iter()
+                    .map(|n| (n.bridge.clone(), n.tap.clone()))
+                    .collect()
+            };
+            for (i, (bridge, _tap)) in nics.iter().enumerate() {
+                if bridge.is_empty() {
+                    continue;
+                }
+                let Some(mut bp) = bridge_pos(bridge) else {
+                    continue;
+                };
+                bp.x += (i as f32 - (nics.len().saturating_sub(1)) as f32 / 2.0) * 14.0 * zoom;
+                let hot = selected("vm", &vm.name) || selected("bridge", bridge);
+                let live = vm.state == "running";
+                let color = if hot {
+                    hot_line
+                } else if live {
+                    line_color
+                } else {
+                    muted_line
+                };
+                painter.line_segment([vp, bp], Stroke::new(if hot { 2.5 } else { 1.8 }, color));
+            }
+        }
+        for iface in extra {
+            let Some(ip) = worlds.get(&format!("iface:{}", iface.name)) else {
+                continue;
+            };
+            let ip = world_to_screen(rect, pan, zoom, *ip);
+            let Some(master) = &iface.master else {
+                continue;
+            };
+            let Some(mp) = bridge_pos(master) else {
+                continue;
+            };
+            let hot = selected("iface", &iface.name) || selected("bridge", master);
+            painter.line_segment(
+                [ip, mp],
+                Stroke::new(
+                    if hot { 2.5 } else { 1.8 },
+                    if hot { hot_line } else { muted_line },
+                ),
+            );
+        }
+
+        let paint_text =
+            |pos: Pos2, anchor: egui::Align2, text: &str, size: f32, color: Color32| {
+                painter.text(pos, anchor, text, FontId::proportional(size), color);
+            };
+
+        // Bridges.
+        for bridge in &lab.bridges {
+            let Some(world) = worlds.get(&format!("bridge:{}", bridge.name)) else {
+                continue;
+            };
+            let center = world_to_screen(rect, pan, zoom, *world);
+            let r = Rect::from_center_size(center, Vec2::new(BRIDGE_W * zoom, BRIDGE_H * zoom));
+            let sel = selected("bridge", &bridge.name);
+            let accent = Color32::from_rgb(56, 189, 248);
+            let corner = egui::CornerRadius::same((11.0 * zoom).clamp(4.0, 14.0) as u8);
+            painter.rect_filled(r, corner, Color32::from_rgb(15, 28, 48));
+            painter.rect_stroke(
+                r,
+                corner,
+                Stroke::new(
+                    if sel { 2.5 } else { 1.2 },
+                    if sel { WARN_COLOR } else { accent },
+                ),
+                egui::StrokeKind::Inside,
+            );
+            paint_text(
+                Pos2::new(r.center().x, r.min.y + 19.0 * zoom),
+                egui::Align2::CENTER_CENTER,
+                &truncate(&bridge.name, 15),
+                (13.0 * zoom).clamp(9.0, 19.0),
+                Color32::WHITE,
+            );
+            paint_text(
+                Pos2::new(r.center().x, r.min.y + 38.0 * zoom),
+                egui::Align2::CENTER_CENTER,
+                &truncate(
+                    &format!(
+                        "{} puerto(s) · {}",
+                        bridge.ports.len(),
+                        state_label(&bridge.state)
+                    ),
+                    24,
+                ),
+                (9.5 * zoom).clamp(7.0, 13.0),
+                MUTED,
+            );
+            painter.circle_filled(
+                Pos2::new(r.max.x - 11.0, r.min.y + 11.0),
+                3.5,
+                if bridge.state == "up" {
+                    OK_COLOR
+                } else {
+                    MUTED
+                },
+            );
+        }
+
+        // VMs.
+        for vm in &lab.vms {
+            let Some(world) = worlds.get(&format!("vm:{}", vm.name)) else {
+                continue;
+            };
+            let center = world_to_screen(rect, pan, zoom, *world);
+            let r = Rect::from_center_size(center, Vec2::new(VM_W * zoom, VM_H * zoom));
+            let sel = selected("vm", &vm.name);
+            let accent = Color32::from_rgb(52, 211, 153);
+            let corner = egui::CornerRadius::same((11.0 * zoom).clamp(4.0, 14.0) as u8);
+            painter.rect_filled(r, corner, Color32::from_rgb(15, 28, 48));
+            painter.rect_stroke(
+                r,
+                corner,
+                Stroke::new(
+                    if sel { 2.5 } else { 1.2 },
+                    if sel { WARN_COLOR } else { accent },
+                ),
+                egui::StrokeKind::Inside,
+            );
+            paint_text(
+                Pos2::new(r.center().x, r.min.y + 20.0 * zoom),
+                egui::Align2::CENTER_CENTER,
+                &truncate(&vm.name, 17),
+                (13.0 * zoom).clamp(9.0, 19.0),
+                Color32::WHITE,
+            );
+            let bridges: Vec<String> = if vm.nics.is_empty() {
+                vec![vm.bridge.clone()]
+            } else {
+                vm.nics.iter().map(|n| n.bridge.clone()).collect()
+            };
+            let mut b_unique: Vec<String> = Vec::new();
+            for b in bridges.into_iter().filter(|b| !b.is_empty()) {
+                if !b_unique.contains(&b) {
+                    b_unique.push(b);
+                }
+            }
+            let sub = format!(
+                "{} · {}",
+                if b_unique.is_empty() {
+                    "sin bridge".to_string()
+                } else {
+                    b_unique.join(", ")
+                },
+                state_label(&vm.state)
+            );
+            paint_text(
+                Pos2::new(r.center().x, r.min.y + 41.0 * zoom),
+                egui::Align2::CENTER_CENTER,
+                &truncate(&sub, 26),
+                (9.5 * zoom).clamp(7.0, 13.0),
+                MUTED,
+            );
+            let status_color = match vm.state.as_str() {
+                "running" => OK_COLOR,
+                "error" => ERR_COLOR,
+                _ => MUTED,
+            };
+            painter.circle_filled(Pos2::new(r.max.x - 11.0, r.min.y + 11.0), 3.5, status_color);
+        }
+
+        // Interfaces extra (veth, VLAN, taps no asociados...).
+        for iface in extra {
+            let Some(world) = worlds.get(&format!("iface:{}", iface.name)) else {
+                continue;
+            };
+            let center = world_to_screen(rect, pan, zoom, *world);
+            let r = Rect::from_center_size(center, Vec2::new(IFACE_W * zoom, IFACE_H * zoom));
+            let sel = selected("iface", &iface.name);
+            let accent = Color32::from_rgb(148, 163, 184);
+            let corner = egui::CornerRadius::same((9.0 * zoom).clamp(3.0, 12.0) as u8);
+            painter.rect_filled(r, corner, Color32::from_rgb(15, 28, 48));
+            painter.rect_stroke(
+                r,
+                corner,
+                Stroke::new(
+                    if sel { 2.5 } else { 1.1 },
+                    if sel { WARN_COLOR } else { accent },
+                ),
+                egui::StrokeKind::Inside,
+            );
+            paint_text(
+                Pos2::new(r.center().x, r.min.y + 12.0 * zoom),
+                egui::Align2::CENTER_CENTER,
+                &truncate(&iface.name, 16),
+                (10.5 * zoom).clamp(8.0, 15.0),
+                Color32::WHITE,
+            );
+            paint_text(
+                Pos2::new(r.center().x, r.min.y + 26.0 * zoom),
+                egui::Align2::CENTER_CENTER,
+                &truncate(&iface.kind, 18),
+                (8.5 * zoom).clamp(7.0, 12.0),
+                MUTED,
+            );
+        }
+
+        if lab.vms.is_empty() && lab.bridges.len() <= 1 && extra.is_empty() {
+            paint_text(
+                rect.center() - Vec2::new(0.0, 10.0),
+                egui::Align2::CENTER_CENTER,
+                "Sin elementos visibles en el netns",
+                18.0,
+                Color32::from_rgb(203, 213, 225),
+            );
+            paint_text(
+                rect.center() + Vec2::new(0.0, 16.0),
+                egui::Align2::CENTER_CENTER,
+                "Crea un bridge o una VM para inspeccionar la red real.",
+                12.5,
+                MUTED,
+            );
+        }
+    }
+
+    fn hood_inspector(&mut self, ui: &mut egui::Ui, lab: &LabState) {
+        ui.heading("Inspector · Bajo el capó");
+        ui.separator();
+        let Some((kind, name)) = self.hood_selected.clone() else {
+            ui.label(
+                egui::RichText::new(
+                    "Haz clic en un bridge, una VM o una interfaz para ver sus detalles y acciones.",
+                )
+                .color(MUTED),
+            );
+            return;
+        };
+        match kind.as_str() {
+            "vm" => self.hood_inspect_vm(ui, lab, &name),
+            "bridge" => self.hood_inspect_bridge(ui, lab, &name),
+            "iface" => self.hood_inspect_iface(ui, lab, &name),
+            _ => {}
+        }
+    }
+
+    fn hood_inspect_vm(&mut self, ui: &mut egui::Ui, lab: &LabState, name: &str) {
+        let Some(vm) = lab.vms.iter().find(|v| v.name == name).cloned() else {
+            return;
+        };
+        let running = vm.state == "running";
+        ui.heading(&vm.name);
+        ui.label(
+            egui::RichText::new(format!("Máquina virtual · {}", state_label(&vm.state))).color(
+                match vm.state.as_str() {
+                    "running" => OK_COLOR,
+                    "error" => ERR_COLOR,
+                    _ => MUTED,
+                },
+            ),
+        );
+        egui::Grid::new("hood-vm-kv")
+            .num_columns(2)
+            .striped(true)
+            .show(ui, |ui| {
+                ui.label("Recursos");
+                ui.label(format!(
+                    "{} MiB · {} vCPU · {} GiB",
+                    vm.memory_mb, vm.cpus, vm.disk_gb
+                ));
+                ui.end_row();
+                ui.label("Disco");
+                ui.label(if let Some(img) = &vm.disk_image {
+                    format!("{} (copiada)", base_name(img))
+                } else {
+                    base_name(&vm.disk)
+                });
+                ui.end_row();
+                ui.label("ISO");
+                ui.label(
+                    vm.iso
+                        .as_deref()
+                        .map(base_name)
+                        .unwrap_or_else(|| "sin ISO".into()),
+                );
+                ui.end_row();
+                ui.label("Red");
+                ui.label(if vm.offline {
+                    "aislada (-nic none)".to_string()
+                } else {
+                    format!("{} NIC(s)", vm.nics.len())
+                });
+                ui.end_row();
+                ui.label("Cloud-init");
+                ui.label(if vm.cloud_init {
+                    vm.cloud_init_profile
+                        .as_deref()
+                        .unwrap_or("seed NoCloud activo")
+                } else {
+                    "—"
+                });
+                ui.end_row();
+                ui.label("PID");
+                ui.label(vm.pid.map(|p| p.to_string()).unwrap_or_else(|| "—".into()));
+                ui.end_row();
+                ui.label("Consolas");
+                ui.label(format!(
+                    "serial {} · VNC {}",
+                    if running { "● viva" } else { "○ detenida" },
+                    if vm.vnc {
+                        "● activo"
+                    } else {
+                        "○ no disponible"
+                    }
+                ));
+                ui.end_row();
+            });
+        if let Some(err) = &vm.error {
+            ui.label(egui::RichText::new(err).color(ERR_COLOR));
+        }
+        ui.separator();
+        ui.strong("Acciones");
+        ui.horizontal_wrapped(|ui| {
+            if running {
+                if ui.button("Detener").clicked() {
+                    if let Some(lab_id) = self.current_lab.clone() {
+                        let n = vm.name.clone();
+                        self.spawn_action("Detener VM", move |c| {
+                            c.vm_action(&lab_id, &n, "stop")?;
+                            Ok(n)
+                        });
+                    }
+                }
+                if ui.button("Forzar").clicked() {
+                    if let Some(lab_id) = self.current_lab.clone() {
+                        let n = vm.name.clone();
+                        self.spawn_action("Forzar parada", move |c| {
+                            c.stop_vm_force(&lab_id, &n)?;
+                            Ok(n)
+                        });
+                    }
+                }
+            } else if ui.button("Iniciar").clicked() {
+                if let Some(lab_id) = self.current_lab.clone() {
+                    let n = vm.name.clone();
+                    self.spawn_action("Iniciar VM", move |c| {
+                        c.vm_action(&lab_id, &n, "start")?;
+                        Ok(n)
+                    });
+                }
+            }
+            let ctx = ui.ctx().clone();
+            if ui
+                .add_enabled(running, egui::Button::new("Consola serial"))
+                .clicked()
+            {
+                self.open_vm_serial_ws(&ctx, &vm.name);
+            }
+            if ui
+                .add_enabled(running && vm.vnc, egui::Button::new("Pantalla VNC"))
+                .clicked()
+            {
+                self.open_vnc(&ctx, &vm.name);
+            }
+            if ui.button("Instantáneas").clicked() {
+                self.open_snapshots(&vm.name);
+            }
+            if ui
+                .add_enabled(!running, egui::Button::new("Cambiar ISO"))
+                .clicked()
+            {
+                self.open_iso_editor(&vm.name, vm.iso.as_deref());
+            }
+            if ui.button("Eliminar").clicked() {
+                if let Some(lab_id) = self.current_lab.clone() {
+                    self.confirm_action(ConfirmAction::DeleteVm {
+                        lab: lab_id,
+                        name: vm.name.clone(),
+                    });
+                }
+            }
+        });
+        ui.separator();
+        ui.strong(format!(
+            "Red · {}",
+            if vm.offline {
+                "sin NICs".to_string()
+            } else {
+                format!("{} NIC(s)", vm.nics.len())
+            }
+        ));
+        for (i, nic) in vm.nics.iter().enumerate() {
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(format!("NIC {i}"));
+                    ui.label(egui::RichText::new(&nic.mac).monospace().small());
+                    ui.label(
+                        egui::RichText::new(&nic.tap)
+                            .monospace()
+                            .color(MUTED)
+                            .small(),
+                    );
+                });
+                let live = lab.interfaces.iter().find(|iface| iface.name == nic.tap);
+                let addrs = live
+                    .map(|iface| {
+                        if iface.addresses.is_empty() {
+                            "—".to_string()
+                        } else {
+                            iface.addresses.join(", ")
+                        }
+                    })
+                    .unwrap_or_else(|| "—".into());
+                ui.label(format!("IP observada: {addrs}"));
+                let key = format!("hood:{}:{i}", vm.name);
+                let mut chosen = self
+                    .vm_attach_bridge
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_else(|| nic.bridge.clone());
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt(("hood-attach", &vm.name, i))
+                        .selected_text(if chosen.is_empty() { "—" } else { &chosen })
+                        .show_ui(ui, |ui| {
+                            for bridge in &lab.bridges {
+                                ui.selectable_value(&mut chosen, bridge.name.clone(), &bridge.name);
+                            }
+                        });
+                    if ui
+                        .add_enabled(!chosen.is_empty(), egui::Button::new("Mover NIC"))
+                        .clicked()
+                    {
+                        if let Some(lab_id) = self.current_lab.clone() {
+                            let n = vm.name.clone();
+                            let b = chosen.clone();
+                            let idx = i;
+                            self.spawn_action("Mover NIC", move |c| {
+                                c.attach_vm(&lab_id, &n, &b, idx)?;
+                                Ok(format!("{n} NIC {idx} -> {b}"))
+                            });
+                        }
+                    }
+                    self.vm_attach_bridge.insert(key, chosen);
+                });
+            });
+        }
+        ui.label(
+            egui::RichText::new(
+                "«Mover» reasigna el tap de esa NIC a otro bridge en caliente; cada NIC conserva su MAC.",
+            )
+            .color(MUTED)
+            .small(),
+        );
+        ui.separator();
+        self.vm_disk_backup_ui(ui, &vm.name, running);
+    }
+
+    fn hood_inspect_bridge(&mut self, ui: &mut egui::Ui, lab: &LabState, name: &str) {
+        let Some(bridge) = lab.bridges.iter().find(|b| b.name == name).cloned() else {
+            return;
+        };
+        ui.heading(&bridge.name);
+        ui.label(
+            egui::RichText::new(format!("Bridge L2 · {}", state_label(&bridge.state))).color(
+                if bridge.state == "up" {
+                    OK_COLOR
+                } else {
+                    MUTED
+                },
+            ),
+        );
+        let iface = lab.interfaces.iter().find(|i| i.name == bridge.name);
+        egui::Grid::new("hood-bridge-kv")
+            .num_columns(2)
+            .striped(true)
+            .show(ui, |ui| {
+                ui.label("Estado");
+                ui.label(state_label(&bridge.state));
+                ui.end_row();
+                ui.label("MAC");
+                ui.label(iface.map(|i| i.mac.as_str()).unwrap_or("—"));
+                ui.end_row();
+                ui.label("Direcciones");
+                ui.label(
+                    iface
+                        .map(|i| {
+                            if i.addresses.is_empty() {
+                                "—".to_string()
+                            } else {
+                                i.addresses.join(", ")
+                            }
+                        })
+                        .unwrap_or_else(|| "—".into()),
+                );
+                ui.end_row();
+                ui.label("Puertos");
+                ui.label(if bridge.ports.is_empty() {
+                    "—".to_string()
+                } else {
+                    bridge.ports.join(", ")
+                });
+                ui.end_row();
+            });
+        if bridge.internal {
+            ui.label(
+                egui::RichText::new("Bridge auxiliar creado por un cable lógico").color(WARN_COLOR),
+            );
+        }
+        ui.separator();
+        ui.strong("Acciones");
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Nueva VM aquí").clicked() {
+                self.open_vm_form_on(&bridge.name);
+            }
+            if ui
+                .add_enabled(
+                    bridge.ports.is_empty(),
+                    egui::Button::new("Eliminar bridge"),
+                )
+                .on_disabled_hover_text("Un bridge con puertos no se puede eliminar")
+                .clicked()
+            {
+                if let Some(lab_id) = self.current_lab.clone() {
+                    self.confirm_action(ConfirmAction::DeleteBridge {
+                        lab: lab_id,
+                        name: bridge.name.clone(),
+                    });
+                }
+            }
+        });
+        if !bridge.ports.is_empty() {
+            ui.label(
+                egui::RichText::new(
+                    "Un bridge con puertos (taps, veth, VLAN) no se puede eliminar.",
+                )
+                .color(MUTED)
+                .small(),
+            );
+        }
+    }
+
+    fn hood_inspect_iface(&mut self, ui: &mut egui::Ui, lab: &LabState, name: &str) {
+        let Some(iface) = lab.interfaces.iter().find(|i| i.name == name).cloned() else {
+            return;
+        };
+        ui.heading(&iface.name);
+        ui.label(
+            egui::RichText::new(format!("Interfaz · {}", iface.kind))
+                .color(if iface.state == "up" { OK_COLOR } else { MUTED }),
+        );
+        egui::Grid::new("hood-iface-kv")
+            .num_columns(2)
+            .striped(true)
+            .show(ui, |ui| {
+                ui.label("Estado");
+                ui.label(state_label(&iface.state));
+                ui.end_row();
+                ui.label("Tipo");
+                ui.label(&iface.kind);
+                ui.end_row();
+                ui.label("Master");
+                ui.label(iface.master.as_deref().unwrap_or("—"));
+                ui.end_row();
+                ui.label("MAC");
+                ui.label(if iface.mac.is_empty() {
+                    "—"
+                } else {
+                    &iface.mac
+                });
+                ui.end_row();
+                ui.label("MTU");
+                ui.label(iface.mtu.to_string());
+                ui.end_row();
+                ui.label("Direcciones");
+                ui.label(if iface.addresses.is_empty() {
+                    "—".to_string()
+                } else {
+                    iface.addresses.join(", ")
+                });
+                ui.end_row();
+                ui.label("Tráfico");
+                ui.label(format!(
+                    "↓ {} · ↑ {}",
+                    fmt_bytes(iface.rx_bytes),
+                    fmt_bytes(iface.tx_bytes)
+                ));
+                ui.end_row();
+            });
+        if !matches!(iface.kind.as_str(), "loopback" | "bridge") {
+            ui.separator();
+            ui.strong("Master L2");
+            let mut chosen = self
+                .master_edit
+                .get(&iface.name)
+                .cloned()
+                .unwrap_or_else(|| iface.master.clone().unwrap_or_default());
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt(("hood-master", &iface.name))
+                    .selected_text(if chosen.is_empty() {
+                        "— sin master —"
+                    } else {
+                        &chosen
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut chosen, String::new(), "— sin master —");
+                        for bridge in &lab.bridges {
+                            ui.selectable_value(&mut chosen, bridge.name.clone(), &bridge.name);
+                        }
+                    });
+                if ui.button("Aplicar").clicked() {
+                    if let Some(lab_id) = self.current_lab.clone() {
+                        let iface_name = iface.name.clone();
+                        let master_opt = if chosen.is_empty() {
+                            None
+                        } else {
+                            Some(chosen.clone())
+                        };
+                        self.spawn_action("Cambiar master", move |c| {
+                            c.set_master(&lab_id, &iface_name, master_opt.as_deref())?;
+                            Ok(match &master_opt {
+                                Some(m) => format!("{iface_name} -> {m}"),
+                                None => format!("{iface_name} sin master"),
+                            })
+                        });
+                    }
+                }
+                self.master_edit.insert(iface.name.clone(), chosen);
+            });
+            ui.label(
+                egui::RichText::new(
+                    "Esclavizar un tap/veth a un bridge actualiza el cableado lógico equivalente.",
+                )
+                .color(MUTED)
+                .small(),
+            );
+        }
+        let can_delete = !matches!(
+            iface.kind.as_str(),
+            "loopback" | "tap" | "bridge" | "ethernet"
+        );
+        if can_delete {
+            ui.separator();
+            ui.strong("Acciones");
+            if ui.button("Eliminar interfaz").clicked() {
+                if let Some(lab_id) = self.current_lab.clone() {
+                    self.confirm_action(ConfirmAction::DeleteLink {
+                        lab: lab_id,
+                        name: iface.name.clone(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vm(name: &str, bridge: &str, tap: &str) -> VmInfo {
+        VmInfo {
+            name: name.into(),
+            state: "running".into(),
+            bridge: bridge.into(),
+            tap: tap.into(),
+            mac: "02:00:00:00:00:01".into(),
+            memory_mb: 512,
+            cpus: 1,
+            disk_gb: 8,
+            disk: "/tmp/disk.qcow2".into(),
+            iso: None,
+            serial_log: String::new(),
+            pid: Some(123),
+            error: None,
+            nics: vec![NicInfo {
+                index: 0,
+                bridge: bridge.into(),
+                tap: tap.into(),
+                mac: "02:00:00:00:00:01".into(),
+            }],
+            cloud_init: false,
+            cloud_init_profile: None,
+            disk_image: None,
+            offline: false,
+            vnc: true,
+            role: String::new(),
+            subtype: String::new(),
+        }
+    }
+
+    fn iface(name: &str, kind: &str, master: Option<&str>) -> Iface {
+        Iface {
+            name: name.into(),
+            kind: kind.into(),
+            state: "up".into(),
+            mac: String::new(),
+            mtu: 1500,
+            addresses: Vec::new(),
+            master: master.map(str::to_string),
+            rx_bytes: 0,
+            tx_bytes: 0,
+            internal: false,
+        }
+    }
+
+    fn lab_fixture() -> LabState {
+        LabState {
+            lab_id: "lab1".into(),
+            interfaces: vec![
+                iface("lo", "loopback", None),
+                iface("lab0", "bridge", None),
+                iface("lab1", "bridge", None),
+                iface("tap-v1", "tap", Some("lab0")),
+                iface("veth-a", "veth", Some("lab0")),
+                iface("vlan10", "vlan", Some("lab1")),
+            ],
+            bridges: vec![
+                BridgeInfo {
+                    name: "lab0".into(),
+                    state: "up".into(),
+                    ports: vec!["tap-v1".into(), "veth-a".into()],
+                    internal: false,
+                },
+                BridgeInfo {
+                    name: "lab1".into(),
+                    state: "up".into(),
+                    ports: vec!["vlan10".into()],
+                    internal: false,
+                },
+            ],
+            vms: vec![vm("v1", "lab0", "tap-v1"), vm("v2", "lab1", "tap-v2")],
+            logical: LogicalConfig::default(),
+            events: Vec::new(),
+            generated_at: 0,
+        }
+    }
+
+    #[test]
+    fn calcula_disposicion_automatica_del_hood() {
+        let lab = lab_fixture();
+        let taps = tap_set(&lab);
+        let extra = extra_ifaces(&lab, &taps);
+        let extra_names: Vec<&str> = extra.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(extra_names, vec!["veth-a", "vlan10"]);
+
+        let pos = base_hood_positions(&lab, &extra);
+        assert!(pos.contains_key("bridge:lab0"));
+        assert!(pos.contains_key("bridge:lab1"));
+        assert!(pos.contains_key("vm:v1"));
+        assert!(pos.contains_key("vm:v2"));
+        assert!(pos.contains_key("iface:veth-a"));
+        assert!(pos.contains_key("iface:vlan10"));
+        assert!(!pos.contains_key("iface:lo"));
+        assert!(!pos.contains_key("iface:tap-v1"));
+        assert!(pos["bridge:lab0"].x < pos["bridge:lab1"].x);
+        assert!((pos["bridge:lab0"].y - 325.0).abs() < 0.01);
+        assert!((pos["iface:veth-a"].y - 592.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn vms_sin_bridge_van_a_la_fila_inferior() {
+        let mut lab = lab_fixture();
+        lab.vms = vec![vm("suelta", "desconocido", "tap-x")];
+        let taps = tap_set(&lab);
+        let extra = extra_ifaces(&lab, &taps);
+        let pos = base_hood_positions(&lab, &extra);
+        let p = pos["vm:suelta"];
+        assert!((p.x - WORLD_W / 2.0).abs() < 0.01);
+        assert!((p.y - 500.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn recorta_etiquetas_largas() {
+        assert_eq!(truncate("corto", 10), "corto");
+        assert_eq!(truncate("abcdefghij", 5), "abcd…");
+    }
+}

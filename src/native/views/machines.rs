@@ -2,6 +2,7 @@
 
 use crate::native::app::*;
 use eframe::egui;
+use std::path::Path;
 
 impl NativeApp {
     pub(in crate::native) fn view_machines(&mut self, ui: &mut egui::Ui) {
@@ -126,6 +127,10 @@ impl NativeApp {
                                 let ctx = ui.ctx().clone();
                                 self.open_vm_serial_ws(&ctx, &vm.name);
                             }
+                            if vm.vnc && ui.button("Pantalla VNC").clicked() {
+                                let ctx = ui.ctx().clone();
+                                self.open_vnc(&ctx, &vm.name);
+                            }
                         } else if ui.button("Iniciar").clicked() {
                             if let Some(lab_id) = self.current_lab.clone() {
                                 let name = vm.name.clone();
@@ -150,6 +155,8 @@ impl NativeApp {
                             }
                         }
                     });
+                    let running = vm.state == "running";
+                    self.vm_disk_backup_ui(ui, &vm.name, running);
                     if !lab.bridges.is_empty() {
                         ui.horizontal(|ui| {
                             ui.label("Adjuntar NIC 0 a:");
@@ -190,6 +197,95 @@ impl NativeApp {
                     }
                 });
             }
+        });
+    }
+}
+
+impl NativeApp {
+    /// Sección reutilizable de backup del disco qcow2 de una VM (subida y
+    /// descarga solo con la VM detenida). Se muestra en Máquinas y en el
+    /// inspector de «Bajo el capó».
+    pub(in crate::native) fn vm_disk_backup_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        vm_name: &str,
+        running: bool,
+    ) {
+        ui.collapsing("Backup del disco qcow2", |ui| {
+            let mut upload = self
+                .disk_upload_paths
+                .get(vm_name)
+                .cloned()
+                .unwrap_or_default();
+            ui.horizontal(|ui| {
+                ui.label("Restaurar desde:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut upload)
+                        .desired_width(360.0)
+                        .hint_text("/ruta/disco.qcow2"),
+                );
+                let path = upload.trim().to_string();
+                if ui
+                    .add_enabled(
+                        !running && !path.is_empty(),
+                        egui::Button::new("Subir y restaurar"),
+                    )
+                    .on_hover_text(
+                        "Detén la VM para reemplazar su disco; se valida la cabecera qcow2",
+                    )
+                    .clicked()
+                {
+                    if let Some(lab_id) = self.current_lab.clone() {
+                        let name = vm_name.to_string();
+                        self.spawn_action("Restaurar disco", move |c| {
+                            c.upload_disk_file(&lab_id, &name, Path::new(&path))?;
+                            Ok(name)
+                        });
+                    }
+                }
+            });
+            self.disk_upload_paths.insert(vm_name.to_string(), upload);
+            let mut download = self
+                .disk_download_paths
+                .get(vm_name)
+                .cloned()
+                .unwrap_or_default();
+            ui.horizontal(|ui| {
+                ui.label("Descargar a:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut download)
+                        .desired_width(360.0)
+                        .hint_text("/ruta/backup.qcow2"),
+                );
+                let path = download.trim().to_string();
+                if ui
+                    .add_enabled(
+                        !running && !path.is_empty(),
+                        egui::Button::new("Descargar disco"),
+                    )
+                    .on_hover_text("Detén la VM para descargar su disco qcow2")
+                    .clicked()
+                {
+                    if let Some(lab_id) = self.current_lab.clone() {
+                        let name = vm_name.to_string();
+                        self.spawn_action("Descargar disco", move |c| {
+                            let bytes = c.download_disk_file(&lab_id, &name, Path::new(&path))?;
+                            Ok(format!("{} ({})", path, fmt_bytes(bytes)))
+                        });
+                    }
+                }
+            });
+            self.disk_download_paths
+                .insert(vm_name.to_string(), download);
+            ui.label(
+                egui::RichText::new(if running {
+                    "Detén la VM para descargar o restaurar su disco."
+                } else {
+                    "La restauración valida qcow2 y reemplaza el disco de forma atómica."
+                })
+                .color(MUTED)
+                .small(),
+            );
         });
     }
 }

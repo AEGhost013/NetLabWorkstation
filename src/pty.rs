@@ -99,13 +99,13 @@ pub fn spawn_shell(
     Ok(Pty { master, child })
 }
 
-/// Entorno mínimo para un shell interactivo legible sin emulador completo.
+/// Entorno para un shell interactivo en la terminal del frontend nativo/web.
 /// `prompt` es el `PS1` que se muestra (sin expansiones de color).
 pub fn shell_env(prompt: &str) -> Vec<(&'static str, String)> {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     let user = std::env::var("USER").unwrap_or_else(|_| "netlab".into());
     vec![
-        ("TERM", "dumb".to_string()),
+        ("TERM", "xterm-256color".to_string()),
         ("PS1", prompt.to_string()),
         ("PROMPT_COMMAND", String::new()),
         ("HOME", home),

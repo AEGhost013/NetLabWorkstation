@@ -187,6 +187,7 @@ impl eframe::App for NativeApp {
             } else {
                 match self.view {
                     View::Topology => self.view_topology(ui),
+                    View::Hood => self.view_hood(ui),
                     View::Machines => self.view_machines(ui),
                     View::Network => self.view_network(ui),
                     View::Terminal => self.view_terminal(ui),
@@ -206,7 +207,7 @@ impl eframe::App for NativeApp {
         if self.state_inflight || self.labs_inflight || self.jobs_inflight {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
-        if self.view == View::Topology || self.view == View::Plugins {
+        if self.view == View::Topology || self.view == View::Hood || self.view == View::Plugins {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
         if let Some(term) = &self.terminal {
@@ -249,7 +250,11 @@ impl NativeApp {
             .and_then(|s| s.bridges.first())
             .map(|b| b.name.clone())
             .unwrap_or_else(|| "lab0".into());
-        self.vm_form = VmForm::new(&bridge);
+        self.open_vm_form_on(&bridge);
+    }
+
+    pub(in crate::native) fn open_vm_form_on(&mut self, bridge: &str) {
+        self.vm_form = VmForm::new(bridge);
         self.vm_form_error = None;
         self.show_vm_form = true;
         self.spawn_task(|c| Msg::Isos(c.isos()));
