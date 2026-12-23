@@ -6,10 +6,23 @@ use std::time::{Duration, Instant};
 
 pub(super) fn install_style(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = egui::Color32::from_rgb(8, 13, 24);
-    visuals.window_fill = egui::Color32::from_rgb(12, 20, 36);
-    visuals.faint_bg_color = egui::Color32::from_rgb(15, 25, 43);
+    visuals.panel_fill = PANEL_FILL;
+    visuals.window_fill = PANEL_FILL;
+    visuals.window_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(48, 58, 74));
+    visuals.window_corner_radius = egui::CornerRadius::same(2);
+    visuals.faint_bg_color = RIBBON_FILL;
     visuals.selection.bg_fill = egui::Color32::from_rgb(30, 64, 100);
+    visuals.selection.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(56, 189, 248));
+
+    for widget in [
+        &mut visuals.widgets.noninteractive,
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.corner_radius = egui::CornerRadius::same(2);
+    }
     visuals.widgets.active.bg_fill = egui::Color32::from_rgb(30, 64, 100);
     ctx.set_visuals(visuals);
     ctx.all_styles_mut(|style| {

@@ -19,13 +19,16 @@ impl NativeApp {
             } else {
                 WARN_COLOR
             }));
-            ui.label(if connected {
-                "Conectado"
-            } else if self.connection_error.is_some() || !self.labs_inflight {
-                "Sin conexión"
-            } else {
-                "Conectando…"
-            });
+            ui.label(
+                egui::RichText::new(if connected {
+                    "Conectado"
+                } else if self.connection_error.is_some() || !self.labs_inflight {
+                    "Sin conexión"
+                } else {
+                    "Conectando…"
+                })
+                .color(egui::Color32::WHITE),
+            );
             if let Some(lab) = &self.lab_state {
                 let running = lab.vms.iter().filter(|vm| vm.state == "running").count();
                 ui.separator();
@@ -43,21 +46,21 @@ impl NativeApp {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
-                    egui::RichText::new(format!("v{} · nativo egui", env!("CARGO_PKG_VERSION")))
+                    egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
                         .small()
-                        .color(MUTED),
+                        .color(egui::Color32::WHITE),
                 );
                 ui.separator();
                 ui.label(
                     egui::RichText::new(format!("Zoom: {:.0}%", zoom * 100.0))
                         .small()
-                        .color(MUTED),
+                        .color(egui::Color32::WHITE),
                 );
                 ui.separator();
                 ui.label(
                     egui::RichText::new(self.home.display().to_string())
                         .small()
-                        .color(MUTED),
+                        .color(egui::Color32::WHITE),
                 );
             });
         });

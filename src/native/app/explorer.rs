@@ -9,6 +9,12 @@ impl NativeApp {
         egui::Panel::left("explorer")
             .resizable(true)
             .default_size(250.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL_FILL)
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 43, 56)))
+                    .inner_margin(egui::Margin::symmetric(8, 6)),
+            )
             .show(ui, |ui| {
                 let Some(lab) = self.lab_state.clone() else {
                     ui.label(egui::RichText::new("Cargando laboratorio…").color(MUTED));

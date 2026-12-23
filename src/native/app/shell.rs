@@ -7,16 +7,44 @@ impl NativeApp {
     pub(super) fn show_shell(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.handle_shortcuts(ctx);
 
-        egui::Panel::top("menu-bar").show(ui, |ui| {
-            ui.horizontal(|ui| self.show_menu_bar(ui));
-        });
-        egui::Panel::top("document-tabs").show(ui, |ui| {
-            self.show_document_tabs(ui);
-        });
-        egui::Panel::top("ribbon").show(ui, |ui| self.show_ribbon(ui));
+        egui::Panel::top("menu-bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(MENU_FILL)
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 43, 56)))
+                    .inner_margin(egui::Margin::symmetric(4, 2)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| self.show_menu_bar(ui));
+            });
+        egui::Panel::top("document-tabs")
+            .frame(
+                egui::Frame::new()
+                    .fill(MENU_FILL)
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 43, 56)))
+                    .inner_margin(egui::Margin::symmetric(4, 2)),
+            )
+            .show(ui, |ui| {
+                self.show_document_tabs(ui);
+            });
+        egui::Panel::top("ribbon")
+            .frame(
+                egui::Frame::new()
+                    .fill(RIBBON_FILL)
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 43, 56)))
+                    .inner_margin(egui::Margin::symmetric(6, 4)),
+            )
+            .show(ui, |ui| self.show_ribbon(ui));
 
         let workspace = self.view != View::Welcome && self.current_lab.is_some();
-        egui::Panel::bottom("status-bar").show(ui, |ui| self.show_status_bar(ui));
+        egui::Panel::bottom("status-bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(STATUS_FILL)
+                    .stroke(egui::Stroke::new(1.0, STATUS_FILL))
+                    .inner_margin(egui::Margin::symmetric(6, 3)),
+            )
+            .show(ui, |ui| self.show_status_bar(ui));
         if workspace && self.bottom_drawer_visible {
             self.show_bottom_drawer(ui);
         }
@@ -27,14 +55,21 @@ impl NativeApp {
             self.show_inspector_panel(ui);
         }
 
-        egui::CentralPanel::default().show(ui, |ui| match self.view {
-            View::Welcome => self.show_welcome(ui),
-            View::Topology => self.view_topology(ui),
-            View::Machines => self.view_machines(ui),
-            View::Network => self.view_network(ui),
-            View::Resources | View::Settings => self.view_settings(ui),
-            View::Plugins => self.view_plugins(ui),
-        });
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(CANVAS_FILL)
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 43, 56)))
+                    .inner_margin(egui::Margin::ZERO),
+            )
+            .show(ui, |ui| match self.view {
+                View::Welcome => self.show_welcome(ui),
+                View::Topology => self.view_topology(ui),
+                View::Machines => self.view_machines(ui),
+                View::Network => self.view_network(ui),
+                View::Resources | View::Settings => self.view_settings(ui),
+                View::Plugins => self.view_plugins(ui),
+            });
 
         self.show_help_windows(ctx);
     }

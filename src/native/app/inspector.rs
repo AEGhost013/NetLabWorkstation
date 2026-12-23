@@ -9,6 +9,12 @@ impl NativeApp {
         egui::Panel::right("inspector")
             .resizable(true)
             .default_size(310.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL_FILL)
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 43, 56)))
+                    .inner_margin(egui::Margin::symmetric(8, 6)),
+            )
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("inspector-scroll")

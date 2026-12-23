@@ -8,6 +8,11 @@ pub(in crate::native) const RUNNING_COLOR: egui::Color32 = egui::Color32::from_r
 pub(in crate::native) const ERR_COLOR: egui::Color32 = egui::Color32::from_rgb(248, 113, 113);
 pub(in crate::native) const WARN_COLOR: egui::Color32 = egui::Color32::from_rgb(251, 191, 36);
 pub(in crate::native) const MUTED: egui::Color32 = egui::Color32::from_rgb(148, 163, 184);
+pub(in crate::native) const MENU_FILL: egui::Color32 = egui::Color32::from_rgb(15, 20, 29);
+pub(in crate::native) const RIBBON_FILL: egui::Color32 = egui::Color32::from_rgb(25, 33, 48);
+pub(in crate::native) const PANEL_FILL: egui::Color32 = egui::Color32::from_rgb(18, 24, 36);
+pub(in crate::native) const CANVAS_FILL: egui::Color32 = egui::Color32::from_rgb(9, 13, 20);
+pub(in crate::native) const STATUS_FILL: egui::Color32 = egui::Color32::from_rgb(14, 90, 138);
 
 pub(in crate::native) fn state_label(raw: &str) -> &str {
     match raw.to_lowercase().as_str() {
@@ -136,5 +141,14 @@ mod tests {
     fn verde_se_reserva_para_estados_activos() {
         assert_eq!(RUNNING_COLOR, egui::Color32::from_rgb(34, 197, 94));
         assert_ne!(OK_COLOR, RUNNING_COLOR);
+    }
+
+    #[test]
+    fn paleta_flat_office_2013_dark() {
+        assert_eq!(MENU_FILL, egui::Color32::from_rgb(15, 20, 29));
+        assert_eq!(RIBBON_FILL, egui::Color32::from_rgb(25, 33, 48));
+        assert_eq!(PANEL_FILL, egui::Color32::from_rgb(18, 24, 36));
+        assert_eq!(CANVAS_FILL, egui::Color32::from_rgb(9, 13, 20));
+        assert_eq!(STATUS_FILL, egui::Color32::from_rgb(14, 90, 138));
     }
 }
