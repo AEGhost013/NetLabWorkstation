@@ -182,3 +182,11 @@ revisable.
 - El frontend nativo es el cliente mantenido: no debe quedar bloqueado por la
   deuda técnica de la UI web legacy ni por un refactor de sus IIFE.
 - Partir de una rama `refactor/...`; las claves SSH no forman parte del repo.
+- `server.rs`, `manager.rs` y `plugins.rs` permanecen como módulos únicos
+  cohesivos por decisión de esta iteración: no son una división pendiente.
+  Si crecen, se extraerán helpers o submódulos concretos sin cambiar contratos.
+- El emulador VT/ANSI y el cliente VNC nativos son funcionales pero mínimos
+  (alcance documentado en `docs/07-frontend.md`); no requieren una reescritura
+  para mantener la estructura modular. Tampoco hay pruebas E2E del subcomando
+  `gui` en esta iteración: la cobertura nativa es unitaria y la API se prueba
+  con los E2E por dominio.

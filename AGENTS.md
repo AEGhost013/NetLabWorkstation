@@ -29,7 +29,7 @@ esos assets.
 | `src/mcp/` | Servidor MCP por stdio (JSON-RPC) en `mod.rs`; catálogo y despacho de herramientas por dominio en `tools/` (`labs`, `l2`, `vms`, `logical`, `plugins`, `system`) |
 | `src/client.rs` | Cliente HTTP local compartido (token, reintento 401, `send`/`request` y subida/descarga en streaming de ISOs y discos), reexportado por el frontend nativo |
 | `src/validate.rs` | Validadores compartidos de ids, componentes de ruta, nombres de VM/nodo/interfaz/instantánea y archivos de subida |
-| `src/native/` | **Frontend principal y mantenido** egui/eframe (`gui`): `app/` (estado, tareas, actualización, formato y bucle eframe), `views/` (una por vista, incluida `hood.rs` para «Bajo el capó»), `dialogs/` (por familia y `forms.rs` puro), `topology.rs`, `terminal.rs`, `term_emu.rs` (emulador VT/ANSI mínimo), `vnc.rs` (cliente RFB/VNC nativo) y `api.rs` que reexporta `crate::client` |
+| `src/native/` | **Frontend principal y mantenido** egui/eframe (`gui`); estructura detallada abajo |
 | `src/auth.rs` | Token de sesión, caducidad por inactividad y rotación |
 | `src/manager.rs` | Ciclo de vida de labs, autoguardado/restauración (`labs/<id>/lab.json`), RPC al supervisor, ajustes/ISOs, topologías, uplink |
 | `src/supervisor/` | Netns, L2 (`l2.rs`), VMs/QEMU (`vms.rs`, `qemu.rs`), serial y terminales (`terminal.rs`), nodos lógicos/cables (`logical.rs` y cálculos puros en `logical_model.rs`), routers netns (`routers.rs`), uplink (`uplink.rs`) y helpers (`netns.rs`); `mod.rs` concentra arranque, RPC y estado |
@@ -39,19 +39,80 @@ esos assets.
 | `src/protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
 | `src/preflight.rs` | Comprobaciones del entorno (unshare, KVM, módulos, QEMU...) |
 | `src/plugins.rs` | Descubrimiento, validación y ejecución de plugins de integración |
-| `assets/` | UI web **legacy/congelada** (respaldo mientras el nativo alcanza paridad): `index.html`, `app.css`, JS y vendorizados |
+| `assets/` | UI web **legacy/congelada** (solo respaldo; ver reglas de frontend): `index.html`, `app.css`, JS y vendorizados |
 | `tests/common/mod.rs` | Helpers compartidos de las pruebas E2E (servidor real, HTTP crudo, token, `Server`) |
 | `tests/*.rs` | Tests E2E por dominio (`auth`, `topology`, `vms`, `uplink`, `plugins`, `mcp`) con labs descartables |
 | `plugins/wireshark/` | Plugin de referencia (captura en el netns) |
 | `install.sh` | Instalación como servicio systemd, usuario `netlab` y sudoers |
+| `docs/` | Detalle por subsistema (`README.md` raíz es la guía rápida; índice en `docs/README.md`) |
 
-Módulos JS (`assets/`), en orden de carga: `core.js` (estado `window.NL.state`,
+Estructura del frontend nativo (`src/native/`):
+
+- `mod.rs`: arranque del backend embebido o conexión a un `serve` existente; registra `term_emu`, `vnc` y submódulos.
+- `api.rs`: **solo** reexporta `crate::client` y helpers tipados; no dupliques aquí HTTP, token ni validaciones.
+- `app/`: `mod.rs` (reexportaciones), `state.rs` (`NativeApp`, `View`, `Msg`, formularios y sesión),
+  `tasks.rs` (hilos y polling), `update.rs` (mensajes, selección de lab y acciones),
+  `format.rs` (etiquetas/tamaños/rutas/colores) y `ui.rs` (bucle `eframe::App`, navegación y toasts).
+- `views/`: un archivo por vista registrado en `mod.rs` — `hood.rs` («Bajo el capó»),
+  `machines.rs`, `network.rs`, `terminal.rs`, `audit.rs`, `plugins.rs` y `settings.rs`.
+- `dialogs/`: un archivo por familia (`lab.rs`, `vm.rs`, `node.rs`, `network.rs`,
+  `confirm.rs`) y `forms.rs` con builders puros y sus tests.
+- `topology.rs`: lienzo lógico interactivo; `terminal.rs`: WebSocket/PTY y teclado;
+  `term_emu.rs`: emulador VT/ANSI mínimo; `vnc.rs`: cliente RFB/VNC nativo.
+
+Módulos JS legacy (`assets/`), en orden de carga: `core.js` (estado `window.NL.state`,
 API con token, modales, ISOs), `panels.js` (paneles flotantes),
 `topology.js` (SVG, zoom, posiciones, inspector «Bajo el capó»), `logical.js`
 (vista Lógica, nodos, puertos, cables, router netns y modales), `views.js`
 (tablas, vistas y modales), `plugins.js` (vista Plugins), `terminals.js`
 (xterm/noVNC y shell de router) y `app.js` (orquestación, polling, arrastre de
 nodos/puertos y arranque).
+
+## Estructura y cómo mantenerla
+
+Objetivo: que el código siga siendo navegable y que cada cambio vaya al módulo
+que ya tiene esa responsabilidad. No rehagas la estructura para una mejora
+pequeña ni cambies contratos (API REST/WebSocket, `lab.json` v2, sockets,
+protocolo supervisor o subcomandos) al reorganizar.
+
+- **Un solo crate y un solo binario** (`netlab-workstation`) con assets embebidos
+  y subcomandos. No introduzcas Node/React, pasos de build de frontend, un
+  workspace de Cargo ni daemons externos (Docker/Podman/libvirt).
+- **Backend ya dividido por dominio**: `supervisor/` (L2, VMs/QEMU, lógica,
+  routers, uplink, netns, terminal y pruebas), `mcp/` + `mcp/tools/` por dominio,
+  `validate.rs` como única fuente de validadores, `client.rs` como único cliente
+  HTTP con token y `supervisor/logical_model.rs` para cálculos puros. Añade
+  lógica nueva en el submódulo correspondiente; no crees copias locales de
+  validadores ni otro cliente HTTP.
+- **`server.rs`, `manager.rs` y `plugins.rs`** se mantienen como módulos únicos
+  cohesivos por decisión actual (no están «a medio dividir»). Si crecen, extrae
+  helpers puros o submódulos con responsabilidad clara sin cambiar sus
+  contratos; no los trocees solo por número de líneas.
+- **Frontend nativo modular**: una vista nueva va en `src/native/views/<vista>.rs`
+  registrada en `views/mod.rs` y enrutada desde `app/ui.rs`; un diálogo nuevo va
+  en `dialogs/` y sus cálculos puros/pruebas en `forms.rs` o en un submódulo;
+  el estado y los mensajes van en `app/state.rs`/`app/update.rs`; el repintado y
+  la navegación en `app/ui.rs`; el acceso a la API en `client.rs`/`api.rs`.
+  No mezcles HTTP bloqueante en las vistas ni lógica de red en el cliente nativo
+  fuera de `client.rs`.
+- **UI web legacy congelada**: `assets/*.js` no se refactoriza ni recibe
+  funcionalidades; solo correcciones de seguridad, compatibilidad con la API o
+  fallos bloqueantes. Mantén el orden de `<script>` de `index.html`, los IIFE
+  sobre `window.NL` y los assets vendorizados intactos.
+- **Tests por dominio**: los unitarios van en `#[cfg(test)]` del módulo dueño
+  (incluido el frontend nativo); los E2E van en `tests/<dominio>.rs` junto a
+  `tests/common/mod.rs`, sin recrear un `tests/integration.rs` monolítico. Los
+  helpers nuevos de E2E van en `common` solo si los usan varios dominios.
+- **Documentación sincronizada**: `README.md` es la guía rápida con enlaces;
+  `docs/` contiene el detalle por subsistema; `roadmap.md` es el histórico
+  completo y `docs/12-roadmap.md` su resumen; `docs/plan-reorganizacion.md`
+  registra el plan y su estado. Al añadir/mover un módulo, archivo de vista,
+  diálogo o dominio de tests, actualiza el mapa de este archivo y
+  `docs/01-arquitectura.md` (y la doc del subsistema afectado).
+- **Límites conocidos documentados**: el emulador VT/ANSI y el cliente VNC
+  nativos son deliberadamente mínimos (sin scrollback completo/bracketed paste
+  ni compresión/portapapeles bidireccional); no los presentes como pendientes
+  de refactor sino como alcance actual en `docs/07-frontend.md`.
 
 ## Reglas de seguridad (no negociables)
 

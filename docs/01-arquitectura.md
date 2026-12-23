@@ -222,6 +222,25 @@ El estado vive en `<home>` (por defecto `~/.netlab-workstation` en desarrollo,
         └── cloud-init/{user-data,meta-data,seed.iso}
 ```
 
+## Mantenimiento de la estructura
+
+La guía operativa para agentes está en `AGENTS.md`; en resumen:
+
+- Un único crate/binario con assets embebidos y sin pasos de build de frontend.
+- Cada dominio del backend vive en su módulo (`supervisor/`, `mcp/tools/`,
+  `validate.rs`, `client.rs`, `logical_model.rs`); no dupliques validadores,
+  cliente HTTP ni lógica pura.
+- `server.rs`, `manager.rs` y `plugins.rs` siguen como módulos únicos
+  cohesivos por decisión actual; si crecen, se extraen submódulos con
+  responsabilidad clara sin cambiar contratos.
+- El frontend nativo se amplía en `src/native/` (una vista por archivo en
+  `views/`, diálogos en `dialogs/`, estado/mensajes en `app/` y red en
+  `client.rs`/`api.rs`); la UI web `assets/` está congelada.
+- Los tests unitarios viven con su módulo y los E2E en `tests/<dominio>.rs`
+  sobre `tests/common/mod.rs`.
+- Al añadir o mover archivos, actualiza `AGENTS.md`, este documento y la
+  documentación del subsistema afectado.
+
 ## Decisiones de diseño clave
 
 | Tema | Decisión |

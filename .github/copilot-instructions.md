@@ -15,6 +15,9 @@ Puntos imprescindibles:
   comentarios en español.
 - Añade mejoras y pruebas al frontend nativo. En la UI web legacy escapa todo
   dato dinámico con `NL.esc()`; valida ids/rutas en el backend.
+- Mantén la estructura modular actual (ver «Estructura y cómo mantenerla» en
+  `AGENTS.md`): nuevas vistas/diálogos/tests en su archivo, sin duplicar
+  validadores ni cliente HTTP y actualizando el mapa de docs al añadir módulos.
 - Pruebas con `NETLAB_HOME` temporal; no uses ni borres el estado real del
   usuario.
 - Antes de dar un cambio por bueno: `cargo fmt --check`, `cargo clippy
