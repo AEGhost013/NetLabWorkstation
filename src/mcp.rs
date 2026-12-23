@@ -14,12 +14,11 @@
 //! se responden como error JSON-RPC; los fallos de ejecución de una
 //! herramienta se devuelven como resultado MCP con `isError: true`.
 
-use anyhow::{anyhow, Context, Result};
+use crate::client::{enc, ApiClient};
+use anyhow::{Context, Result};
 use serde_json::{json, Value};
-use std::io::{BufRead, Read, Write};
-use std::net::{Ipv4Addr, TcpStream};
+use std::io::{BufRead, Write};
 use std::path::PathBuf;
-use std::time::Duration;
 
 /// Versión del protocolo MCP que se anuncia si el cliente no envía una.
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
@@ -32,7 +31,10 @@ const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 /// devuelven para terminar el proceso; los de protocolo se responden como
 /// JSON-RPC y no cortan el bucle.
 pub fn run(home: PathBuf, port: u16) -> Result<()> {
-    let client = ApiClient::new(home, port);
+    let client = ApiClient::new_lazy(
+        format!("http://127.0.0.1:{port}"),
+        home.join("session.token"),
+    );
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -605,26 +607,29 @@ fn body_without(args: &Value, skip: &[&str]) -> Value {
 /// Ejecuta una herramienta llamando a la API local y devolviendo texto.
 fn call_tool(name: &str, args: &Value, client: &ApiClient) -> Result<String, ToolError> {
     let api = |method: &str, path: String, body: Option<Value>| -> Result<String, ToolError> {
-        let response = client.request(method, &path, body.as_ref()).map_err(|err| {
+        let (status, value) = client.send(method, &path, body.as_ref()).map_err(|err| {
             ToolError::Failed(format!(
-                "no se pudo contactar con el backend en 127.0.0.1:{}: {err}. ¿Está arrancado `netlab-workstation serve`?",
-                client.port
+                "no se pudo contactar con el backend en {}: {err}. ¿Está arrancado `netlab-workstation serve`?",
+                client.base()
             ))
         })?;
-        if (200..300).contains(&response.status) {
-            if response.body.is_empty() {
+        if (200..300).contains(&status) {
+            if value.is_null() {
                 return Ok("{\"ok\":true}".to_string());
             }
-            return Ok(String::from_utf8_lossy(&response.body).into_owned());
+            return Ok(serde_json::to_string(&value).unwrap_or_else(|_| "{}".into()));
         }
-        let raw = String::from_utf8_lossy(&response.body);
-        let detail = serde_json::from_str::<Value>(&raw)
-            .ok()
-            .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
-            .unwrap_or_else(|| raw.trim().to_string());
+        let detail = match &value {
+            Value::Null => String::new(),
+            Value::String(text) => text.trim().to_string(),
+            other => other
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| other.to_string()),
+        };
         Err(ToolError::Failed(format!(
-            "la API respondió {} en {method} {path}: {detail}",
-            response.status
+            "la API respondió {status} en {method} {path}: {detail}"
         )))
     };
 
@@ -1044,166 +1049,15 @@ fn call_tool(name: &str, args: &Value, client: &ApiClient) -> Result<String, Too
     }
 }
 
-/// Codifica un segmento de ruta URL (deja solo caracteres no reservados).
-fn enc(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
-
-/// Respuesta HTTP cruda del backend local.
-struct HttpResponse {
-    status: u16,
-    body: Vec<u8>,
-}
-
-/// Cliente HTTP mínimo sobre `TcpStream` para la API de loopback.
-///
-/// Evita depender de un cliente HTTP completo: las peticiones son a
-/// `127.0.0.1`, sin TLS ni redirecciones, con `Connection: close`.
-struct ApiClient {
-    home: PathBuf,
-    port: u16,
-}
-
-impl ApiClient {
-    /// Crea el cliente; no abre conexiones hasta la primera herramienta.
-    fn new(home: PathBuf, port: u16) -> Self {
-        Self { home, port }
-    }
-
-    /// Lee el token de sesión vigente de `<home>/session.token`.
-    fn token(&self) -> Result<String> {
-        let path = self.home.join("session.token");
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("leyendo el token de sesión en {}", path.display()))?;
-        let token = text.trim().to_string();
-        if token.is_empty() {
-            return Err(anyhow!("el archivo {} está vacío", path.display()));
-        }
-        Ok(token)
-    }
-
-    /// Envía una petición y reintenta una vez si el token rotó (401).
-    fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<HttpResponse> {
-        let token = self.token()?;
-        let response = self.request_once(method, path, body, &token)?;
-        if response.status == 401 {
-            // La sesión pudo rotar por inactividad: releer el token y reintentar.
-            let fresh = self.token()?;
-            if fresh != token {
-                return self.request_once(method, path, body, &fresh);
-            }
-        }
-        Ok(response)
-    }
-
-    /// Realiza una única petición HTTP/1.1 con `Connection: close`.
-    fn request_once(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<&Value>,
-        token: &str,
-    ) -> Result<HttpResponse> {
-        let payload = match body {
-            Some(value) => serde_json::to_vec(value)?,
-            None => Vec::new(),
-        };
-        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port))
-            .with_context(|| format!("conectando a 127.0.0.1:{}", self.port))?;
-        stream.set_read_timeout(Some(Duration::from_secs(60)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(10)))?;
-
-        let mut head = format!(
-            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nx-netlab-token: {token}\r\n",
-            self.port
-        );
-        if body.is_some() {
-            head.push_str("Content-Type: application/json\r\n");
-        }
-        head.push_str(&format!("Content-Length: {}\r\n\r\n", payload.len()));
-        stream.write_all(head.as_bytes())?;
-        if !payload.is_empty() {
-            stream.write_all(&payload)?;
-        }
-        stream.flush()?;
-
-        let mut raw = Vec::new();
-        stream.read_to_end(&mut raw)?;
-        parse_http_response(&raw)
-    }
-}
-
-/// Parsea una respuesta HTTP/1.1 (`status`, cabeceras y cuerpo, con chunked).
-fn parse_http_response(raw: &[u8]) -> Result<HttpResponse> {
-    let header_end = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| anyhow!("respuesta HTTP sin fin de cabeceras"))?;
-    let head = String::from_utf8_lossy(&raw[..header_end]);
-    let mut lines = head.split("\r\n");
-    let status_line = lines.next().unwrap_or("");
-    let status = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or_else(|| anyhow!("línea de estado HTTP inválida: {status_line}"))?;
-    let mut chunked = false;
-    for line in lines {
-        if let Some((name, value)) = line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("transfer-encoding")
-                && value.to_ascii_lowercase().contains("chunked")
-            {
-                chunked = true;
-            }
-        }
-    }
-    let body_raw = &raw[header_end + 4..];
-    let body = if chunked {
-        decode_chunked(body_raw)?
-    } else {
-        body_raw.to_vec()
-    };
-    Ok(HttpResponse { status, body })
-}
-
-/// Decodifica un cuerpo HTTP `Transfer-Encoding: chunked`.
-fn decode_chunked(mut input: &[u8]) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    loop {
-        let Some(line_end) = input.windows(2).position(|w| w == b"\r\n") else {
-            return Err(anyhow!("cuerpo chunked truncado"));
-        };
-        let size_line = String::from_utf8_lossy(&input[..line_end]);
-        let size_text = size_line.split(';').next().unwrap_or("").trim();
-        let size = usize::from_str_radix(size_text, 16)
-            .with_context(|| format!("tamaño chunked inválido: {size_text}"))?;
-        input = &input[line_end + 2..];
-        if size == 0 {
-            break;
-        }
-        if input.len() < size + 2 {
-            return Err(anyhow!("chunk incompleto"));
-        }
-        out.extend_from_slice(&input[..size]);
-        input = &input[size + 2..];
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn client() -> ApiClient {
-        ApiClient::new(PathBuf::from("/tmp/opencode/netlab-mcp-test"), 8787)
+        ApiClient::new_lazy(
+            "http://127.0.0.1:8787",
+            PathBuf::from("/tmp/opencode/netlab-mcp-test/session.token"),
+        )
     }
 
     fn rpc(method: &str, params: Value) -> Value {
@@ -1289,34 +1143,11 @@ mod tests {
     }
 
     #[test]
-    fn parsea_respuesta_http_y_chunked() {
-        let raw = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}";
-        let resp = parse_http_response(raw).expect("respuesta");
-        assert_eq!(resp.status, 200);
-        assert_eq!(String::from_utf8_lossy(&resp.body), "{\"ok\":true}");
-
-        let chunked = b"HTTP/1.1 400 Bad Request\r\nTransfer-Encoding: chunked\r\n\r\n7\r\n{\"a\":1,\r\n2\r\n }\r\n0\r\n\r\n";
-        let resp = parse_http_response(chunked).expect("respuesta chunked");
-        assert_eq!(resp.status, 400);
-        assert_eq!(String::from_utf8_lossy(&resp.body), "{\"a\":1, }");
-    }
-
-    #[test]
     fn body_without_elimina_lab_id() {
         let args = json!({ "lab_id": "abc", "name": "vm1", "cpus": 2 });
         assert_eq!(
             body_without(&args, &["lab_id"]),
             json!({ "name": "vm1", "cpus": 2 })
         );
-    }
-
-    #[test]
-    fn ruta_de_error_http_incluye_el_mensaje() {
-        let raw = b"HTTP/1.1 404 Not Found\r\nContent-Length: 34\r\n\r\n{\"error\":\"laboratorio no encontrado\"}";
-        // El parseo devuelve el cuerpo; call_tool es quien extrae `error`.
-        let resp = parse_http_response(raw).expect("respuesta");
-        assert_eq!(resp.status, 404);
-        let value: Value = serde_json::from_slice(&resp.body).expect("json");
-        assert_eq!(value["error"], "laboratorio no encontrado");
     }
 }

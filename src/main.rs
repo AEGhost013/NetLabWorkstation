@@ -15,6 +15,7 @@
 
 mod assets;
 mod auth;
+mod client;
 mod manager;
 mod mcp;
 mod native;
