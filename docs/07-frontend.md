@@ -249,5 +249,7 @@ netlab-workstation gui --connect-only --port 8787
 - Los terminales usan la API `/ws/...` con `?token=`; el shell del host solo se ofrece
   tras marcar la casilla de confirmación, y el backend sigue validando `confirm=host`.
 - No sustituye al backend en ejecución: si se edita código nativo hay que recompilar el
-  binario; si se edita algún asset de la UI web legacy hay que recompilar y reiniciar el
-  backend para servirlos.
+  binario y relanzar la GUI desde el binario actualizado (revisa `type -a
+  netlab-workstation`: `~/.local/bin` puede preceder a `/usr/local/bin` y seguir
+  ejecutando una copia antigua); si se edita algún asset de la UI web legacy hay que
+  recompilar y reiniciar el backend para servirlos.

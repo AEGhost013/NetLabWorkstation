@@ -176,9 +176,12 @@ Notas:
   tocar `<home>/plugins`; si está definida sustituye a los demás directorios.
 - Los tests de plugins usan `NETLAB_CAPTURE_SECS=1` para acortar la captura.
 - El frontend nativo se compila dentro del binario (`gui`): recompilar tras
-  editar `src/native/`. La UI web legacy no tiene build de JS; si se toca
-  `assets/*.js` por seguridad/compatibilidad, recompilar el binario y reiniciar
-  el backend para servir los assets embebidos.
+  editar `src/native/` y relanzarlo desde el binario nuevo. Comprueba qué copia
+  resuelve el PATH (`type -a netlab-workstation`): `~/.local/bin` suele preceder
+  a `/usr/local/bin` y una copia vieja ahí mantiene el comportamiento antiguo.
+  La UI web legacy no tiene build de JS; si se toca `assets/*.js` por
+  seguridad/compatibilidad, recompilar el binario y reiniciar el backend para
+  servir los assets embebidos.
 
 ## Convenciones de código
 
