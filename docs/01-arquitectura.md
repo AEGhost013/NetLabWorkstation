@@ -13,7 +13,7 @@ El host (`wlan0`, bridges, taps, rutas del sistema) queda fuera de alcance. La
 acotado por una regla `sudoers` y bajo petición explícita del usuario.
 
 ```
-Navegador web (http://127.0.0.1:8787)   o   Frontend nativo (gui, egui/eframe)
+Navegador web legacy (http://127.0.0.1:8787)   o   Frontend nativo principal (gui, egui/eframe)
    │  HTTP/JSON + WebSocket (terminales, serial, VNC) con token de sesión
    ▼
 Backend Axum (usuario sin privilegios de red en el host)
@@ -52,10 +52,11 @@ Backend Axum (usuario sin privilegios de red en el host)
 | `pty.rs` | PTY para shell del laboratorio y del host |
 | `protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
 | `assets.rs` | Assets embebidos con `rust-embed` |
-| `native/` | Frontend nativo alternativo (egui/eframe): `api.rs` cliente HTTP con token y reintento 401, `app.rs` estado/polling, `topology.rs` lienzo lógico, `views.rs`, `dialogs.rs`, `terminal.rs` (WebSocket blocking), `mod.rs` arranque del backend embebido o conexión a uno existente |
+| `native/` | **Frontend principal** (egui/eframe): `api.rs` cliente HTTP con token y reintento 401, `app.rs` estado/polling, `topology.rs` lienzo lógico, `views.rs`, `dialogs.rs`, `terminal.rs` (WebSocket blocking), `mod.rs` arranque del backend embebido o conexión a uno existente |
 
 ### Frontend nativo (`src/native/`)
 
+Cliente activo y mantenido del proyecto; la UI web queda como legacy congelada.
 Módulo Rust compilado dentro del mismo binario. No accede directamente a
 `LabManager`: usa la misma API HTTP/WebSocket que la UI web para respetar
 validaciones, auth, auditoría y contrato (`ApiClient` de `client.rs` lee `<home>/session.token`, añade
@@ -65,9 +66,12 @@ terminales WebSocket corren en hilos separados y devuelven resultados por canal.
 subcomando `gui` puede embeber el backend Axum con `server::run_until` o conectarse a un
 `serve` existente (`--connect-only`).
 
-### Frontend web (`assets/`)
+### Frontend web (`assets/`) — legacy congelado
 
-IIFE en modo estricto que amplían `window.NL`, sin build ni framework:
+Se mantiene como respaldo mientras el frontend nativo alcanza la paridad; no se
+refactoriza ni recibe funcionalidades nuevas (solo seguridad, compatibilidad o
+fallos bloqueantes). IIFE en modo estricto que amplían `window.NL`, sin build ni
+framework:
 
 | Archivo | Responsabilidad |
 |---|---|

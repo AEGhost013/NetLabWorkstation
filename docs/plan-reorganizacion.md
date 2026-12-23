@@ -5,6 +5,12 @@ navegabilidad del código **sin cambiar comportamiento, contrato de la API,
 formato de `lab.json` ni la arquitectura de un único binario con assets
 embebidos**.
 
+> **Decisión de producto (frontend):** el **frontend nativo** `gui`
+> (`src/native/`, egui/eframe) es el cliente activo y el que se mantiene y
+> amplía. La **UI web embebida** (`assets/*.js`) queda en modo **legacy**:
+> congelada, sin refactor ni funcionalidades nuevas, disponible solo como
+> respaldo mientras el nativo alcanza la paridad.
+
 ## Diagnóstico
 
 | Área | Volumen | Observación |
@@ -26,9 +32,11 @@ Puntos calientes:
 4. Duplicación: validadores de componentes en `server.rs`, `manager.rs` y
    `supervisor.rs`; dos clientes HTTP con token (`mcp.rs` y `native/api.rs`);
    `mcp.rs` con herramientas y despacho en bloques de ~400 líneas.
-5. Frontend web: `app.js` concentra orquestación, `bindTopology()` y
-   `runAction()`; `views.js` y `logical.js` mezclan vistas y modales.
-6. Frontend nativo: `app.rs`, `dialogs.rs` y `views.rs` son monolitos por área.
+5. Frontend web (**legacy**): `app.js` concentra orquestación, `bindTopology()` y
+   `runAction()`; `views.js` y `logical.js` mezclan vistas y modales. No se
+   refactoriza: solo se toca ante fallos críticos de seguridad o bloqueantes.
+6. Frontend nativo (**cliente principal**): `app.rs`, `dialogs.rs` y `views.rs`
+   son monolitos por área; es el objetivo de mantenimiento y evolución.
 7. Tests: `tests/integration.rs` mezcla helpers y 12 escenarios largos.
 8. Docs: `roadmap.md` y `docs/12-roadmap.md` divergen; README asume detalles
    que ya están en `docs/`.
@@ -101,25 +109,48 @@ src/
 - Separar en `logical.rs` los cálculos puros de los efectos de red/nsenter.
 - Añadir tests unitarios para funciones puras y validadores compartidos.
 
-### Fase 3 — Frontend web
+### Fase 3 — Frontend nativo (cliente principal)
 
-- Dividir `app.js` en `labs.js`, `topology-drag.js`, `actions.js` y dejar
-  `app.js` como orquestación e `init`.
-- Dividir `views.js` por vista y `logical.js` en vista + modales.
-- Mantener el orden de `<script>` en `index.html` y el patrón IIFE/`window.NL`.
-- Actualizar `AGENTS.md` y `docs/07-frontend.md`; `node --check` por archivo.
+Objetivo: mantener y evolucionar `src/native/` como cliente de referencia sin
+depender de la UI web legacy.
 
-### Fase 4 — Frontend nativo
+- `app.rs`: separar estado/`Msg`/canal de polling del bucle `eframe::App`
+  (`app/mod.rs` + submódulos por área).
+- `views.rs`: un submódulo por vista (labs, máquinas/snapshots, red, terminal,
+  auditoría, plugins, ajustes).
+- `dialogs.rs`: un archivo por diálogo o familia de diálogos.
+- Mantener `api.rs` como reexportación fina de `crate::client` y no duplicar
+  lógica de red, auth ni validaciones en el cliente.
+- Priorizar la paridad funcional con la UI web legacy: VNC/noVNC embebido,
+  vista «Bajo el capó», subida de ISOs/discos y emulador de terminal completo.
+- Añadir pruebas propias del cliente nativo (lógica pura de estado/formato de
+  respuestas y, si es viable, pruebas de integración del subcomando `gui`).
 
-- `app.rs`: estado/`Msg`/canal y bucle `eframe::App` en `app/mod.rs`.
-- `views.rs`: un submódulo por vista.
-- `dialogs.rs`: un archivo por diálogo o familia.
+### Fase 4 — Frontend web legacy (congelado)
+
+- **No refactorizar** `assets/*.js` ni las tareas antiguas de dividir `app.js`,
+  `views.js` o `logical.js`.
+- No añadir funcionalidades nuevas a la UI web; toda mejora funcional va al
+  frontend nativo.
+- Solo aceptar correcciones críticas de seguridad, compatibilidad con el
+  contrato de la API existente o fallos bloqueantes mientras el nativo no haya
+  alcanzado la paridad.
+- Mantener intactos el orden de `<script>` en `index.html`, el patrón IIFE/
+  `window.NL`, la CSP y los assets vendorizados (`assets/vendor/`,
+  `assets/novnc/`).
+- Documentar su condición de legacy en `AGENTS.md`, `README.md`,
+  `docs/01-arquitectura.md` y `docs/07-frontend.md`. La retirada definitiva se
+  decidirá cuando el frontend nativo cubra la paridad funcional.
 
 ### Fase 5 — Tests y documentación
 
 - `tests/integration.rs` → `tests/common/mod.rs` + `tests/<dominio>.rs`.
-- Reorganizar README y mover detalle a `docs/`.
-- Actualizar `docs/01-arquitectura.md` y `AGENTS.md` con el nuevo árbol.
+- Reorganizar README y mover detalle a `docs/`; reflejar el frontend nativo
+  como cliente principal y la UI web como legacy.
+- Actualizar `docs/01-arquitectura.md` y `AGENTS.md` con el nuevo árbol y la
+  política de mantenimiento del frontend nativo.
+- Mantener `node --check` solo como comprobación de no-regresión de la UI web
+  legacy; las pruebas nuevas de interfaz se orientan al frontend nativo.
 
 ## Orden y entregables
 
@@ -129,9 +160,10 @@ src/
 | 2 | `supervisor/` (solo movimiento) | Medio (archivo grande, mecánico) |
 | 3 | `server/`, `manager/`, `validate.rs`, `client.rs` | Bajo/medio |
 | 4 | `plugins/`, `mcp/` | Bajo |
-| 5 | Frontend web | Bajo (sin build, requiere prueba manual) |
-| 6 | Frontend nativo | Bajo/medio |
-| 7 | Tests + docs | Bajo |
+| 5 | Frontend nativo: modularización (`app/views/dialogs`) | Bajo/medio |
+| 6 | Paridad nativa: VNC, «Bajo el capó», ISOs/discos, terminal | Medio |
+| 7 | Tests + docs (enfoque nativo; web solo no-regresión) | Bajo |
+| — | Frontend web legacy: sin PR de refactor | — |
 
 Cada PR debe compilar y pasar la batería completa. Si un movimiento exige
 cambiar lógica, se parte en un PR aparte para que el diff siga siendo
@@ -145,5 +177,8 @@ revisable.
 - No trocear en crates, no introducir traits/abstracciones nuevas ni
   reescribir la lógica de cables/netns. El objetivo es navegabilidad.
 - Los cambios en el frontend embebido requieren reiniciar el backend; los tests
-  E2E cubren API y red, no la UI.
+  E2E cubren API y red, no la UI. Cualquier cambio en la UI web legacy debe ser
+  mínimo y justificado (seguridad/compatibilidad/bloqueo).
+- El frontend nativo es el cliente mantenido: no debe quedar bloqueado por la
+  deuda técnica de la UI web legacy ni por un refactor de sus IIFE.
 - Partir de una rama `refactor/...`; las claves SSH no forman parte del repo.

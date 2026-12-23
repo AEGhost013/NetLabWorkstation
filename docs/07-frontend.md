@@ -146,12 +146,18 @@ for f in assets/*.js; do node --check "$f"; done
 ```
 
 
-## Frontend nativo de escritorio (`src/native/`)
+> **Estado:** la UI web descrita en las secciones anteriores es **legacy y está
+> congelada**: no se refactoriza ni recibe nuevas funcionalidades; solo se aceptan
+> correcciones críticas de seguridad, compatibilidad o bloqueo. El cliente activo
+> es el frontend nativo de la sección siguiente.
 
-Además de la UI web, el binario incluye un frontend nativo alternativo en Rust con
-**egui/eframe 0.38** (`glow`, X11 y Wayland; sin wgpu). Convive con la UI web porque no
-sustituye al backend: consume la misma API REST/WebSocket local con el token de
-`<home>/session.token`, así que ambos ven los mismos laboratorios, topología y auditoría.
+## Frontend nativo de escritorio (`src/native/`) — cliente principal
+
+El binario incluye el frontend activo y mantenido en Rust con **egui/eframe 0.38**
+(`glow`, X11 y Wayland; sin wgpu). La UI web embebida queda como **legacy/congelada**
+(respaldo mientras el nativo alcanza la paridad). Ambos consumen la misma API
+REST/WebSocket local con el token de `<home>/session.token`, así que ven los mismos
+laboratorios, topología y auditoría.
 
 ### Arranque
 
@@ -206,6 +212,6 @@ netlab-workstation gui --connect-only --port 8787
   explícita (borrar lab/VM/nodo/bridge/veth/cable, restaurar/borrar snapshots).
 - Los terminales usan la API `/ws/...` con `?token=`; el shell del host solo se ofrece
   tras marcar la casilla de confirmación, y el backend sigue validando `confirm=host`.
-- Igual que la UI web, no sustituye al backend en ejecución: si se edita código nativo hay
-  que recompilar el binario; si se editan assets web hay que recompilar y reiniciar el
+- No sustituye al backend en ejecución: si se edita código nativo hay que recompilar el
+  binario; si se edita algún asset de la UI web legacy hay que recompilar y reiniciar el
   backend para servirlos.

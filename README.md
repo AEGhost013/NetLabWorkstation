@@ -5,9 +5,9 @@ Laboratorio de redes local con **aislamiento real**: cada laboratorio corre en s
 interfaces que ella crea. El host (`wlan0`, bridges, VMs del sistema) queda fuera de
 alcance salvo autorización explícita de uplink.
 
-- Backend **Rust + Axum**, frontend HTML/CSS/JS embebido en el binario (sin CDN) y
-  **frontend nativo alternativo** de escritorio en Rust con egui/eframe (`gui`), que
-  consume la misma API local y convive con la UI web.
+- Backend **Rust + Axum** y **frontend nativo principal** de escritorio en Rust con
+  egui/eframe (`gui`), que consume la API local. La UI web HTML/CSS/JS embebida (sin
+  CDN) queda como **legacy/congelada** mientras el nativo alcanza la paridad funcional.
 - VMs **QEMU/KVM** directas dentro del netns, sin libvirt ni Docker.
 - **Nodos lógicos** (equipo, router, switch e Internet) con **cableado puerto a puerto**
   por arrastre (o clic origen→destino), router híbrido (VM con ISO propia o router ligero
@@ -50,15 +50,16 @@ cargo run --release -- preflight
 cargo run --release -- serve --port 8787
 # abre http://127.0.0.1:8787 con el token de sesión ya inyectado
 
-# Frontend nativo alternativo (arranca un backend embebido si no hay uno en el puerto)
+# Frontend nativo principal (arranca un backend embebido si no hay uno en el puerto)
 cargo run --release -- gui --port 8787
 
 # O conéctalo a un `serve` ya en marcha (mismo NETLAB_HOME)
 cargo run --release -- gui --connect-only --port 8787
 ```
 
-La UI web y el frontend nativo comparten backend, token de sesión, validaciones y
-laboratorios: puedes alternar entre ambos sin migrar estado. El frontend nativo cubre
+La UI web legacy y el frontend nativo comparten backend, token de sesión, validaciones y
+laboratorios: puedes alternar entre ambos sin migrar estado. El frontend nativo es el
+cliente mantenido y cubre
 selección/alta de labs, topología lógica interactiva (arrastre, cableado, inspector,
 router netns), VMs y snapshots, red L2, terminales WebSocket (lab, host con
 confirmación, routers y consola serial), auditoría, plugins y ajustes/preflight. No
@@ -743,7 +744,7 @@ src/
     tools/       # catálogo y despacho por dominio (labs, l2, vms, logical, plugins, system)
   client.rs      # cliente HTTP local con token y reintento 401 (MCP y frontend nativo)
   validate.rs    # validadores compartidos de ids, nombres y rutas
-  native/        # frontend nativo egui/eframe: api, app, topology, views, dialogs, terminal
+  native/        # frontend principal egui/eframe: api, app, topology, views, dialogs, terminal
   auth.rs        # token de sesión y caducidad por inactividad
   manager.rs     # ciclo de vida de labs, ajustes/ISOs, topología, uplink
   plugins.rs     # plugins de integración: manifiestos, ejecución, jobs, cancelación
