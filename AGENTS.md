@@ -28,7 +28,7 @@ No hay Node/React en el proyecto: el frontend son IIFE que amplían
 | `src/native/` | Frontend nativo alternativo egui/eframe (`gui`): cliente API con token, vistas, topología lógica interactiva, terminal WebSocket y diálogos |
 | `src/auth.rs` | Token de sesión, caducidad por inactividad y rotación |
 | `src/manager.rs` | Ciclo de vida de labs, autoguardado/restauración (`labs/<id>/lab.json`), RPC al supervisor, ajustes/ISOs, topologías, uplink |
-| `src/supervisor.rs` | Netns, L2, QEMU, QMP, serial, VNC, snapshots, shell del lab, nodos lógicos/cables y routers netns |
+| `src/supervisor/` | Netns, L2 (`l2.rs`), VMs/QEMU (`vms.rs`, `qemu.rs`), serial y terminales (`terminal.rs`), nodos lógicos/cables (`logical.rs`), routers netns (`routers.rs`), uplink (`uplink.rs`) y helpers (`netns.rs`); `mod.rs` concentra arranque, RPC y estado |
 | `src/uplink.rs` | Helper root (vía `sudo -n`) para uplink L2/L3 y NAT autorizado |
 | `src/settings.rs` | Ajustes persistentes (`<home>/settings.json`) |
 | `src/pty.rs` | PTY para shell del laboratorio y del host |

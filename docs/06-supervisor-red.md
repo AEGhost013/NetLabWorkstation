@@ -1,6 +1,7 @@
 # Supervisor, red y máquinas virtuales
 
-El supervisor (`src/supervisor.rs`) es el proceso que administra un laboratorio
+El supervisor (`src/supervisor/`, con `mod.rs` como punto de entrada) es el
+proceso que administra un laboratorio
 dentro de `unshare -Urnm`. Es el único componente que ejecuta `ip`, `qemu-img`,
 `qemu-system-x86_64`, `xorriso`, `nsenter` y `iptables` (dentro del lab) para
 su laboratorio.
