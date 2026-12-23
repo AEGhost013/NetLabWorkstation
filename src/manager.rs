@@ -12,6 +12,7 @@
 
 use crate::protocol::*;
 use crate::settings::{self, IsoListing, Settings};
+use crate::validate::{valid_id, valid_vm_name, validate_snapshot_name};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -322,7 +323,7 @@ impl LabManager {
 
     /// Últimos `max` bytes del log serial de una VM.
     pub async fn serial_tail(&self, lab_id: &str, vm: &str, max: usize) -> Result<String> {
-        if !safe_component(vm) {
+        if !valid_vm_name(vm) {
             bail!("nombre de VM inválido");
         }
         let dir = self.lab_dir(lab_id).await?;
@@ -477,7 +478,7 @@ impl LabManager {
                 record.version
             );
         }
-        if !valid_lab_id(&record.id) {
+        if !valid_id(&record.id) {
             bail!("id de laboratorio inválido en lab.json");
         }
         let dir_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -856,11 +857,6 @@ fn changes_topology(req: &Request) -> bool {
     )
 }
 
-/// Valida un id de laboratorio (alfanumérico, no vacío, hasta 64 caracteres).
-fn valid_lab_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric())
-}
-
 /// Recrea la configuración lógica de un laboratorio mediante RPC directo al
 /// supervisor: bridges de usuario (omite `lab0`), veth, VLAN y VMs.
 ///
@@ -986,20 +982,6 @@ fn summary_of(snap: &TopologySnapshot) -> TopologySnapshotSummary {
     }
 }
 
-/// Valida el nombre de una instantánea (1–32 caracteres seguros para archivo).
-fn validate_snapshot_name(name: &str) -> Result<()> {
-    if name.is_empty() || name.len() > 32 {
-        bail!("el nombre de la instantánea debe tener entre 1 y 32 caracteres");
-    }
-    if !name
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        bail!("nombre de instantánea inválido (letras, números, - o _)");
-    }
-    Ok(())
-}
-
 /// Petición RPC de una línea por el socket Unix del supervisor, con timeout
 /// total (conexión + envío + respuesta).
 async fn rpc(socket: &Path, request: &Request, timeout: Duration) -> Result<serde_json::Value> {
@@ -1050,16 +1032,6 @@ fn read_tail_result(path: &Path, max: usize) -> Result<String> {
     let mut buf = Vec::new();
     file.read_to_end(&mut buf)?;
     Ok(String::from_utf8_lossy(&buf).to_string())
-}
-
-/// `true` si `value` es seguro como componente de ruta (sin `/`, `..` ni vacío).
-fn safe_component(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 32
-        && !value.contains('/')
-        && !value.contains("..")
-        && value != "."
-        && value != ".."
 }
 
 #[cfg(test)]

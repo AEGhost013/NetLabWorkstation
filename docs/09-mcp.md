@@ -147,3 +147,12 @@ Identificadores de nodo lógico: `vm:<nombre>`, `rt:<nombre>`, `br:<nombre>`,
   indica al modelo.
 - Los fallos de herramienta se devuelven como resultado MCP con `isError: true`
   y texto explicativo; los errores de protocolo como error JSON-RPC.
+
+
+## Estructura interna
+
+El servidor vive en `src/mcp/`: `mod.rs` implementa el bucle JSON-RPC, la
+autenticación mediante `crate::client::ApiClient` y los helpers de validación;
+`tools/` reparte el catálogo de esquemas y el despacho de llamadas por dominio
+(`labs`, `l2`, `vms`, `logical`, `plugins` y `system`). El catálogo conserva
+las mismas herramientas y el mismo contrato de errores.

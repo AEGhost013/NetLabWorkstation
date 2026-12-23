@@ -90,3 +90,51 @@ fn valida_firma_qcow2() {
     assert!(validate_qcow2(&bad).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn calcula_puertos_y_nombres_deterministas() {
+    use super::logical_model::*;
+
+    assert_eq!(idx_nic_index("nic3"), Some(3));
+    assert_eq!(idx_nic_index("p1"), None);
+    assert_eq!(idx_nic_label("nic0"), 1);
+    assert_eq!(idx_nic_label("p1"), 1);
+
+    let puertos = logical_ports(3, false);
+    let ids: Vec<&str> = puertos.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["p1", "p2", "p3"]);
+    assert!(puertos.iter().all(|p| p.nic.is_none()));
+
+    let nics = logical_ports(2, true);
+    assert_eq!(nics[0].id, "nic0");
+    assert_eq!(nics[0].name, "NIC 1");
+    assert_eq!(nics[0].nic, Some(0));
+    assert_eq!(nics[1].nic, Some(1));
+
+    let (va, vb) = veth_names_for("cable1", "rr");
+    assert!(va.starts_with("nlrr") && va.len() <= 15);
+    assert!(vb.starts_with("nlrr") && vb.len() <= 15);
+    assert_ne!(va, vb);
+    assert_eq!((va.clone(), vb.clone()), veth_names_for("cable1", "rr"));
+
+    let a = CableEndpoint {
+        node: "vm:vm1".into(),
+        port: "nic0".into(),
+    };
+    let b = CableEndpoint {
+        node: "br:lab0".into(),
+        port: "p1".into(),
+    };
+    let id = cable_id_for(&a, &b);
+    assert!(id.starts_with('c') && id.len() == 9);
+    assert_ne!(id, cable_id_for(&b, &a));
+    assert!(aux_bridge_for("semilla").starts_with("nlaux"));
+
+    assert!(backend_rank(NodeBackend::Vm) < backend_rank(NodeBackend::Bridge));
+    assert!(backend_rank(NodeBackend::Bridge) < backend_rank(NodeBackend::Netns));
+    assert!(backend_rank(NodeBackend::Netns) < backend_rank(NodeBackend::Uplink));
+    assert!(is_auto_port("auto") && is_auto_port("new") && is_auto_port(""));
+    assert!(!is_auto_port("p1"));
+    assert_eq!(auto_pos_for(0), (130.0, 120.0));
+    assert_eq!(auto_pos_for(4), (130.0, 270.0));
+}

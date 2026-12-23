@@ -24,11 +24,13 @@ No hay Node/React en el proyecto: el frontend son IIFE que amplían
 |---|---|
 | `src/main.rs` | CLI (`serve`, `preflight`, `mcp`, `supervisor`, `uplink-helper`), arranque y tracing |
 | `src/server.rs` | Axum, rutas REST, WebSockets, auth/CSRF, CSP, assets embebidos |
-| `src/mcp.rs` | Servidor MCP por stdio (JSON-RPC) que traduce herramientas a la API local con el token de sesión |
-| `src/native/` | Frontend nativo alternativo egui/eframe (`gui`): cliente API con token, vistas, topología lógica interactiva, terminal WebSocket y diálogos |
+| `src/mcp/` | Servidor MCP por stdio (JSON-RPC) en `mod.rs`; catálogo y despacho de herramientas por dominio en `tools/` (`labs`, `l2`, `vms`, `logical`, `plugins`, `system`) |
+| `src/client.rs` | Cliente HTTP local compartido (token, reintento 401 y `send`/`request`), reexportado por el frontend nativo |
+| `src/validate.rs` | Validadores compartidos de ids, componentes de ruta, nombres de VM/nodo/interfaz/instantánea y archivos de subida |
+| `src/native/` | Frontend nativo alternativo egui/eframe (`gui`): `api.rs` reexporta `crate::client`, vistas, topología lógica interactiva, terminal WebSocket y diálogos |
 | `src/auth.rs` | Token de sesión, caducidad por inactividad y rotación |
 | `src/manager.rs` | Ciclo de vida de labs, autoguardado/restauración (`labs/<id>/lab.json`), RPC al supervisor, ajustes/ISOs, topologías, uplink |
-| `src/supervisor/` | Netns, L2 (`l2.rs`), VMs/QEMU (`vms.rs`, `qemu.rs`), serial y terminales (`terminal.rs`), nodos lógicos/cables (`logical.rs`), routers netns (`routers.rs`), uplink (`uplink.rs`) y helpers (`netns.rs`); `mod.rs` concentra arranque, RPC y estado |
+| `src/supervisor/` | Netns, L2 (`l2.rs`), VMs/QEMU (`vms.rs`, `qemu.rs`), serial y terminales (`terminal.rs`), nodos lógicos/cables (`logical.rs` y cálculos puros en `logical_model.rs`), routers netns (`routers.rs`), uplink (`uplink.rs`) y helpers (`netns.rs`); `mod.rs` concentra arranque, RPC y estado |
 | `src/uplink.rs` | Helper root (vía `sudo -n`) para uplink L2/L3 y NAT autorizado |
 | `src/settings.rs` | Ajustes persistentes (`<home>/settings.json`) |
 | `src/pty.rs` | PTY para shell del laboratorio y del host |

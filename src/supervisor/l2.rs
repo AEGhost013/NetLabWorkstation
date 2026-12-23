@@ -1,8 +1,10 @@
 //! Operaciones L2 del netns: bridges, veth, VLAN, taps, master y enlaces.
 
+use super::logical_model::*;
 use super::netns::*;
 use super::*;
 use crate::protocol::*;
+use crate::validate::*;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 
@@ -307,7 +309,7 @@ impl Sup {
             node: node_b,
             port: port_b,
         };
-        let id = Self::cable_id_for(&a, &b);
+        let id = cable_id_for(&a, &b);
         let (if_a, if_b) = (iface.to_string(), peer);
         self.set_port_ifname(&a.node, &a.port, Some(if_a.clone()));
         self.set_port_ifname(&b.node, &b.port, Some(if_b.clone()));

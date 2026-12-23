@@ -1,60 +1,15 @@
 //! Topología lógica: nodos, puertos, cables, layout y estado.
 
+use super::logical_model::*;
 use super::netns::*;
 use super::uplink::*;
 use super::*;
 use crate::protocol::*;
+use crate::validate::*;
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs::{self};
-
-/// Extrae el índice `N` de un id de puerto `nicN` (o 0 si no aplica).
-pub(super) fn idx_nic_index(port_id: &str) -> Option<usize> {
-    port_id.strip_prefix("nic")?.parse::<usize>().ok()
-}
-
-/// Etiqueta 1-based para mostrar la NIC `nicN` como `N+1`.
-pub(super) fn idx_nic_label(port_id: &str) -> usize {
-    idx_nic_index(port_id).map(|n| n + 1).unwrap_or(1)
-}
-
-/// Genera `count` puertos lógicos; con `nic_based` se numeran como `nicN`,
-/// si no como `p1..pN`. Los puertos de VM llevan `nic = Some(i)`.
-pub(super) fn logical_ports(count: u32, nic_based: bool) -> Vec<LogicalPort> {
-    (0..count)
-        .map(|i| {
-            let (id, name, nic) = if nic_based {
-                (
-                    format!("nic{i}"),
-                    format!("NIC {}", i + 1),
-                    Some(i as usize),
-                )
-            } else {
-                (format!("p{}", i + 1), format!("Puerto {}", i + 1), None)
-            };
-            LogicalPort {
-                id,
-                name,
-                nic,
-                ifname: None,
-                ipv4: None,
-                ..Default::default()
-            }
-        })
-        .collect()
-}
-
-/// Nombres deterministas (máx. 15 chars) para un par veth identificado por
-/// `id` y `prefix`.
-pub(super) fn veth_names_for(id: &str, prefix: &str) -> (String, String) {
-    let a = fnv1a(format!("{prefix}:{id}:a").as_bytes());
-    let b = fnv1a(format!("{prefix}:{id}:b").as_bytes());
-    (
-        format!("nl{prefix}{:06x}", a % 0x1000000),
-        format!("nl{prefix}{:06x}", b % 0x1000000),
-    )
-}
 
 impl Sup {
     /// Extremo lógico correspondiente a la NIC `nic` de una VM.
@@ -131,10 +86,7 @@ impl Sup {
 
     /// Posición automática para un nodo nuevo dentro del lienzo lógico.
     pub(super) fn auto_pos(&self) -> (f64, f64) {
-        let i = self.logical.nodes.len();
-        let col = i % 4;
-        let row = i / 4;
-        (130.0 + col as f64 * 185.0, 120.0 + row as f64 * 150.0)
+        auto_pos_for(self.logical.nodes.len())
     }
 
     /// Crea (si falta) el nodo lógico «Internet» del laboratorio.
@@ -272,12 +224,6 @@ impl Sup {
                 p.ifname = ifname;
             }
         }
-    }
-
-    /// Id de cable determinista para un par de extremos.
-    pub(super) fn cable_id_for(a: &CableEndpoint, b: &CableEndpoint) -> String {
-        let key = format!("{}:{}|{}:{}", a.node, a.port, b.node, b.port);
-        format!("c{:08x}", fnv1a(key.as_bytes()))
     }
 
     pub(super) fn cable_on_port(&self, ep: &CableEndpoint) -> Option<LogicalCable> {
@@ -573,24 +519,18 @@ impl Sup {
             bail!("no se puede conectar un nodo consigo mismo");
         }
         // Normaliza el orden de backends para reducir combinaciones.
-        let rank = |be: NodeBackend| match be {
-            NodeBackend::Vm => 0,
-            NodeBackend::Bridge => 1,
-            NodeBackend::Netns => 2,
-            NodeBackend::Uplink => 3,
-        };
-        if rank(a_node.backend) > rank(b_node.backend) {
+        if backend_rank(a_node.backend) > backend_rank(b_node.backend) {
             return self.connect_cable(b, a);
         }
         let mut a = a;
         let mut b = b;
         // Permite soltar sobre un nodo switch con puerto "auto"/vacío.
-        if a.port.is_empty() || a.port == "auto" || a.port == "new" {
+        if is_auto_port(&a.port) {
             a.port = self
                 .alloc_free_port(&a.node)
                 .ok_or_else(|| anyhow!("el nodo {} no tiene puertos libres", a_node.name))?;
         }
-        if b.port.is_empty() || b.port == "auto" || b.port == "new" {
+        if is_auto_port(&b.port) {
             b.port = self
                 .alloc_free_port(&b.node)
                 .ok_or_else(|| anyhow!("el nodo {} no tiene puertos libres", b_node.name))?;
@@ -626,7 +566,7 @@ impl Sup {
                 bail!("el nodo Internet ya está conectado; desconecta su cable primero");
             }
         }
-        let id = Self::cable_id_for(&a, &b);
+        let id = cable_id_for(&a, &b);
         let mut cable = LogicalCable {
             id: id.clone(),
             a: a.clone(),
@@ -648,10 +588,7 @@ impl Sup {
                 (NodeBackend::Vm, NodeBackend::Vm) => {
                     let nic_a = a_port.nic.ok_or_else(|| anyhow!("puerto de VM inválido"))?;
                     let nic_b = b_port.nic.ok_or_else(|| anyhow!("puerto de VM inválido"))?;
-                    let aux = format!(
-                        "nlaux{:08x}",
-                        fnv1a(format!("{id}:{}:{}", a_node.id, b_node.id).as_bytes())
-                    );
+                    let aux = aux_bridge_for(&format!("{id}:{}:{}", a_node.id, b_node.id));
                     self.add_aux_bridge(&aux)?;
                     self.vm_set_nic_bridge(&a_node.ref_name, nic_a, Some(&aux))?;
                     self.vm_set_nic_bridge(&b_node.ref_name, nic_b, Some(&aux))?;
@@ -679,10 +616,7 @@ impl Sup {
                 (NodeBackend::Vm, NodeBackend::Netns) => {
                     let nic = a_port.nic.ok_or_else(|| anyhow!("puerto de VM inválido"))?;
                     let pid = self.router_pid(&b_node.ref_name)?;
-                    let aux = format!(
-                        "nlaux{:08x}",
-                        fnv1a(format!("{id}:{}{}", a_node.id, b_node.id).as_bytes())
-                    );
+                    let aux = aux_bridge_for(&format!("{id}:{}{}", a_node.id, b_node.id));
                     self.add_aux_bridge(&aux)?;
                     self.vm_set_nic_bridge(&a_node.ref_name, nic, Some(&aux))?;
                     let (va, vb) = veth_names_for(&id, "vr");
@@ -708,10 +642,7 @@ impl Sup {
                 }
                 (NodeBackend::Vm, NodeBackend::Uplink) => {
                     let nic = a_port.nic.ok_or_else(|| anyhow!("puerto de VM inválido"))?;
-                    let aux = format!(
-                        "nlaux{:08x}",
-                        fnv1a(format!("{id}:{}upl", a_node.id).as_bytes())
-                    );
+                    let aux = aux_bridge_for(&format!("{id}:{}upl", a_node.id));
                     self.add_aux_bridge(&aux)?;
                     self.vm_set_nic_bridge(&a_node.ref_name, nic, Some(&aux))?;
                     if link_exists(UPLINK_IF) {

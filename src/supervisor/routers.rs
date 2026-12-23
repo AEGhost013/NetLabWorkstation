@@ -1,11 +1,12 @@
 //! Routers ligeros en netns anidado: creación, puertos, forwarding y NAT.
 
-use super::logical::*;
+use super::logical_model::*;
 use super::netns::*;
 use super::qemu::*;
 use super::terminal::*;
 use super::*;
 use crate::protocol::*;
+use crate::validate::*;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
