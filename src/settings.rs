@@ -1,7 +1,8 @@
 //! Ajustes persistentes del usuario (`<home>/settings.json`).
 //!
-//! Solo guarda preferencias no sensibles: el directorio de ISOs configurado y
-//! las últimas ISOs usadas. La escritura es atómica (tmp + rename).
+//! Solo guarda preferencias no sensibles: el directorio de ISOs configurado,
+//! las últimas ISOs usadas y el acento visual del frontend nativo. La
+//! escritura es atómica (tmp + rename).
 //!
 //! Nota de Rust: `serde` convierte entre las structs y JSON mediante
 //! `Serialize`/`Deserialize`; `#[serde(default)]` permite que un campo ausente
@@ -14,6 +15,12 @@ use std::path::{Path, PathBuf};
 
 const MAX_RECENT: usize = 8;
 
+/// Acentos visuales admitidos para el frontend nativo (`ui_accent`).
+///
+/// El valor por defecto es `neutral`; cualquier otro nombre se rechaza al
+/// guardar desde `POST /api/settings`.
+pub const UI_ACCENTS: [&str; 6] = ["neutral", "blue", "teal", "green", "violet", "amber"];
+
 /// Preferencias persistentes; los campos ausentes se toleran por compatibilidad.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Settings {
@@ -21,6 +28,24 @@ pub struct Settings {
     pub iso_dir: Option<String>,
     #[serde(default)]
     pub recent_isos: Vec<String>,
+    /// Acento visual del frontend nativo (`neutral`, `blue`, …); `None` equivale
+    /// a `neutral`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_accent: Option<String>,
+}
+
+/// Valida y normaliza un nombre de acento visual. Devuelve el identificador
+/// canónico en minúsculas o un error legible en español.
+pub fn validate_ui_accent(raw: &str) -> Result<String> {
+    let value = raw.trim().to_ascii_lowercase();
+    if UI_ACCENTS.contains(&value.as_str()) {
+        Ok(value)
+    } else {
+        bail!(
+            "acento visual no válido: {raw} (usa uno de: {})",
+            UI_ACCENTS.join(", ")
+        )
+    }
 }
 
 /// Entrada de ISO para el desplegable de la UI.
@@ -229,6 +254,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn valida_acentos_visuales() {
+        for accent in UI_ACCENTS {
+            assert_eq!(validate_ui_accent(accent).unwrap(), accent);
+        }
+        assert_eq!(validate_ui_accent("  Violet ").unwrap(), "violet");
+        assert!(validate_ui_accent("rosa").is_err());
+        assert!(validate_ui_accent("").is_err());
+    }
+
+    #[test]
     fn remembers_and_dedups() {
         let mut s = Settings::default();
         remember_iso(&mut s, "/tmp/a.iso");
@@ -252,6 +287,7 @@ mod tests {
         let s = Settings {
             iso_dir: Some(dir.to_string_lossy().to_string()),
             recent_isos: Vec::new(),
+            ui_accent: None,
         };
         let l = listing(&s);
         assert_eq!(l.isos.len(), 1);

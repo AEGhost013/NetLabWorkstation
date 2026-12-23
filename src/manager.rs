@@ -194,6 +194,24 @@ impl LabManager {
         Ok(next)
     }
 
+    /// Cambia (o limpia) el acento visual del frontend nativo y lo persiste.
+    ///
+    /// Acepta `neutral` o, con `None`/vacío, vuelve a `neutral`. Cualquier otro
+    /// valor debe estar en [`settings::UI_ACCENTS`]; si no, devuelve error sin
+    /// tocar los ajustes.
+    pub async fn set_ui_accent(&self, raw: Option<String>) -> Result<Settings> {
+        let mut guard = self.settings.lock().await;
+        let accent = match raw {
+            Some(value) if !value.trim().is_empty() => Some(settings::validate_ui_accent(&value)?),
+            _ => Some("neutral".to_string()),
+        };
+        let mut next = guard.clone();
+        next.ui_accent = accent;
+        settings::save(&self.home, &next)?;
+        *guard = next.clone();
+        Ok(next)
+    }
+
     /// Listado de ISOs del directorio configurado y de las recientes.
     ///
     /// Es una lectura local de ficheros; no lanza procesos ni modifica estado.

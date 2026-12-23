@@ -569,27 +569,52 @@ async fn get_settings(State(app): State<Arc<AppState>>) -> ApiResult<Json<Value>
     let s = app.manager.settings().await;
     Ok(Json(json!({
         "iso_dir": s.iso_dir,
+        "ui_accent": s.ui_accent,
         "recent_count": s.recent_isos.len(),
     })))
+}
+
+/// Deserializa un campo opcional distinguiendo «ausente» (`None`) de `null`
+/// (`Some(None)`), necesario para no borrar `iso_dir` cuando solo se envía
+/// `ui_accent` en el mismo cuerpo JSON.
+fn deserialize_present<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 /// Cuerpo JSON de `POST /api/settings`.
 #[derive(Deserialize)]
 struct SettingsBody {
-    /// Nuevo directorio de ISOs; `None` deja el valor sin cambiar.
-    iso_dir: Option<String>,
+    /// Nuevo directorio de ISOs: ausente no cambia nada, `null` lo limpia.
+    #[serde(default, deserialize_with = "deserialize_present")]
+    iso_dir: Option<Option<String>>,
+    /// Nuevo acento visual del frontend nativo (`neutral`, `blue`, …).
+    #[serde(default)]
+    ui_accent: Option<String>,
 }
 
-/// `POST /api/settings`: cambia el directorio de ISOs. Mutación: renueva la
-/// sesión y delega la validación/escritura en `LabManager`.
-/// Errores: 400 si el directorio no es válido; 404 si no se encuentra.
+/// `POST /api/settings`: cambia el directorio de ISOs y/o el acento visual.
+/// Mutación: renueva la sesión y delega validación/escritura en `LabManager`.
+/// Errores: 400 si el directorio o el acento no son válidos; 404 si no se
+/// encuentra.
 async fn set_settings(
     State(app): State<Arc<AppState>>,
     Json(body): Json<SettingsBody>,
 ) -> ApiResult<Json<Value>> {
     app.auth.touch();
-    let s = app.manager.set_iso_dir(body.iso_dir).await?;
-    Ok(Json(json!({ "iso_dir": s.iso_dir })))
+    let mut s = app.manager.settings().await;
+    if let Some(iso_dir) = body.iso_dir {
+        s = app.manager.set_iso_dir(iso_dir).await?;
+    }
+    if let Some(accent) = body.ui_accent {
+        s = app.manager.set_ui_accent(Some(accent)).await?;
+    }
+    Ok(Json(json!({
+        "iso_dir": s.iso_dir,
+        "ui_accent": s.ui_accent,
+    })))
 }
 
 /// `GET /api/isos`: lista las ISOs/imágenes disponibles en el directorio

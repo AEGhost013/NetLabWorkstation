@@ -155,3 +155,51 @@ fn auth_and_security_headers() {
         404
     );
 }
+
+#[test]
+fn settings_ui_accent_se_persiste_y_valida() {
+    let server = Server::start("auth-settings");
+
+    // GET tolera ausencia de ui_accent y POST con solo iso_dir no lo pisa.
+    let (status, body) = server.api("GET", "/api/settings", None);
+    assert_eq!(status, 200, "GET settings: {body}");
+    assert!(body.get("ui_accent").is_some());
+
+    let iso = server.home.join("isos");
+    std::fs::create_dir_all(&iso).unwrap();
+    let (status, saved) = server.api(
+        "POST",
+        "/api/settings",
+        Some(json!({ "iso_dir": iso.to_string_lossy() })),
+    );
+    assert_eq!(status, 200, "POST iso_dir: {saved}");
+    assert!(saved.get("ui_accent").is_some());
+
+    let (status, saved) = server.api(
+        "POST",
+        "/api/settings",
+        Some(json!({ "ui_accent": "Violeta" })),
+    );
+    assert_eq!(status, 400, "acento inválido debe fallar: {saved}");
+
+    let (status, saved) = server.api(
+        "POST",
+        "/api/settings",
+        Some(json!({ "ui_accent": " TEAL " })),
+    );
+    assert_eq!(status, 200, "POST ui_accent: {saved}");
+    assert_eq!(saved["ui_accent"], "teal");
+    assert_eq!(
+        saved["iso_dir"].as_str(),
+        Some(iso.to_string_lossy().as_ref()),
+        "el acento no debe borrar iso_dir"
+    );
+
+    let (status, body) = server.api("GET", "/api/settings", None);
+    assert_eq!(status, 200);
+    assert_eq!(body["ui_accent"], "teal");
+    let disk: Value =
+        serde_json::from_str(&std::fs::read_to_string(server.home.join("settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(disk["ui_accent"], "teal");
+}

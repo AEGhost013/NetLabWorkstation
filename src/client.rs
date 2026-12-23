@@ -38,6 +38,9 @@ use std::time::Duration;
 #[derive(Debug, Clone, Deserialize)]
 pub struct SettingsResponse {
     pub iso_dir: Option<String>,
+    /// Acento visual guardado para el frontend nativo; ausente = `neutral`.
+    #[serde(default)]
+    pub ui_accent: Option<String>,
 }
 
 /// Respuesta de `GET /api/preflight`.
@@ -349,6 +352,11 @@ impl ApiClient {
 
     pub fn set_iso_dir(&self, iso_dir: Option<String>) -> Result<Value, String> {
         self.post("/api/settings", json!({ "iso_dir": iso_dir }))
+    }
+
+    /// Guarda solo el acento visual del frontend nativo sin tocar `iso_dir`.
+    pub fn set_ui_accent(&self, accent: &str) -> Result<Value, String> {
+        self.post("/api/settings", json!({ "ui_accent": accent }))
     }
 
     pub fn isos(&self) -> Result<crate::settings::IsoListing, String> {
