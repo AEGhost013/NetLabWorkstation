@@ -8,6 +8,12 @@ impl NativeApp {
         egui::Panel::bottom("bottom_drawer")
             .resizable(true)
             .default_size(230.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL_FILL)
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 43, 56)))
+                    .inner_margin(egui::Margin::symmetric(8, 6)),
+            )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for tab in DrawerTab::ALL {
