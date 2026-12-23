@@ -113,8 +113,10 @@ partir de las VMs y los bridges existentes.
    nodos, se hace zoom/paneo y se guarda la disposición en el servidor
    (`POST /api/labs/{id}/layout`); ⟲ restablece la disposición de la vista activa.
 7. **Red**: bridges, veth, VLAN 802.1Q y uplink autorizado L2/L3.
-8. **Ajustes**: directorio de ISOs con subida en streaming, preflight, instantáneas de
-   topología, export/import y eliminación del laboratorio.
+8. **Recursos**: directorio de ISOs/imágenes, listado de `*.iso`, `*.qcow2` y recientes,
+   con subida en streaming (`.iso`, `.img`, `.qcow2`), accesible sin laboratorio activo.
+9. **Ajustes**: preflight, instantáneas de topología, export/import y eliminación del
+   laboratorio.
 
 La UI web legacy es adaptable (cajón lateral en pantallas estrechas, modales con foco
 atrapado y cierre con Escape, `prefers-reduced-motion`). El detalle de vistas y
@@ -148,9 +150,11 @@ Detalle de red, nodos y persistencia: [`docs/06-supervisor-red.md`](docs/06-supe
 
 ### ISOs, cloud-init y plantillas
 
-- Cada ISO usada se recuerda en `<home>/settings.json` (`recent_isos`). En *Ajustes →
-  Directorio de ISOs* se configura una carpeta y se listan sus `*.iso` y `*.qcow2`
+- Cada ISO usada se recuerda en `<home>/settings.json` (`recent_isos`). En *Recursos →
+  Directorio de recursos* se configura una carpeta y se listan sus `*.iso` y `*.qcow2`
   (`images` en `GET /api/isos`); si no existe `settings.json` se usa `<estado>/isos`.
+  La vista *Recursos* también permite subir ISOs/imágenes en streaming y está accesible
+  aunque no haya laboratorio activo.
 - El modal de VM permite elegir ISO o escribir una ruta absoluta, y subir archivos
   (`POST /api/isos/upload?name=…`, `.iso`/`.img`/`.qcow2`, firma `QFI\xfb` en qcow2, sin
   sobrescribir salvo `overwrite=true`).
@@ -415,7 +419,7 @@ src/
     mod.rs       # arranque del backend embebido o conexión a un serve existente
     api.rs       # reexportación fina del cliente HTTP compartido
     app/         # estado, tareas, actualización, formato y bucle eframe
-    views/       # una vista por archivo (hood, máquinas, red, terminal, auditoría, plugins, ajustes)
+    views/       # una vista por archivo (hood, máquinas, red, recursos, terminal, auditoría, plugins, ajustes)
     dialogs/     # diálogos por familia y helpers puros de formularios
     topology.rs  # vista de topología lógica interactiva
     terminal.rs  # terminal WebSocket del cliente nativo

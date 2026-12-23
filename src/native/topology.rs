@@ -65,8 +65,9 @@ fn point_segment_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     (p - proj).length()
 }
 
-/// Posición de mundo del nodo arrastrado: usa el puntero si sigue dentro del
-/// lienzo y, si salió o no hay puntero, conserva la última posición válida.
+/// Posición de mundo del nodo arrastrado: sigue al puntero aunque salga del
+/// lienzo (arrastre libre) y conserva la última posición válida si el puntero
+/// desaparece de la ventana.
 fn dragged_world(
     rect: Rect,
     pan: Vec2,
@@ -76,8 +77,8 @@ fn dragged_world(
     last: Option<Pos2>,
 ) -> Option<Pos2> {
     match pointer {
-        Some(ptr) if rect.contains(ptr) => Some(screen_to_world(rect, pan, zoom, ptr) - offset),
-        _ => last,
+        Some(ptr) => Some(screen_to_world(rect, pan, zoom, ptr) - offset),
+        None => last,
     }
 }
 
@@ -245,6 +246,11 @@ impl NativeApp {
             ui.available_height().max(200.0),
         );
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        #[cfg(test)]
+        {
+            // Expuesto solo a pruebas para conocer el rect del lienzo.
+            self.last_canvas_rect = Some(rect);
+        }
         if !ui.is_rect_visible(rect) {
             return;
         }
@@ -875,6 +881,7 @@ fn port_screen(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::native::api::ApiClient;
 
     fn node(id: &str, x: f64, y: f64) -> LogicalNode {
         LogicalNode {
@@ -894,7 +901,7 @@ mod tests {
     }
 
     #[test]
-    fn dragged_world_usa_el_puntero_y_conserva_la_ultima_posicion_al_salir() {
+    fn dragged_world_sigue_al_puntero_fuera_del_lienzo_y_conserva_la_ultima() {
         let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(400.0, 300.0));
         let offset = Vec2::new(5.0, 7.0);
         let last = Pos2::new(100.0, 80.0);
@@ -908,7 +915,7 @@ mod tests {
             Some(last),
         );
         assert_eq!(inside, Some(Pos2::new(45.0, 43.0)));
-        // Puntero fuera del lienzo: se mantiene la última posición válida.
+        // Puntero fuera del lienzo: el arrastre sigue siendo libre.
         let outside = dragged_world(
             rect,
             Vec2::ZERO,
@@ -917,7 +924,8 @@ mod tests {
             offset,
             Some(last),
         );
-        assert_eq!(outside, Some(last));
+        assert_eq!(outside, Some(Pos2::new(440.0, 43.0)));
+        // Sin posición de puntero se conserva la última posición válida.
         let no_pointer = dragged_world(rect, Vec2::ZERO, 2.0, None, offset, Some(last));
         assert_eq!(no_pointer, Some(last));
     }
@@ -946,5 +954,66 @@ mod tests {
         assert_eq!(positions.get("b").map(|p| (p.x, p.y)), Some((30.0, 40.0)));
         let n = &state.as_ref().unwrap().logical.nodes[0];
         assert_eq!((n.x, n.y), (123.5, 77.25));
+    }
+
+    #[test]
+    fn arrastrar_nodo_con_el_puntero_actualiza_y_persiste_la_posicion() {
+        let mut app = NativeApp::from_client(
+            ApiClient::new_lazy("http://127.0.0.1:9", "/tmp/no-token".into()),
+            "/tmp".into(),
+        );
+        app.current_lab = Some("lab".into());
+        app.lab_state = Some(LabState {
+            lab_id: "lab".into(),
+            interfaces: Vec::new(),
+            bridges: Vec::new(),
+            vms: Vec::new(),
+            logical: LogicalConfig {
+                nodes: vec![node("vm:a", 100.0, 100.0)],
+                ..Default::default()
+            },
+            events: Vec::new(),
+            generated_at: 0,
+        });
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
+        let frame = |app: &mut NativeApp, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    app.view_topology(ui);
+                });
+            });
+            out.textures_delta.clear();
+        };
+        // Fotograma inicial para obtener el rect del lienzo.
+        frame(&mut app, Vec::new());
+        let rect = app.last_canvas_rect.expect("rect del lienzo");
+        let start = rect.min + Vec2::new(100.0, 100.0);
+        // Soltar fuera del lienzo: el arrastre debe ser libre y persistir.
+        let end = rect.max + Vec2::new(40.0, 30.0);
+        let press = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        frame(&mut app, vec![egui::Event::PointerMoved(start)]);
+        frame(&mut app, vec![press(start, true)]);
+        assert!(app.drag_node.is_some(), "el clic debe iniciar el arrastre");
+        frame(&mut app, vec![egui::Event::PointerMoved(end)]);
+        assert!(rect.max.x < end.x && rect.max.y < end.y);
+        frame(&mut app, vec![press(end, false)]);
+        assert!(app.drag_node.is_none());
+        assert!(!app.drag_moved);
+        let node = &app.lab_state.as_ref().unwrap().logical.nodes[0];
+        assert_eq!(
+            (node.x, node.y),
+            ((end.x - rect.min.x) as f64, (end.y - rect.min.y) as f64)
+        );
     }
 }

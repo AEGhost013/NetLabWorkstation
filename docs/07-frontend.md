@@ -198,9 +198,10 @@ netlab-workstation gui --connect-only --port 8787
   - `ui.rs`: bucle `eframe::App`, barra superior/sidebar, toasts y apertura de
     formularios.
 - `topology.rs`: lienzo lógico interactivo con `egui::Painter` (nodos, puertos, cables,
-  zoom con rueda, paneo con botón central), arrastre de nodos con persistencia vía
-  `POST /layout` (`view: "logical"`), clic en dos puertos para cablear y botón ⟲ para
-  restablecer la disposición. El inspector muestra puertos, MAC/IP/direcciones, acciones
+  zoom con rueda, paneo con botón central), arrastre libre de nodos (sigue al puntero
+  aunque salga del lienzo) con persistencia vía `POST /layout` (`view: "logical"`), clic
+  en dos puertos para cablear y botón ⟲ para restablecer la disposición. El inspector
+  muestra puertos, MAC/IP/direcciones, acciones
   de VM (iniciar/detener/serial), configuración/shell del router netns, uplink y borrado.
 - `views/`: un archivo por vista — `hood.rs` (vista «Bajo el capó»: bridges, VMs, taps,
   veth/VLAN, disposición automática o `hood_positions` con arrastre, zoom/paneo, guardado
@@ -209,8 +210,10 @@ netlab-workstation gui --connect-only --port 8787
   de disco qcow2, borrado con confirmación y opción de conservar disco), `network.rs`
   (bridges, veth, VLAN, master L2, uplink autorizado), `terminal.rs` (shell del lab/host
   con casilla de confirmación, routers, serial de VMs y pantalla VNC), `audit.rs`,
-  `plugins.rs` (objetivos, acciones, ejecuciones y cancelar) y `settings.rs` (preflight,
-  ISO dir con subida en streaming, export/import a archivo, instantáneas de topología y
+  `plugins.rs` (objetivos, acciones, ejecuciones y cancelar), `resources.rs` (vista
+  «Recursos»: directorio de ISOs/imágenes, listado de `*.iso`/`*.qcow2`, recientes y
+  subida en streaming de `.iso`/`.img`/`.qcow2`, accesible sin laboratorio activo) y
+  `settings.rs` (preflight, export/import a archivo, instantáneas de topología y
   zona peligrosa).
 - `dialogs/`: `lab.rs` (alta de laboratorio), `vm.rs` (VM, instantáneas e ISO),
   `node.rs` (nodo lógico y router netns), `network.rs` (uplink y primitivas L2),

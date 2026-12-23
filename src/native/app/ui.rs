@@ -169,7 +169,10 @@ impl eframe::App for NativeApp {
             });
 
         egui::CentralPanel::default().show(root_ui, |ui| {
-            if self.current_lab.is_none() {
+            // Recursos (ISOs/imágenes) no depende de un laboratorio activo.
+            if self.view == View::Resources {
+                self.view_resources(ui);
+            } else if self.current_lab.is_none() {
                 ui.centered_and_justified(|ui| {
                     ui.vertical_centered(|ui| {
                         ui.add_space(80.0);
@@ -190,6 +193,7 @@ impl eframe::App for NativeApp {
                     View::Hood => self.view_hood(ui),
                     View::Machines => self.view_machines(ui),
                     View::Network => self.view_network(ui),
+                    View::Resources => {}
                     View::Terminal => self.view_terminal(ui),
                     View::Audit => self.view_audit(ui),
                     View::Plugins => self.view_plugins(ui),

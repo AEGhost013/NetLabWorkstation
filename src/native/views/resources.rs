@@ -1,0 +1,181 @@
+//! Vista «Recursos»: directorio de ISOs/imágenes del laboratorio, listado de
+//! archivos disponibles y subida en streaming de ISOs, `.img` o `.qcow2`.
+//!
+//! Los datos vienen de `GET /api/isos` (`Msg::Isos`); el directorio se guarda
+//! con `POST /api/settings` y la subida usa `POST /api/isos/upload` en segundo
+//! plano sin bloquear el hilo de dibujo.
+
+use crate::native::app::*;
+use eframe::egui;
+use std::path::Path;
+
+impl NativeApp {
+    pub(in crate::native) fn view_resources(&mut self, ui: &mut egui::Ui) {
+        let isos = self.isos.clone();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading("Recursos");
+            ui.label(
+                egui::RichText::new(
+                    "ISOs e imágenes disponibles para arrancar o crear máquinas virtuales.",
+                )
+                .color(MUTED),
+            );
+            ui.separator();
+
+            ui.heading("Directorio de recursos");
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.iso_dir_edit)
+                        .desired_width(420.0)
+                        .hint_text("/home/netlab/isos"),
+                );
+                if ui.button("Guardar").clicked() {
+                    let dir = self.iso_dir_edit.trim().to_string();
+                    let value = if dir.is_empty() { None } else { Some(dir.clone()) };
+                    self.spawn_action("Guardar directorio de ISOs", move |c| {
+                        c.set_iso_dir(value.clone())?;
+                        c.isos()?;
+                        Ok(dir)
+                    });
+                    self.spawn_task(|c| Msg::Isos(c.isos()));
+                }
+                if ui.button("Quitar").clicked() {
+                    self.iso_dir_edit.clear();
+                    self.spawn_action("Quitar directorio de ISOs", move |c| {
+                        c.set_iso_dir(None)?;
+                        c.isos()?;
+                        Ok("sin directorio".into())
+                    });
+                    self.spawn_task(|c| Msg::Isos(c.isos()));
+                }
+                if ui.button("Actualizar listado").clicked() {
+                    self.spawn_task(|c| Msg::Isos(c.isos()));
+                }
+            });
+            ui.label(
+                egui::RichText::new(
+                    "Usa una ruta absoluta existente y con permisos de lectura/escritura para el servicio.",
+                )
+                .color(MUTED)
+                .small(),
+            );
+
+            if let Some(list) = &isos {
+                if let Some(err) = &list.error {
+                    ui.label(egui::RichText::new(err).color(ERR_COLOR));
+                }
+                ui.add_space(4.0);
+                ui.label(format!(
+                    "Directorio activo: {} · {} ISO(s) · {} imagen(es) qcow2",
+                    list.iso_dir.as_deref().unwrap_or("—"),
+                    list.isos.len(),
+                    list.images.len()
+                ));
+
+                ui.add_space(8.0);
+                ui.strong(format!("ISOs disponibles ({})", list.isos.len()));
+                if list.isos.is_empty() {
+                    ui.label(
+                        egui::RichText::new("No hay ISOs en el directorio configurado.")
+                            .color(MUTED),
+                    );
+                } else {
+                    egui::Grid::new("resources-isos-grid")
+                        .striped(true)
+                        .num_columns(3)
+                        .show(ui, |ui| {
+                            ui.strong("Nombre");
+                            ui.strong("Tamaño");
+                            ui.strong("Ruta");
+                            ui.end_row();
+                            for iso in &list.isos {
+                                ui.label(&iso.name);
+                                ui.label(fmt_bytes(iso.size));
+                                ui.label(egui::RichText::new(&iso.path).small().color(MUTED));
+                                ui.end_row();
+                            }
+                        });
+                }
+
+                ui.add_space(8.0);
+                ui.strong(format!("Imágenes de disco qcow2 ({})", list.images.len()));
+                if list.images.is_empty() {
+                    ui.label(
+                        egui::RichText::new("No hay imágenes qcow2 en el directorio.")
+                            .color(MUTED),
+                    );
+                } else {
+                    egui::Grid::new("resources-images-grid")
+                        .striped(true)
+                        .num_columns(3)
+                        .show(ui, |ui| {
+                            ui.strong("Nombre");
+                            ui.strong("Tamaño");
+                            ui.strong("Ruta");
+                            ui.end_row();
+                            for img in &list.images {
+                                ui.label(&img.name);
+                                ui.label(fmt_bytes(img.size));
+                                ui.label(egui::RichText::new(&img.path).small().color(MUTED));
+                                ui.end_row();
+                            }
+                        });
+                }
+
+                if !list.recent.is_empty() {
+                    ui.add_space(8.0);
+                    ui.strong(format!("ISOs recientes ({})", list.recent.len()));
+                    for iso in &list.recent {
+                        ui.horizontal(|ui| {
+                            ui.label(&iso.name);
+                            if iso.exists {
+                                ui.label(egui::RichText::new(fmt_bytes(iso.size)).color(MUTED));
+                            } else {
+                                ui.label(
+                                    egui::RichText::new("no encontrada").color(WARN_COLOR),
+                                );
+                            }
+                            ui.label(
+                                egui::RichText::new(&iso.path).small().color(MUTED),
+                            );
+                        });
+                    }
+                }
+            } else {
+                ui.label(egui::RichText::new("Cargando recursos…").color(MUTED));
+            }
+
+            ui.separator();
+            ui.heading("Subir ISO o imagen");
+            ui.horizontal(|ui| {
+                ui.label("Archivo local:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.iso_upload_path)
+                        .desired_width(420.0)
+                        .hint_text("/ruta/imagen.iso, .img o .qcow2"),
+                );
+                ui.checkbox(&mut self.iso_upload_overwrite, "Sobrescribir si existe");
+            });
+            let trimmed = self.iso_upload_path.trim().to_string();
+            let can_upload = !trimmed.is_empty();
+            if ui
+                .add_enabled(can_upload, egui::Button::new("Subir a Recursos"))
+                .clicked()
+            {
+                let src = trimmed.clone();
+                let overwrite = self.iso_upload_overwrite;
+                self.spawn_action("Subir imagen", move |c| {
+                    c.upload_iso_file(Path::new(&src), overwrite)?;
+                    Ok(base_name(&src))
+                });
+            }
+            ui.label(
+                egui::RichText::new(
+                    "Se sube en streaming al directorio configurado. Formatos: .iso, .img y .qcow2 (máx. 64 GiB).",
+                )
+                .color(MUTED)
+                .small(),
+            );
+        });
+    }
+}

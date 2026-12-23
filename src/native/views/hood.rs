@@ -140,8 +140,9 @@ fn base_hood_positions(lab: &LabState, extra: &[&Iface]) -> HashMap<String, Pos2
     pos
 }
 
-/// Posición de mundo del nodo arrastrado: usa el puntero si sigue dentro del
-/// lienzo y, si salió o no hay puntero, conserva la última posición válida.
+/// Posición de mundo del nodo arrastrado: sigue al puntero aunque salga del
+/// lienzo (arrastre libre) y conserva la última posición válida si el puntero
+/// desaparece de la ventana.
 fn dragged_world(
     rect: Rect,
     pan: Vec2,
@@ -151,8 +152,8 @@ fn dragged_world(
     last: Option<Pos2>,
 ) -> Option<Pos2> {
     match pointer {
-        Some(ptr) if rect.contains(ptr) => Some(screen_to_world(rect, pan, zoom, ptr) - offset),
-        _ => last,
+        Some(ptr) => Some(screen_to_world(rect, pan, zoom, ptr) - offset),
+        None => last,
     }
 }
 
@@ -1254,7 +1255,7 @@ mod tests {
     }
 
     #[test]
-    fn dragged_world_conserva_la_ultima_posicion_al_salir_del_lienzo() {
+    fn dragged_world_sigue_al_puntero_fuera_del_lienzo_y_conserva_la_ultima() {
         let rect = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(200.0, 100.0));
         let offset = Vec2::new(4.0, 6.0);
         let last = Pos2::new(50.0, 30.0);
@@ -1269,6 +1270,7 @@ mod tests {
             ),
             Some(Pos2::new(76.0, 54.0))
         );
+        // Fuera del lienzo el nodo sigue al puntero (arrastre libre).
         assert_eq!(
             dragged_world(
                 rect,
@@ -1278,6 +1280,10 @@ mod tests {
                 offset,
                 Some(last)
             ),
+            Some(Pos2::new(496.0, 54.0))
+        );
+        assert_eq!(
+            dragged_world(rect, Vec2::ZERO, 1.0, None, offset, Some(last)),
             Some(last)
         );
     }

@@ -16,6 +16,7 @@ pub(in crate::native) enum View {
     Hood,
     Machines,
     Network,
+    Resources,
     Terminal,
     Audit,
     Plugins,
@@ -29,6 +30,7 @@ impl View {
             View::Hood => "Bajo el capó",
             View::Machines => "Máquinas",
             View::Network => "Red",
+            View::Resources => "Recursos",
             View::Terminal => "Terminal",
             View::Audit => "Auditoría",
             View::Plugins => "Plugins",
@@ -36,11 +38,12 @@ impl View {
         }
     }
 
-    pub(in crate::native) const ALL: [View; 8] = [
+    pub(in crate::native) const ALL: [View; 9] = [
         View::Topology,
         View::Hood,
         View::Machines,
         View::Network,
+        View::Resources,
         View::Terminal,
         View::Audit,
         View::Plugins,
@@ -313,6 +316,8 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) iso_edit_vm: Option<String>,
     pub(in crate::native) iso_edit_value: String,
     pub(in crate::native) confirm: Option<ConfirmDialog>,
+    #[cfg(test)]
+    pub(in crate::native) last_canvas_rect: Option<eframe::egui::Rect>,
 }
 
 impl NativeApp {
@@ -322,8 +327,15 @@ impl NativeApp {
         home: PathBuf,
     ) -> Self {
         super::ui::install_style(&cc.egui_ctx);
+        let mut app = Self::from_client(client, home);
+        app.refresh_labs();
+        app
+    }
+
+    /// Construye la aplicación sin lanzar peticiones iniciales (útil en tests).
+    pub(in crate::native) fn from_client(client: ApiClient, home: PathBuf) -> Self {
         let (tx, rx) = channel();
-        let mut app = Self {
+        Self {
             client,
             home,
             tx,
@@ -406,8 +418,8 @@ impl NativeApp {
             iso_edit_vm: None,
             iso_edit_value: String::new(),
             confirm: None,
-        };
-        app.refresh_labs();
-        app
+            #[cfg(test)]
+            last_canvas_rect: None,
+        }
     }
 }

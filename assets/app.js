@@ -488,8 +488,9 @@
         const loc = pointOf(e);
         const current = logicalNode(d.node.id);
         if (!current) return;
-        current.x = clamp(d.node.x + (loc.x - d.loc.x), 92, NL.BASE_VB.w - 92);
-        current.y = clamp(d.node.y + (loc.y - d.loc.y), 55, NL.BASE_VB.h - 62);
+        // Arrastre libre en coordenadas de mundo (sin recortar al viewBox).
+        current.x = d.node.x + (loc.x - d.loc.x);
+        current.y = d.node.y + (loc.y - d.loc.y);
         svg.classList.add('dragging-node');
         cancelAnimationFrame(d.raf);
         d.raf = requestAnimationFrame(() => NL.renderLogical());
@@ -498,11 +499,11 @@
 
       if (d.mode === 'node' && d.node) {
         const loc = pointOf(e);
-        const W = NL.BASE_VB.w;
-        const H = NL.BASE_VB.h;
-        const x = clamp(d.node.x + (loc.x - d.loc.x), 72, W - 72);
-        const y = clamp(d.node.y + (loc.y - d.loc.y), 42, H - 42);
-        state.positions[`${d.node.kind}:${d.node.name}`] = { x, y };
+        // Arrastre libre en coordenadas de mundo (sin recortar al viewBox).
+        state.positions[`${d.node.kind}:${d.node.name}`] = {
+          x: d.node.x + (loc.x - d.loc.x),
+          y: d.node.y + (loc.y - d.loc.y),
+        };
         svg.classList.add('dragging-node');
         cancelAnimationFrame(d.raf);
         d.raf = requestAnimationFrame(() => NL.renderTopology());

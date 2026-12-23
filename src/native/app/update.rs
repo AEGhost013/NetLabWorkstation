@@ -124,6 +124,8 @@ impl NativeApp {
                     }
                     if self.view == View::Settings {
                         self.refresh_topo_snaps();
+                    }
+                    if self.view == View::Resources {
                         self.spawn_task(|c| Msg::Isos(c.isos()));
                     }
                 }
@@ -191,6 +193,13 @@ impl NativeApp {
                     && self.last_jobs_poll.elapsed() > Duration::from_millis(1200)
                 {
                     self.refresh_jobs();
+                }
+            }
+            View::Resources => {
+                if self.settings.is_none() {
+                    self.refresh_settings();
+                } else if self.isos.is_none() {
+                    self.spawn_task(|c| Msg::Isos(c.isos()));
                 }
             }
             View::Settings if self.settings.is_none() => {

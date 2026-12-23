@@ -54,7 +54,9 @@ Estructura del frontend nativo (`src/native/`):
   `tasks.rs` (hilos y polling), `update.rs` (mensajes, selección de lab y acciones),
   `format.rs` (etiquetas/tamaños/rutas/colores) y `ui.rs` (bucle `eframe::App`, navegación y toasts).
 - `views/`: un archivo por vista registrado en `mod.rs` — `hood.rs` («Bajo el capó»),
-  `machines.rs`, `network.rs`, `terminal.rs`, `audit.rs`, `plugins.rs` y `settings.rs`.
+  `machines.rs`, `network.rs`, `resources.rs` («Recursos»: directorio de ISOs/imágenes,
+  listado y subida en streaming de `.iso`/`.img`/`.qcow2`), `terminal.rs`, `audit.rs`,
+  `plugins.rs` y `settings.rs`.
 - `dialogs/`: un archivo por familia (`lab.rs`, `vm.rs`, `node.rs`, `network.rs`,
   `confirm.rs`) y `forms.rs` con builders puros y sus tests.
 - `topology.rs`: lienzo lógico interactivo; `terminal.rs`: WebSocket/PTY y teclado;

@@ -52,7 +52,7 @@ Backend Axum (usuario sin privilegios de red en el host)
 | `pty.rs` | PTY para shell del laboratorio y del host |
 | `protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
 | `assets.rs` | Assets embebidos con `rust-embed` |
-| `native/` | **Frontend principal** (egui/eframe): `api.rs` reexporta `client`, `app/` (estado, tareas, actualización, formato y bucle eframe), `views/` (una vista por archivo, incluida `hood.rs`), `dialogs/` (diálogos por familia + `forms.rs` puro), `topology.rs` (lienzo lógico), `terminal.rs` (WebSocket blocking), `term_emu.rs` (emulador VT/ANSI), `vnc.rs` (cliente RFB nativo) y `mod.rs` (arranque del backend embebido o conexión a uno existente) |
+| `native/` | **Frontend principal** (egui/eframe): `api.rs` reexporta `client`, `app/` (estado, tareas, actualización, formato y bucle eframe), `views/` (una vista por archivo: `hood`, `machines`, `network`, `resources`, `terminal`, `audit`, `plugins`, `settings`), `dialogs/` (diálogos por familia + `forms.rs` puro), `topology.rs` (lienzo lógico), `terminal.rs` (WebSocket blocking), `term_emu.rs` (emulador VT/ANSI), `vnc.rs` (cliente RFB nativo) y `mod.rs` (arranque del backend embebido o conexión a uno existente) |
 
 ### Frontend nativo (`src/native/`)
 
