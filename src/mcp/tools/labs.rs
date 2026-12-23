@@ -1,3 +1,6 @@
+//! Herramientas MCP del dominio de laboratorios: listar, consultar, crear,
+//! borrar, exportar e importar laboratorios completos.
+
 use super::super::schema;
 use super::*;
 use crate::client::enc;
@@ -70,6 +73,8 @@ pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, To
             api.call("GET", format!("/api/labs/{}/export", enc(&lab)), None)
         }
         "netlab_import_lab" => {
+            // `config` es obligatorio; el nombre del laboratorio nuevo es
+            // opcional y solo se incluye en el cuerpo si viene como cadena.
             let config = args.get("config").cloned().ok_or_else(|| {
                 ToolError::Failed("falta el argumento obligatorio «config»".into())
             })?;

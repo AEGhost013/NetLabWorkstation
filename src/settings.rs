@@ -2,6 +2,10 @@
 //!
 //! Solo guarda preferencias no sensibles: el directorio de ISOs configurado y
 //! las últimas ISOs usadas. La escritura es atómica (tmp + rename).
+//!
+//! Nota de Rust: `serde` convierte entre las structs y JSON mediante
+//! `Serialize`/`Deserialize`; `#[serde(default)]` permite que un campo ausente
+//! en JSON use el valor por defecto en lugar de fallar al leer.
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -44,6 +48,10 @@ pub struct IsoListing {
 /// Carga `settings.json`; si no existe o está dañado devuelve los valores por
 /// defecto. Sin `settings.json`, usa `<home>/isos` como directorio de ISOs si
 /// existe (lo crea el instalador en modo servicio).
+///
+/// Es tolerante a fallos a propósito: un archivo corrupto no debe impedir
+/// arrancar; `.ok()` convierte `Result` en `Option` y `and_then` encadena la
+/// lectura con el parseo JSON, devolviendo `None` si cualquier paso falla.
 pub fn load(home: &Path) -> Settings {
     let path = home.join("settings.json");
     if let Some(settings) = fs::read(&path)
@@ -61,6 +69,10 @@ pub fn load(home: &Path) -> Settings {
 }
 
 /// Guarda `settings.json` de forma atómica (tmp + rename).
+///
+/// Escribe primero el temporal y lo renombra al final para no dejar nunca el
+/// archivo real a medias si el proceso se interrumpe. Devuelve error con
+/// contexto si falla la escritura o el renombrado.
 pub fn save(home: &Path, settings: &Settings) -> Result<()> {
     let path = home.join("settings.json");
     let tmp = home.join("settings.json.tmp");
@@ -72,6 +84,9 @@ pub fn save(home: &Path, settings: &Settings) -> Result<()> {
 
 /// Valida que `raw` sea un directorio absoluto, existente y legible; devuelve
 /// su ruta canónica (resuelve symlinks y `..`).
+///
+/// Devuelve error con mensaje en español si alguna comprobación falla. Leer el
+/// directorio al final verifica además que el usuario tiene permiso de lectura.
 pub fn validate_iso_dir(raw: &str) -> Result<PathBuf> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -87,6 +102,8 @@ pub fn validate_iso_dir(raw: &str) -> Result<PathBuf> {
     if !path.is_dir() {
         bail!("no es un directorio: {raw}");
     }
+    // `canonicalize` resuelve symlinks y `..`; sobre esa ruta se comprueba que
+    // se puede listar el contenido.
     let canon = path
         .canonicalize()
         .with_context(|| format!("resolviendo {raw}"))?;
@@ -97,6 +114,10 @@ pub fn validate_iso_dir(raw: &str) -> Result<PathBuf> {
 /// Lista los archivos con una de las extensiones dadas (sin distinguir
 /// mayúsculas) en `dir`, ordenados por nombre. Omite entradas ilegibles o que
 /// no sean archivos regulares.
+///
+/// `let Ok(rd) = ... else { return out; }` es un «let-else»: si el resultado no
+/// coincide con `Ok`, sale devolviendo una lista vacía. `flatten()` sobre el
+/// iterador descarta las entradas individuales ilegibles sin abortar el resto.
 fn scan_ext(dir: &Path, exts: &[&str]) -> Vec<IsoEntry> {
     let mut out = Vec::new();
     let Ok(rd) = fs::read_dir(dir) else {
@@ -105,6 +126,7 @@ fn scan_ext(dir: &Path, exts: &[&str]) -> Vec<IsoEntry> {
     for entry in rd.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
+        // Compara la extensión contra la lista permitida sin mayúsculas/minúsculas.
         let matches = path
             .extension()
             .and_then(|e| e.to_str())
@@ -113,6 +135,7 @@ fn scan_ext(dir: &Path, exts: &[&str]) -> Vec<IsoEntry> {
         if !matches {
             continue;
         }
+        // `metadata` sigue symlinks; solo se aceptan archivos regulares.
         let meta = match fs::metadata(&path) {
             Ok(m) if m.is_file() => m,
             _ => continue,
@@ -142,6 +165,11 @@ pub fn scan_images_dir(dir: &Path) -> Vec<IsoEntry> {
 
 /// Construye el listado que consume la UI combinando el directorio configurado
 /// y las ISOs recientes, marcando las que ya no existen.
+///
+/// Si el directorio configurado falla en [`validate_iso_dir`], el error se
+/// guarda en `error` para que la UI lo muestre y se devuelve el resto vacío.
+/// Las recientes se comprueban una a una: `exists` y `size` salen de
+/// `fs::metadata`; si el archivo falta, `exists` es `false` y `size` es 0.
 pub fn listing(settings: &Settings) -> IsoListing {
     let mut isos = Vec::new();
     let mut images = Vec::new();
@@ -160,6 +188,7 @@ pub fn listing(settings: &Settings) -> IsoListing {
         .iter()
         .map(|raw| {
             let p = Path::new(raw);
+            // `filter` conserva el metadata solo si es un archivo regular.
             let meta = fs::metadata(p).ok().filter(|m| m.is_file());
             IsoEntry {
                 name: p
@@ -182,6 +211,9 @@ pub fn listing(settings: &Settings) -> IsoListing {
 }
 
 /// Recuerda una ISO usada (para el desplegable de recientes).
+///
+/// Normaliza la ruta con `canonicalize` (si falla, conserva la original), quita
+/// duplicados, coloca la más reciente al principio y recorta a [`MAX_RECENT`].
 pub fn remember_iso(settings: &mut Settings, path: &str) {
     let norm = Path::new(path)
         .canonicalize()

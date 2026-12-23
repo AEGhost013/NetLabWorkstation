@@ -16,6 +16,7 @@ use serde_json::Value;
 
 /// Catálogo completo de herramientas MCP en el orden original.
 pub(super) fn catalog() -> Vec<Value> {
+    // El orden de extensión importa: define el orden visible en `tools/list`.
     let mut tools = Vec::new();
     tools.extend(system::schemas_head());
     tools.extend(labs::schemas());
@@ -29,6 +30,8 @@ pub(super) fn catalog() -> Vec<Value> {
 
 /// Despacha una herramienta al dominio correspondiente.
 pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, ToolError> {
+    // Cada brazo agrupa los nombres de un dominio y delega en su `call`; ese
+    // submódulo devuelve `ToolError::Unknown` si el nombre no le corresponde.
     match name {
         "netlab_preflight" | "netlab_get_settings" | "netlab_set_iso_dir" | "netlab_list_isos" => {
             system::call(name, args, api)

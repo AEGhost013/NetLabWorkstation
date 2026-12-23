@@ -1,3 +1,10 @@
+//! Herramientas MCP de la topología lógica: nodos, puertos, cables, uplink,
+//! instantáneas de topología, disposición de la vista y configuración de
+//! routers netns.
+//!
+//! Las entradas se validan de forma básica aquí y el backend aplica las
+//! comprobaciones de estado y seguridad reales.
+
 use super::super::schema;
 use super::*;
 use crate::client::enc;
@@ -181,6 +188,8 @@ pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, To
             let mut body = body_without(args, &["lab_id"]);
             let kind = req_str(&body, "kind")?;
             let backend = req_str(&body, "backend")?;
+            // Validación temprana de los dos campos enum obligatorios para
+            // devolver un error claro antes de llamar a la API.
             for (field, allowed) in [
                 ("kind", &["equipment", "router", "switch", "internet"][..]),
                 ("backend", &["vm", "netns", "bridge", "uplink"][..]),
@@ -257,6 +266,7 @@ pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, To
         "netlab_set_nodes_layout" => {
             let lab = req_str(args, "lab_id")?;
             let view = req_str(args, "view")?;
+            // Solo existen estas dos vistas con posiciones guardadas.
             if view != "logical" && view != "hood" {
                 return Err(ToolError::Failed("view debe ser logical o hood".into()));
             }

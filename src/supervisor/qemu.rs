@@ -1,4 +1,19 @@
 //! QEMU/KVM, QMP/HMP, snapshots, cloud-init y hub serial por VM.
+//!
+//! Este módulo concentra la parte «baja» de las VMs:
+//! - [`VmRuntime`]: estado en memoria de una VM (proceso hijo, taps, sockets).
+//! - Lanzamiento de QEMU desde un hilo persistente para que `PR_SET_PDEATHSIG`
+//!   apunte a un hilo que vive tanto como el supervisor.
+//! - Generación del seed ISO de cloud-init (`build_cloud_init`).
+//! - Cliente QMP/HMP (JSON sobre socket Unix) para snapshots en caliente y
+//!   apagado ACPI ordenado.
+//! - [`SerialHub`]: multiplexor de la consola serial entre QEMU, el fichero de
+//!   log y las terminales de la UI.
+//!
+//! Nota para principiantes: aquí se usa mucho `Result<T>` de `anyhow` y el
+//! operador `?`. `?` desarrolla el `Result`: si es `Ok(v)` extrae `v`, y si es
+//! `Err(e)` devuelve el error a la función actual (propagación). Los errores
+//! llevan contexto con `.with_context(...)` para que el mensaje final sea útil.
 
 use super::netns::*;
 use super::*;
@@ -18,6 +33,10 @@ use std::time::{Duration, Instant};
 
 impl VmRuntime {
     /// `true` si el proceso QEMU sigue vivo; si terminó, limpia `child`/`pid`.
+    ///
+    /// `try_wait()` no bloquea: `Ok(None)` significa «sigue ejecutándose»,
+    /// `Ok(Some(status))` que ya terminó (lo recogemos para no dejar zombis).
+    /// Recibe `&mut self` porque modifica esos campos.
     pub(super) fn is_running(&mut self) -> bool {
         if let Some(child) = self.child.as_mut() {
             match child.try_wait() {
@@ -35,10 +54,14 @@ impl VmRuntime {
     }
 
     /// Borra taps, detiene el hub serial y elimina sockets VNC/QMP.
+    ///
+    /// Es idempotente y de «mejor esfuerzo»: los errores al borrar se ignoran
+    /// (`let _ = ...`) porque el recurso puede no existir ya.
     pub(super) fn cleanup_runtime(&mut self) {
         for nic in &self.nics {
             let _ = ip(&["link", "del", &nic.tap]);
         }
+        // `take()` saca el Option dejando None: si había hub, lo paramos.
         if let Some(h) = self.hub.take() {
             h.stop();
         }
@@ -47,6 +70,9 @@ impl VmRuntime {
     }
 
     /// Espera a que QEMU termine hasta `timeout`; devuelve `true` si salió.
+    ///
+    /// Sondea con `try_wait()` cada 100 ms en lugar de bloquear con `wait()`,
+    /// para poder imponer un límite de tiempo y luego escalar a señales.
     pub(super) fn wait_child(child: &mut Child, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         loop {
@@ -75,15 +101,23 @@ impl VmRuntime {
     /// por último SIGKILL; con `force` mata directamente. Limpia los recursos
     /// de red y sockets al terminar.
     pub(super) fn stop_process(&mut self, force: bool) {
+        // Sacamos el Child del Option: a partir de aquí somos sus dueños y,
+        // al soltarlo, Rust libera el descriptor del proceso.
         if let Some(mut child) = self.child.take() {
             if force {
+                // `kill()` envía SIGKILL; `wait()` recoge el estado del hijo
+                // para que no quede como proceso zombi.
                 let _ = child.kill();
                 let _ = child.wait();
             } else if child.try_wait().ok().flatten().is_none() {
                 let pid = child.id() as i32;
+                // Escalado en tres pasos: ACPI -> SIGTERM -> SIGKILL.
                 let mut exited = self.request_guest_powerdown()
                     && VmRuntime::wait_child(&mut child, VM_ACPI_SHUTDOWN_WAIT);
                 if !exited {
+                    // `libc::kill` es una llamada FFI al sistema; en Rust es
+                    // `unsafe` porque las funciones C no garantizan memoria
+                    // ni invariantes del lenguaje.
                     unsafe {
                         libc::kill(pid, libc::SIGTERM);
                     }
@@ -100,6 +134,9 @@ impl VmRuntime {
     }
 
     /// Proyecta el estado de la VM al tipo [`VmInfo`] que consume la UI.
+    ///
+    /// Solo lee el estado interno (`&self`); no toca procesos ni red. El campo
+    /// `state` resume en un string: `"error"` tiene prioridad sobre `"running"`.
     pub(super) fn info(&self) -> VmInfo {
         let running = self.child.as_ref().map(|_| true).unwrap_or(false);
         let state = if self.error.is_some() {
@@ -159,11 +196,19 @@ impl VmRuntime {
 /* ---------------- lanzador persistente de QEMU ---------------- */
 
 /// Tarea que lanza un QEMU y devuelve el resultado por un canal.
+///
+/// Es un `Box<dyn FnOnce() + Send>`: un closure que se ejecuta una sola vez en
+/// otro hilo (`Send` = se puede mover entre hilos de forma segura).
 pub(super) type SpawnJob = Box<dyn FnOnce() + Send>;
 
 /// Hilo persistente único desde el que se lanzan todos los QEMU. Existe para
 /// que `PR_SET_PDEATHSIG` apunte a un hilo que vive tanto como el supervisor
 /// (y no al hilo efímero que atendió una petición RPC).
+///
+/// `OnceLock` es una variable global que se inicializa una sola vez de forma
+/// segura entre hilos (equivalente a un singleton perezoso). Devuelve una
+/// referencia `'static` al canal `Sender`; `mpsc` es una cola multi-productor,
+/// un-consumidor.
 pub(super) fn qemu_spawner() -> &'static mpsc::Sender<SpawnJob> {
     static SPAWNER: std::sync::OnceLock<mpsc::Sender<SpawnJob>> = std::sync::OnceLock::new();
     SPAWNER.get_or_init(|| {
@@ -182,8 +227,15 @@ pub(super) fn qemu_spawner() -> &'static mpsc::Sender<SpawnJob> {
 /// Lanza QEMU desde el hilo lanzador persistente con PR_SET_PDEATHSIG.
 /// Así el proceso hijo queda ligado a un hilo que vive tanto como el
 /// supervisor, y no al hilo efímero que atendió la petición RPC.
+///
+/// Flujo: empaquetamos el lanzamiento en un [`SpawnJob`], lo enviamos al hilo
+/// `qemu-spawner` y esperamos el resultado por un canal de respuesta. El
+/// `pre_exec` configura en el futuro proceso (antes del `exec`) que reciba
+/// `SIGKILL` si el hilo padre muere: evita dejar QEMU huérfanos ocupando el
+/// netns si el supervisor se cae.
 pub(super) fn spawn_qemu(mut cmd: Command) -> std::io::Result<Child> {
     let (tx, rx) = mpsc::channel::<std::io::Result<Child>>();
+    // `move` transfiere `cmd` y `tx` al closure; ya no son usables aquí.
     let job: SpawnJob = Box::new(move || {
         use std::os::unix::process::CommandExt;
         unsafe {
@@ -203,6 +255,10 @@ pub(super) fn spawn_qemu(mut cmd: Command) -> std::io::Result<Child> {
 }
 
 /// Valida y normaliza los campos de cloud-init (usuario, contraseña, SSH key).
+///
+/// Modifica `ci` en sitio (`&mut CloudInit`) y devuelve error si algún campo
+/// no cumple el formato. Un usuario vacío pasa al valor por defecto; un perfil
+/// desconocido o una contraseña ausente con `alpine-tiny` son errores.
 pub(super) fn normalize_cloud_init(ci: &mut CloudInit) -> Result<()> {
     let user = ci.user.trim().to_string();
     if user.is_empty() {
@@ -211,6 +267,8 @@ pub(super) fn normalize_cloud_init(ci: &mut CloudInit) -> Result<()> {
         ci.user = user;
     }
     let u = &ci.user;
+    // `chars()` recorre caracteres Unicode; el primer carácter debe ser letra
+    // minúscula o `_`, y el resto minúsculas, dígitos, `_` o `-`.
     let mut chars = u.chars();
     let first_ok = chars
         .next()
@@ -258,6 +316,9 @@ pub(super) fn normalize_cloud_init(ci: &mut CloudInit) -> Result<()> {
 
 /// Comprueba la firma qcow2 (`QFI\xfb`) de un archivo regular antes de usarlo
 /// como disco base; no modifica el archivo.
+///
+/// Los primeros 4 bytes de todo qcow2 son ese «magic»; si no coinciden,
+/// devuelve error sin tocar el resto del archivo.
 pub(super) fn validate_qcow2(path: &Path) -> Result<()> {
     let mut file =
         std::fs::File::open(path).with_context(|| format!("abriendo {}", path.display()))?;
@@ -272,6 +333,10 @@ pub(super) fn validate_qcow2(path: &Path) -> Result<()> {
 
 /// Convierte la imagen qcow2 `src` en el disco `dst` de la VM (qcow2 plano y
 /// autocontenido) de forma atómica mediante un temporal. El original no se toca.
+///
+/// Se convierte a `tmp` y solo al terminar se renombra a `dst`: si `qemu-img`
+/// falla a medias, limpiamos el temporal y nunca queda un disco corrupto en
+/// `dst` (rename dentro del mismo sistema de archivos es atómico).
 pub(super) fn copy_qcow2_image(src: &Path, dst: &Path) -> Result<()> {
     let tmp = dst.with_extension("qcow2.import");
     let _ = fs::remove_file(&tmp);
@@ -293,6 +358,10 @@ pub(super) fn copy_qcow2_image(src: &Path, dst: &Path) -> Result<()> {
 }
 
 /// Escapa `s` como literal de cadena JSON (con comillas) para YAML/cloud-init.
+///
+/// Cloud-init lee YAML, que acepta el subconjunto JSON de cadenas entre
+/// comillas; así evitamos inyección de saltos de línea o comillas en el
+/// `user-data`.
 pub(super) fn json_str(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
 }
@@ -338,6 +407,11 @@ pub(super) fn sha512_crypt_hash(password: &str, tag: &str) -> Result<String> {
 
 /// Genera el seed ISO de cloud-init (user-data + meta-data) con `xorriso` y
 /// devuelve su ruta. Requiere `xorriso` y, para Alpine Tiny Cloud, `openssl`.
+///
+/// Escribe `cloud-init/user-data` y `cloud-init/meta-data`, y luego empaqueta
+/// ambos en `seed.iso` (etiqueta `cidata`, la que busca cloud-init). Es un
+/// efecto lateral en disco dentro de `vm_dir`; el llamador lo adjunta a la VM
+/// como CD-ROM o unidad virtio de solo lectura.
 pub(super) fn build_cloud_init(vm_dir: &Path, ci: &CloudInit, vm: &str) -> Result<PathBuf> {
     let dir = vm_dir.join("cloud-init");
     fs::create_dir_all(&dir)?;
@@ -424,6 +498,12 @@ pub(super) fn build_cloud_init(vm_dir: &Path, ci: &CloudInit, vm: &str) -> Resul
 /* ---------------- QMP (instantáneas en caliente) ---------------- */
 
 /// Conecta al socket QMP y consume el saludo (`qmp_capabilities`).
+///
+/// QMP habla JSON delimitado por líneas sobre un socket Unix. Al conectar,
+/// QEMU envía un saludo `{"QMP": ...}`; después hay que ejecutar
+/// `qmp_capabilities` para poder enviar comandos. Devolvemos el lector listo
+/// para usarse. Timeouts de 6 s para no colgar al supervisor si QEMU no
+/// responde.
 pub(super) fn qmp_connect(path: &Path) -> Result<BufReader<UnixStream>> {
     let stream = UnixStream::connect(path)
         .with_context(|| format!("conectando a QMP {}", path.display()))?;
@@ -432,6 +512,8 @@ pub(super) fn qmp_connect(path: &Path) -> Result<BufReader<UnixStream>> {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line).context("leyendo saludo QMP")?;
+    // `try_clone()` duplica el descriptor del socket para poder escribir por
+    // un lado y leer por el `BufReader` por otro sin préstamos mutables.
     let mut w = reader.get_ref().try_clone()?;
     w.write_all(b"{\"execute\":\"qmp_capabilities\"}\n")?;
     w.flush()?;
@@ -518,6 +600,11 @@ pub(super) fn hmp_error(text: &str) -> Option<String> {
 }
 
 /// Ejecuta un comando HMP a través de QMP (`human-monitor-command`).
+///
+/// HMP es la consola de texto clásica de QEMU (`savevm`, `loadvm`, ...); aquí
+/// la usamos envuelta en QMP. Como HMP devuelve texto y no siempre marca los
+/// errores como error JSON, revisamos la salida con [`hmp_error`] y la
+/// convertimos en `Err` nosotros mismos.
 pub(super) fn qmp_hmp(path: &Path, command: &str) -> Result<String> {
     let value = qmp_command(
         path,
@@ -584,6 +671,16 @@ pub(super) fn list_snapshots_file(disk: &Path) -> Result<Vec<String>> {
 
 /// Estado compartido del hub serial: buffer circular, clientes de terminal y
 /// si la conexión con QEMU está activa.
+///
+/// Protegido por un `Mutex` y compartido con `Arc` entre los hilos de QEMU,
+/// terminales y clientes. Campos:
+/// - `buf`: últimos [`SERIAL_RING`] bytes, para dar historial al conectar.
+/// - `clients`: pares `(id, Sender)` a los que reenviar la salida serial.
+/// - `qemu`: extremo de escritura hacia QEMU (la entrada de las terminales).
+/// - `qemu_gen`: generación de la conexión QEMU; evita que un lector viejo
+///   limpie el estado de una conexión más reciente.
+/// - `next_client`: contador para ids de terminal únicos.
+/// - `closed`: cuando es `true`, los bucles deben terminar.
 pub(super) struct HubInner {
     buf: VecDeque<u8>,
     clients: Vec<(u64, mpsc::Sender<Vec<u8>>)>,
@@ -595,6 +692,11 @@ pub(super) struct HubInner {
 
 /// Multiplexa la salida serial de una VM entre el log, el buffer y las
 /// terminales conectadas; también acepta entrada de las terminales hacia QEMU.
+///
+/// Mantiene dos sockets Unix: `serial_sock` (al que conecta QEMU) y `term_sock`
+/// (al que conectan los clientes de terminal de la UI). `inner` es el estado
+/// compartido; `Arc<Mutex<...>>` permite que varios hilos lo usen con seguridad
+/// de forma concurrente.
 pub(super) struct SerialHub {
     inner: Arc<Mutex<HubInner>>,
     serial_sock: PathBuf,
@@ -602,6 +704,10 @@ pub(super) struct SerialHub {
 }
 
 /// Bloquea el hub aunque el mutex esté envenenado.
+///
+/// En Rust un `Mutex` se «envenena» si un hilo entra en pánico mientras lo
+/// tiene bloqueado. Aquí preferimos recuperar el lock (`into_inner`) en vez
+/// de propagar el pánico: el hub es de mejor esfuerzo y debe seguir usable.
 pub(super) fn lock_hub(inner: &Arc<Mutex<HubInner>>) -> std::sync::MutexGuard<'_, HubInner> {
     match inner.lock() {
         Ok(g) => g,
@@ -610,6 +716,9 @@ pub(super) fn lock_hub(inner: &Arc<Mutex<HubInner>>) -> std::sync::MutexGuard<'_
 }
 
 impl SerialHub {
+    /// Arranca el hub: crea/limpia logs y sockets, y lanza los dos hilos
+    /// aceptadores (QEMU y terminales). Devuelve error si no puede enlazar los
+    /// sockets Unix (por ejemplo, permisos o ruta demasiado larga).
     pub(super) fn start(vm_dir: &Path, serial_log: &Path) -> Result<Self> {
         fs::create_dir_all(vm_dir)?;
         let _ = fs::write(serial_log, b"");
@@ -631,6 +740,9 @@ impl SerialHub {
             closed: false,
         }));
 
+        // `Arc::clone` solo incrementa el contador de referencias; cada hilo
+        // recibe su propia copia del puntero compartido. Los hilos aceptadores
+        // terminan cuando se cierra el listener (en `stop` conectándonos).
         let inner_q = Arc::clone(&inner);
         let log = serial_log.to_path_buf();
         std::thread::spawn(move || serial_qemu_accept(serial_listener, inner_q, log));
@@ -646,6 +758,11 @@ impl SerialHub {
     }
 
     /// Cierra el hub y sus terminales (mejor esfuerzo).
+    ///
+    /// El bloque interno suelta el guard del mutex antes de hacer E/S, para no
+    /// retener el lock mientras se conecta a los sockets. Esos `connect` sirven
+    /// para despertar a los aceptadores bloqueados en `incoming()` y que salgan
+    /// de sus bucles al ver `closed`.
     pub(super) fn stop(&self) {
         {
             let mut g = lock_hub(&self.inner);
@@ -692,6 +809,10 @@ pub(super) fn serial_qemu_accept(
 
 /// Lee la salida serial de QEMU, la añade al buffer circular y al log, y la
 /// difunde a las terminales conectadas.
+///
+/// Corre en su propio hilo mientras dure la conexión. Al terminar, solo limpia
+/// `qemu`/`clients` si esta conexión sigue siendo la actual (`qemu_gen`), para
+/// no pisar a un QEMU que ya se haya reconectado.
 pub(super) fn serial_qemu_reader(
     mut stream: UnixStream,
     inner: Arc<Mutex<HubInner>>,
@@ -713,12 +834,16 @@ pub(super) fn serial_qemu_reader(
                 if g.closed {
                     break;
                 }
+                // Buffer circular: añadimos al final y descartamos los bytes
+                // más antiguos si superamos SERIAL_RING.
                 for b in &chunk {
                     g.buf.push_back(*b);
                 }
                 while g.buf.len() > SERIAL_RING {
                     g.buf.pop_front();
                 }
+                // `retain` también elimina los clientes cuya terminal ya se
+                // cerró (su `send` devuelve Err).
                 g.clients.retain(|(_, tx)| tx.send(chunk.clone()).is_ok());
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -734,6 +859,10 @@ pub(super) fn serial_qemu_reader(
 
 /// Acepta conexiones de terminales al serial: envía lo ya buffereado y las
 /// registra para recibir lo siguiente.
+///
+/// Por cada terminal crea un canal `mpsc` y dos hilos: uno escribe hacia la
+/// terminal lo que llega del canal (salida del hub) y otro lee del socket la
+/// entrada del usuario y la reenvía a QEMU.
 pub(super) fn serial_term_accept(listener: UnixListener, inner: Arc<Mutex<HubInner>>) {
     for conn in listener.incoming() {
         let Ok(stream) = conn else { break };
@@ -745,6 +874,8 @@ pub(super) fn serial_term_accept(listener: UnixListener, inner: Arc<Mutex<HubInn
             }
             g.next_client = g.next_client.wrapping_add(1);
             let id = g.next_client;
+            // Enviamos el historial ya capturado para que la terminal nueva
+            // vea la salida anterior; se hace aún con el lock tomado.
             let snapshot: Vec<u8> = g.buf.iter().cloned().collect();
             if !snapshot.is_empty() {
                 let mut w = &stream;
@@ -772,7 +903,9 @@ pub(super) fn serial_term_accept(listener: UnixListener, inner: Arc<Mutex<HubInn
             let _ = ctrl.shutdown(Shutdown::Both);
         });
 
-        // Entrada del cliente -> QEMU
+        // Entrada del cliente -> QEMU: lee del socket de la terminal y escribe
+        // en el extremo `qemu` si hay una conexión activa. Si el `MutexGuard`
+        // se retuviera durante el `write_all`, bloquearíamos al lector serial.
         let inner_r = Arc::clone(&inner);
         std::thread::spawn(move || {
             let mut reader = reader;

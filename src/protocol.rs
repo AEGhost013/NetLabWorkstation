@@ -3,6 +3,12 @@
 //! Las peticiones backend → supervisor viajan como JSON por línea sobre un
 //! socket Unix (`Request`), y las respuestas son siempre `RpcResponse`. Los
 //! tipos `LabState`, `VmInfo`, etc. son el contrato que consume el frontend.
+//!
+//! Para quien empieza con Rust: estas structs/enums son el «contrato» común;
+//! `#[derive(Serialize, Deserialize)]` genera el código para convertir cada
+//! tipo hacia/desde JSON automáticamente. `#[serde(default)]` permite que un
+//! campo ausente en JSON tome su valor por defecto (`Default`, `0`, `false`,
+//! vacío...) en lugar de provocar un error al deserializar.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,30 +17,36 @@ use std::collections::HashMap;
 /// Peticiones que el backend envía al supervisor de un laboratorio.
 /// Cada laboratorio vive en su propio user+net namespace, así que todo lo
 /// que se ejecute aquí solo puede ver las interfaces creadas por el lab.
+///
+/// `#[serde(tag = "op", rename_all = "snake_case")]` serializa cada variante
+/// como un objeto JSON con un campo `"op"` que indica el nombre de la variante
+/// (p. ej. `{"op":"add_bridge","name":"br0"}`). Los campos con `#[serde(default)]`
+/// son opcionales al deserializar, lo que mantiene compatibilidad con mensajes
+/// antiguos que no los incluían.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
+    /// Comprueba que el supervisor está vivo y responde.
     Ping,
+    /// Solicita el estado completo del laboratorio (`LabState` en `data`).
     State,
+    /// Pide al supervisor apagarse de forma ordenada.
     Shutdown,
-    AddBridge {
-        name: String,
-    },
-    DelBridge {
-        name: String,
-    },
-    AddVeth {
-        name: String,
-        peer: String,
-    },
+    /// Crea un bridge dentro del netns del laboratorio.
+    AddBridge { name: String },
+    /// Elimina un bridge del netns del laboratorio.
+    DelBridge { name: String },
+    /// Crea una pareja veth (`name` ↔ `peer`) dentro del netns.
+    AddVeth { name: String, peer: String },
+    /// Crea una VLAN 802.1Q sobre `parent` con el identificador `id`.
     AddVlan {
         parent: String,
         id: u16,
         name: Option<String>,
     },
-    DelLink {
-        name: String,
-    },
+    /// Elimina un enlace (bridge, veth, VLAN, tap...) por nombre.
+    DelLink { name: String },
+    /// Da de alta una VM a partir de su especificación.
     AddVm {
         spec: VmSpec,
         /// `true` solo al restaurar un laboratorio guardado: conserva el
@@ -42,60 +54,38 @@ pub enum Request {
         #[serde(default)]
         reuse_disk: bool,
     },
-    StartVm {
-        name: String,
-    },
-    StopVm {
-        name: String,
-        force: bool,
-    },
-    DelVm {
-        name: String,
-        keep_disk: bool,
-    },
+    /// Arranca una VM ya dada de alta.
+    StartVm { name: String },
+    /// Detiene una VM; `force` indica si se debe forzar el apagado.
+    StopVm { name: String, force: bool },
+    /// Elimina una VM del laboratorio.
+    DelVm { name: String, keep_disk: bool },
+    /// Conecta una NIC de la VM (`nic`) a un bridge del laboratorio.
     AttachVm {
         name: String,
         bridge: String,
         #[serde(default)]
         nic: usize,
     },
-    SetVmIso {
-        name: String,
-        iso: Option<String>,
-    },
+    /// Asigna o quita (`None`) la ISO de arranque de una VM.
+    SetVmIso { name: String, iso: Option<String> },
     /* ---------- instantáneas (snapshots) de VM ---------- */
-    SnapshotVm {
-        name: String,
-        snapshot: String,
-    },
-    RestoreVm {
-        name: String,
-        snapshot: String,
-    },
-    DelSnapshot {
-        name: String,
-        snapshot: String,
-    },
-    ListSnapshots {
-        name: String,
-    },
+    /// Crea una instantánea con nombre de la VM indicada.
+    SnapshotVm { name: String, snapshot: String },
+    /// Restaura la VM al estado de una instantánea.
+    RestoreVm { name: String, snapshot: String },
+    /// Borra una instantánea concreta de la VM.
+    DelSnapshot { name: String, snapshot: String },
+    /// Lista las instantáneas existentes de una VM.
+    ListSnapshots { name: String },
     /// Crea un nodo lógico (y su primitiva de backend).
-    CreateNode {
-        spec: NodeCreateRequest,
-    },
+    CreateNode { spec: NodeCreateRequest },
     /// Borra un nodo lógico, sus cables y su primitiva.
-    DeleteNode {
-        id: String,
-    },
+    DeleteNode { id: String },
     /// Conecta dos puertos lógicos creando el cable (tap/veth/bridge auxiliar).
-    ConnectCable {
-        a: CableEndpoint,
-        b: CableEndpoint,
-    },
+    ConnectCable { a: CableEndpoint, b: CableEndpoint },
     /// Desconecta y elimina un cable y sus primitivas asociadas.
-    DisconnectCable {
-        id: String,
-    },
+    DisconnectCable { id: String },
     /// Guarda posiciones de una vista (`logical` o `hood`) en el servidor.
     SetPositions {
         view: String,
@@ -113,24 +103,15 @@ pub enum Request {
         master: Option<String>,
     },
     /// Añade un puerto/NIC lógica a un nodo (switch, router netns o VM detenida).
-    AddNodePort {
-        node: String,
-    },
+    AddNodePort { node: String },
     /// Quita un puerto/NIC lógica liberada (sin cables).
-    DelNodePort {
-        node: String,
-        port: String,
-    },
+    DelNodePort { node: String, port: String },
     /// Registra los datos del uplink autorizado para el nodo Internet.
-    SetUplinkInfo {
-        info: UplinkInfo,
-    },
+    SetUplinkInfo { info: UplinkInfo },
     /// Restaura la topología lógica completa (nodos, cables, posiciones y
     /// uplink) tras recrear VMs y bridges; si viene vacía, sintetiza los
     /// nodos y cables a partir de la topología L2 existente.
-    RestoreLogical {
-        logical: LogicalConfig,
-    },
+    RestoreLogical { logical: LogicalConfig },
     /// Exportación: topología lógica del laboratorio.
     Config,
     /// Registra un evento externo (p. ej. uplink) en la auditoría del lab.
@@ -160,6 +141,9 @@ pub struct VlanSpec {
 }
 
 /// Topología lógica exportable de un laboratorio.
+///
+/// Agrupa las primitivas L2 (`bridges`, `veths`, `vlans`, `vms`) y la vista
+/// lógica (`logical`); todas con valor por defecto si faltan en JSON.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct LabConfig {
     #[serde(default)]
@@ -200,11 +184,18 @@ pub struct CloudInit {
 }
 
 /// Usuario por defecto creado por cloud-init.
+///
+/// `#[serde(default = "default_ci_user")]` en [`CloudInit`] llama a esta función
+/// cuando el campo `user` no aparece en el JSON.
 pub fn default_ci_user() -> String {
     "root".to_string()
 }
 
 /// Especificación de alta de una VM (la usan la API, los labs y el import).
+///
+/// `Option<T>` representa un valor opcional: `Some(valor)` si está presente o
+/// `None` si no. Los `default_*` de abajo aportan valores cuando el JSON no
+/// especifica memoria, CPUs o disco.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VmSpec {
     #[serde(default)]
@@ -253,6 +244,9 @@ fn default_disk() -> u32 {
 }
 
 /// Tipo de nodo en la vista lógica.
+///
+/// `rename_all = "snake_case"` hace que en JSON se use `equipment`, `router`,
+/// `switch` e `internet`; `#[default]` marca la variante para `Default`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeKind {
@@ -264,6 +258,9 @@ pub enum NodeKind {
 }
 
 /// Implementación real de un nodo lógico.
+///
+/// Traduce un nodo visual a lo que existe de verdad: VM QEMU, netns de router,
+/// bridge Linux o el uplink del host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeBackend {
@@ -320,6 +317,9 @@ pub struct RouterConfig {
 }
 
 /// Actualización de configuración de un router netns.
+///
+/// `#[derive(Default)]` permite construir el valor vacío (`String` vacío,
+/// `Option` a `None`) al deserializar o crear valores de prueba.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RouterPortConfig {
     pub id: String,
@@ -425,6 +425,10 @@ pub struct NodeCreateRequest {
 }
 
 /// Respuesta del supervisor a una [`Request`].
+///
+/// `data` transporta JSON arbitrario (`serde_json::Value`) cuando `ok` es
+/// `true`; en caso de fallo, `error` lleva el mensaje legible para la UI.
+/// Se usan constructores (`ok`/`err`) para no olvidar rellenar un campo.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RpcResponse {
     pub ok: bool,
@@ -444,6 +448,9 @@ impl RpcResponse {
         }
     }
     /// Respuesta de error con el mensaje para la UI.
+    ///
+    /// `impl Into<String>` acepta tanto `&str` como `String` sin que el
+    /// llamador tenga que convertirlo antes.
     pub fn err(message: impl Into<String>) -> Self {
         Self {
             ok: false,
@@ -527,6 +534,8 @@ pub struct VmInfo {
 }
 
 /// Evento de auditoría del laboratorio (acciones RPC y plugins).
+///
+/// `ts` es la marca de tiempo en segundos Unix (ver [`now_secs`]).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditEvent {
     pub ts: u64,
@@ -558,6 +567,9 @@ pub struct LabSummary {
 }
 
 /// Segundos desde la época Unix (0 si el reloj está antes de 1970).
+///
+/// `duration_since` devuelve error si la hora actual es anterior a 1970 (reloj
+/// mal configurado); `.map(...).unwrap_or(0)` lo convierte en 0 sin pánico.
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

@@ -1,4 +1,21 @@
 //! Ciclo de vida de VMs: alta, arranque, parada, NICs, ISO y snapshots.
+//!
+//! Aquí viven los métodos de [`Sup`] que manipulan el mapa `self.vms`:
+//! - `add_vm`: valida la especificación, normaliza NICs/MACs, crea disco y
+//!   seed de cloud-init sin arrancar.
+//! - `start_vm` / `stop_vm` / `del_vm`: crean/limpian taps, sockets y el
+//!   proceso QEMU (el lanzamiento real y los helpers de bajo nivel están en
+//!   `qemu.rs`).
+//! - `attach_vm` / `vm_set_nic_bridge`: mueven el tap vivo entre bridges.
+//! - `snapshot_vm`, `restore_vm`, `del_snapshot`, `list_snapshots`: por QMP con
+//!   la VM encendida, o con `qemu-img` con la VM apagada.
+//! - `stop_all` y `wait_vms_exit`: apagado ordenado de todas las VMs.
+//!
+//! Para quien empieza con Rust: `&mut self` da acceso mutable al supervisor
+//! (y por tanto a `self.vms`); `Result<Value>` devuelve un JSON de respuesta o
+//! un error; `?` propaga el error y `bail!` devuelve uno nuevo con mensaje.
+//! Los préstamos (`borrow`) no pueden solaparse: por eso a veces se clona un
+//! dato (`clone()`) antes de volver a tomar `&mut self`.
 
 use super::netns::*;
 use super::qemu::*;
@@ -16,6 +33,12 @@ use std::time::{Duration, Instant};
 impl Sup {
     /// Valida y registra una VM: normaliza NICs/MACs, crea el disco qcow2 y el
     /// seed de cloud-init si procede, pero no la arranca.
+    ///
+    /// `reuse_disk` permite registrar una VM sobre un `disk.qcow2` existente;
+    /// sin él se rechaza para no sobrescribir discos previos. Efectos laterales:
+    /// crea directorios/archivos en `vms/<nombre>/`, ejecuta `qemu-img` y
+    /// `xorriso` si hace falta, y registra la VM en `self.vms` y en la topología
+    /// lógica (deshaciéndolo si falla un cable lógico).
     pub(super) fn add_vm(&mut self, spec: VmSpec, reuse_disk: bool) -> Result<Value> {
         validate_vm_name(&spec.name)?;
         if self.vms.contains_key(&spec.name) {
@@ -60,6 +83,8 @@ impl Sup {
                 if !nic.bridge.is_empty() && !link_exists(&nic.bridge) {
                     bail!("el bridge {} no existe", nic.bridge);
                 }
+                // Si la NIC no trae MAC, `resolve_mac` deriva una determinista
+                // a partir del nombre e índice; el HashSet rechaza duplicados.
                 let mac = resolve_mac(nic.mac.as_deref(), &normalized.name, i)?;
                 if !used_macs.insert(mac.clone()) {
                     bail!("MAC duplicada en la VM: {mac}");
@@ -112,6 +137,8 @@ impl Sup {
                 disk.display()
             );
         }
+        // Disco base: si se indicó una imagen qcow2 la validamos y copiamos
+        // (plana/autocontenida); si no, creamos un disco vacío del tamaño dado.
         if !disk.exists() {
             if let Some(image) = normalized.disk_image.clone() {
                 let src = PathBuf::from(&image);
@@ -142,6 +169,8 @@ impl Sup {
             }
         }
 
+        // Nombres de tap (interfaz TAP real que usará QEMU). Comprobamos que
+        // ningún otra VM ya tenga asignado el mismo nombre para evitar choques.
         let mut nics = Vec::new();
         for (i, nic) in normalized.nics.iter().enumerate() {
             let tap = tap_name(&format!("{}#{}", normalized.name, i));
@@ -166,6 +195,7 @@ impl Sup {
             None => None,
         };
 
+        // Construimos el runtime en memoria (aún sin proceso QEMU ni hub).
         let runtime = VmRuntime {
             spec: normalized.clone(),
             nics,
@@ -212,6 +242,10 @@ impl Sup {
 
     /// Arranca una VM: crea sus taps, genera la línea de QEMU, abre QMP/VNC y
     /// lanza el proceso. Si ya estaba en ejecución no hace nada.
+    ///
+    /// Revalida que los bridges sigan existiendo y el disco esté presente. En
+    /// caso de fallo tras crear recursos (taps, hub serial) los limpia antes
+    /// de devolver el error, para no dejar basura en el netns.
     pub(super) fn start_vm(&mut self, name: &str) -> Result<Value> {
         let rt = self
             .vms
@@ -240,6 +274,9 @@ impl Sup {
         }
 
         // Recreamos los taps para evitar restos de ejecuciones anteriores.
+        // Un tap es una interfaz virtual que conecta el netdev de QEMU con un
+        // bridge dentro del netns del laboratorio (`ip link set ... master`).
+        // El closure `cleanup_taps` se usa en todas las rutas de error.
         let taps: Vec<String> = rt.nics.iter().map(|n| n.tap.clone()).collect();
         let cleanup_taps = |taps: &[String]| {
             for t in taps {
@@ -294,6 +331,9 @@ impl Sup {
         let _ = fs::remove_file(&rt.vnc_sock);
         let _ = fs::remove_file(&rt.qmp_sock);
 
+        // Construimos la línea de comandos de QEMU. Cada bloque añade el
+        // equivalente a un flag: máquina/CPU/memoria, disco virtio, una pareja
+        // -netdev/-device por NIC, VNC, QMP, serial y consola no gráfica.
         let mut cmd = Command::new("qemu-system-x86_64");
         cmd.arg("-name")
             .arg(&rt.spec.name)
@@ -321,6 +361,9 @@ impl Sup {
 
         // Consola gráfica por VNC sobre socket Unix (solo accesible a través
         // del proxy WebSocket autenticado del backend) y monitor QMP.
+        // La consola serial de QEMU es un `chardev` socket que se conecta como
+        // cliente a `qemu-serial.sock` (lo escucha nuestro SerialHub) y
+        // reconecta cada segundo si se cae. `-display none` evita ventana.
         cmd.arg("-vnc")
             .arg(format!("unix:{}", rt.vnc_sock.display()))
             .args(["-vga", "std"])
@@ -346,6 +389,9 @@ impl Sup {
             cmd.args(["-nic", "none"]);
         }
 
+        // Adjuntamos el seed ISO de cloud-init: normalmente como disco virtio
+        // de solo lectura; en Alpine Tiny Cloud sin ISO de instalación, como
+        // CD-ROM `cidata` (así lo espera su imagen oficial).
         if let Some(seed) = &rt.seed_iso {
             if rt.spec.cloud_init.is_some() && seed.exists() {
                 if alpine_tiny && rt.spec.iso.is_none() {
@@ -368,6 +414,8 @@ impl Sup {
             cmd.args(["-boot", "order=c"]);
         }
 
+        // stdout y stderr de QEMU van al mismo `qemu.log` (descriptor clonado);
+        // stdin es nulo porque QEMU no lee del supervisor.
         let qemu_log = OpenOptions::new()
             .create(true)
             .truncate(true)
@@ -384,6 +432,9 @@ impl Sup {
         // spawn se ejecuta siempre desde un hilo lanzador persistente.
         match spawn_qemu(cmd) {
             Ok(mut child) => {
+                // Pequeña espera para detectar fallos inmediatos de arranque
+                // (argumentos inválidos, KVM no disponible, etc.). Si QEMU ya
+                // salió, devolvemos error con el final de su log.
                 std::thread::sleep(Duration::from_millis(350));
                 if let Some(status) = child.try_wait()? {
                     cleanup_taps(&taps);
@@ -409,6 +460,8 @@ impl Sup {
         }
     }
 
+    /// Para una VM (`force` salta el apagado ordenado) y libera sus recursos.
+    /// No falla si la VM no está en marcha: `stop_process` es idempotente.
     pub(super) fn stop_vm(&mut self, name: &str, force: bool) -> Result<Value> {
         let rt = self
             .vms
@@ -418,6 +471,9 @@ impl Sup {
         Ok(json!({ "name": name, "state": "stopped" }))
     }
 
+    /// Elimina una VM: desconecta sus cables lógicos, la para a la fuerza y la
+    /// quita del mapa. Si `keep_disk` es `false`, borra también `vms/<nombre>/`
+    /// (disco, logs, cloud-init, sockets).
     pub(super) fn del_vm(&mut self, name: &str, keep_disk: bool) -> Result<Value> {
         if !self.vms.contains_key(name) {
             bail!("la VM {name} no existe");
@@ -443,6 +499,10 @@ impl Sup {
         Ok(json!({ "name": name, "kept_disk": keep_disk }))
     }
 
+    /// Conecta la NIC `nic` de una VM al bridge indicado.
+    ///
+    /// Si la VM ya es un nodo lógico, delega en `attach_vm_logical` (crea un
+    /// cable lógico); si no, actualiza directamente el bridge de la NIC.
     pub(super) fn attach_vm(&mut self, name: &str, bridge: &str, nic: usize) -> Result<Value> {
         validate_ifname(bridge)?;
         if !link_exists(bridge) {
@@ -468,6 +528,8 @@ impl Sup {
         Ok(json!({ "name": name, "bridge": bridge, "nic": nic }))
     }
 
+    /// Cambia (o quita, con `None`) la ISO adjunta a una VM apagada. La ruta se
+    /// canonicaliza y se valida que exista; con la VM encendida devuelve error.
     pub(super) fn set_vm_iso(&mut self, name: &str, iso: Option<String>) -> Result<Value> {
         let rt = self
             .vms
@@ -492,6 +554,9 @@ impl Sup {
 
     /* ---------------- instantáneas (QMP / qemu-img) ---------------- */
 
+    /// Crea una instantánea con nombre. Con la VM encendida usa QMP/HMP
+    /// (`savevm`, incluye estado de memoria/CPU); apagada usa
+    /// `qemu-img snapshot -c` sobre el qcow2.
     pub(super) fn snapshot_vm(&mut self, name: &str, snapshot: &str) -> Result<Value> {
         validate_snapshot_name(snapshot)?;
         let rt = self
@@ -516,6 +581,8 @@ impl Sup {
         Ok(json!({ "name": name, "snapshot": snapshot, "created": true }))
     }
 
+    /// Restaura una instantánea en caliente (`loadvm` por QMP). Requiere la VM
+    /// encendida porque restaura también el estado de ejecución.
     pub(super) fn restore_vm(&mut self, name: &str, snapshot: &str) -> Result<Value> {
         validate_snapshot_name(snapshot)?;
         let rt = self
@@ -529,6 +596,8 @@ impl Sup {
         Ok(json!({ "name": name, "snapshot": snapshot, "restored": true }))
     }
 
+    /// Borra una instantánea: `delvm` por QMP en caliente o `qemu-img snapshot -d`
+    /// en frío.
     pub(super) fn del_snapshot(&mut self, name: &str, snapshot: &str) -> Result<Value> {
         validate_snapshot_name(snapshot)?;
         let rt = self
@@ -553,6 +622,8 @@ impl Sup {
         Ok(json!({ "name": name, "snapshot": snapshot, "deleted": true }))
     }
 
+    /// Lista las instantáneas de la VM: `info snapshots` por HMP si está
+    /// encendida, o leyendo el qcow2 con `qemu-img info` si está apagada.
     pub(super) fn list_snapshots(&mut self, name: &str) -> Result<Value> {
         let rt = self
             .vms
@@ -585,6 +656,9 @@ impl Sup {
         if nic >= rt.nics.len() {
             bail!("la VM {name} no tiene NIC #{nic}");
         }
+        // Si el tap existe (VM encendida), movemos su master en el netns; con
+        // `nomaster` lo sacamos del bridge. Después actualizamos la spec para
+        // que el cambio persista en el próximo arranque.
         let tap = rt.nics[nic].tap.clone();
         if link_exists(&tap) {
             if bridge.is_empty() {
@@ -603,7 +677,12 @@ impl Sup {
         Ok(())
     }
 
+    /// Sondea todas las VMs para detectar procesos que hayan terminado por su
+    /// cuenta (apagado desde el invitado, crash) y limpia sus recursos. Si
+    /// QEMU salió con error, guarda el final de `qemu.log` en `rt.error`.
     pub(super) fn refresh_vms(&mut self) {
+        // Clonamos los nombres para no tener préstamos inmutables y mutables
+        // de `self.vms` a la vez mientras iteramos.
         let names: Vec<String> = self.vms.keys().cloned().collect();
         for name in names {
             let rt = match self.vms.get_mut(&name) {
@@ -673,6 +752,9 @@ impl Sup {
     /// los routers netns.
     pub(super) fn stop_all(&mut self) {
         let names: Vec<String> = self.vms.keys().cloned().collect();
+        // Fase 1: pedir apagado ordenado (ACPI) a cada VM viva a la vez, para
+        // que todas tengan el mismo margen de tiempo.
+
         for name in &names {
             if let Some(rt) = self.vms.get(name) {
                 if rt.child.is_some() {
@@ -680,6 +762,7 @@ impl Sup {
                 }
             }
         }
+        // Fase 2: las que no salieron por ACPI reciben SIGTERM...
         if !self.wait_vms_exit(&names, VM_ACPI_SHUTDOWN_WAIT) {
             for name in &names {
                 if let Some(rt) = self.vms.get(name) {
@@ -692,6 +775,7 @@ impl Sup {
                     }
                 }
             }
+            // Fase 3: y si aún quedan, SIGKILL directo.
             if !self.wait_vms_exit(&names, VM_TERM_WAIT) {
                 for name in &names {
                     if let Some(rt) = self.vms.get_mut(name) {
@@ -703,6 +787,8 @@ impl Sup {
                 }
             }
         }
+        // Barrido final: garantiza que no queda ningún Child vivo y limpia
+        // taps/hub/sockets pendientes.
         for name in &names {
             if let Some(rt) = self.vms.get_mut(name) {
                 if let Some(mut child) = rt.child.take() {
@@ -713,6 +799,7 @@ impl Sup {
                 rt.cleanup_runtime();
             }
         }
+        // `drain()` vacía el mapa de routers netns recuperando cada valor.
         for (_, mut rt) in self.routers.drain() {
             let _ = rt.child.kill();
             let _ = rt.child.wait();

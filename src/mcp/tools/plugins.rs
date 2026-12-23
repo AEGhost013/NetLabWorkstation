@@ -1,3 +1,6 @@
+//! Herramientas MCP de plugins locales de integración: listado, ejecución de
+//! acciones y seguimiento/cancelación de las ejecuciones (jobs).
+
 use super::super::schema;
 use super::*;
 use crate::client::enc;
@@ -61,6 +64,7 @@ pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, To
             let action = req_str(args, "action")?;
             let lab = req_str(args, "lab_id")?;
             let mut body = json!({ "action": action, "lab_id": lab });
+            // `target` es opcional; si viene null o ausente se omite del cuerpo.
             if let Some(target) = args.get("target").filter(|v| !v.is_null()) {
                 body["target"] = target.clone();
             }
@@ -71,6 +75,7 @@ pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, To
             )
         }
         "netlab_list_plugin_jobs" => {
+            // Filtro opcional por laboratorio como query string codificado.
             let path = match args.get("lab_id").and_then(Value::as_str) {
                 Some(lab) => format!("/api/plugins/jobs?lab_id={}", enc(lab)),
                 None => "/api/plugins/jobs".to_string(),

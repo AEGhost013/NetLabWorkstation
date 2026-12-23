@@ -3,6 +3,11 @@
 //! Centraliza las reglas que usan el backend HTTP, el gestor de laboratorios,
 //! el supervisor y el helper de uplink para que un mismo valor se acepte o se
 //! rechace igual en todos los procesos y capas.
+//!
+//! Concepto de Rust útil aquí: las funciones `valid_*` devuelven `bool` para
+//! preguntas sí/no, mientras que las `validate_*` devuelven `Result<()>` y usan
+//! `bail!` para salir con un error `anyhow` descriptivo. `?` deja propagar ese
+//! error al llamador sin escribir `match` en cada paso.
 
 use anyhow::{bail, Result};
 
@@ -11,6 +16,9 @@ const ISO_UPLOAD_EXTS: [&str; 3] = ["iso", "img", "qcow2"];
 
 /// `true` si `id` es un identificador alfanumérico no vacío de hasta 64
 /// caracteres (laboratorios y ejecuciones de plugins).
+///
+/// Solo acepta ASCII alfanumérico (`is_ascii_alphanumeric`): sin guiones,
+/// espacios, `/` ni caracteres no ASCII, lo que evita rutas y ambigüedades.
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric())
 }
@@ -25,6 +33,9 @@ pub fn validate_id(id: &str) -> Result<()> {
 
 /// `true` si `value` es seguro como componente de ruta (1–32 caracteres
 /// alfanuméricos o `-`, `_`, `.`, sin `..`, punto inicial ni `-` inicial).
+///
+/// Rechaza `/` y `..` para impedir traversal de rutas; rechazar el `-` inicial
+/// evita que el valor se confunda con una opción de línea de comandos.
 pub fn safe_component(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 32
@@ -52,6 +63,9 @@ pub fn valid_vm_name(name: &str) -> bool {
 }
 
 /// Valida un nombre de VM y devuelve un error con el motivo concreto.
+///
+/// A diferencia de [`valid_vm_name`], normaliza los espacios de los extremos
+/// con `trim()` y comprueba las mismas reglas en pasos para dar mensajes útiles.
 pub fn validate_vm_name(name: &str) -> Result<()> {
     let name = name.trim();
     if name.is_empty() || name.len() > 24 {
@@ -102,6 +116,9 @@ pub fn validate_logical_name(name: &str) -> Result<()> {
 
 /// Valida un nombre de interfaz Linux (máx. 15 caracteres, sin `-` inicial,
 /// distinto de `lo` y solo con letras, números, `-`, `_` o `.`).
+///
+/// El límite de 15 viene de `IFNAMSIZ` (16 bytes incluyendo el terminador nulo)
+/// en Linux; `lo` se reserva porque es la interfaz de loopback.
 pub fn validate_ifname(name: &str) -> Result<()> {
     if name.is_empty()
         || name.len() > 15
@@ -118,6 +135,10 @@ pub fn validate_ifname(name: &str) -> Result<()> {
 
 /// Valida el nombre de archivo de una subida: un único componente sin rutas,
 /// sin punto inicial y con extensión de ISO o imagen qcow2.
+///
+/// Devuelve el nombre normalizado (`trim()` aplicado) para que el llamador use
+/// exactamente el valor validado. Rechaza `/`, `\`, `\0` y nombres ocultos para
+/// evitar traversal y conflictos al construir la ruta destino.
 pub fn iso_upload_name(raw: &str) -> Result<String> {
     let name = raw.trim();
     if name.is_empty() {
@@ -129,6 +150,8 @@ pub fn iso_upload_name(raw: &str) -> Result<String> {
     if name.starts_with('.') || name.contains('/') || name.contains('\\') || name.contains('\0') {
         bail!("nombre de archivo inválido: {raw}");
     }
+    // `unwrap_or("")` evita fallar si no hay extensión válida en UTF-8; luego se
+    // compara sin distinguir mayúsculas contra la lista permitida.
     let ext = std::path::Path::new(name)
         .extension()
         .and_then(|e| e.to_str())

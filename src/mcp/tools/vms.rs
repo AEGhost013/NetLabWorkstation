@@ -1,3 +1,8 @@
+//! Herramientas MCP de máquinas virtuales: creación, arranque/parada,
+//! conexión de NICs, ISO, consola serial e instantáneas de VM.
+//!
+//! Las rutas construyen URLs seguras con `enc` a partir de `lab_id` y `name`.
+
 use super::super::schema;
 use super::*;
 use crate::client::enc;
@@ -142,6 +147,9 @@ pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, To
     match name {
         "netlab_add_vm" => {
             let lab = req_str(args, "lab_id")?;
+            // Comprobamos que `name` esté presente antes de reenviar el resto
+            // de campos tal cual al backend, que aplica sus propios valores
+            // por defecto y validaciones.
             let _ = req_str(args, "name")?;
             api.call(
                 "POST",
@@ -192,6 +200,8 @@ pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, To
         "netlab_set_vm_iso" => {
             let lab = req_str(args, "lab_id")?;
             let vm = req_str(args, "name")?;
+            // `iso` ausente o null significa expulsar el ISO; cualquier otro
+            // valor se envía tal cual al backend.
             let iso = match args.get("iso") {
                 Some(Value::Null) | None => Value::Null,
                 Some(value) => value.clone(),
@@ -205,6 +215,8 @@ pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, To
         "netlab_get_vm_serial" => {
             let lab = req_str(args, "lab_id")?;
             let vm = req_str(args, "name")?;
+            // Solo añadimos el query `tail` si el argumento es un entero no
+            // negativo; en caso contrario usamos el tamaño por defecto.
             let path = match args.get("tail").and_then(Value::as_u64) {
                 Some(tail) => format!(
                     "/api/labs/{}/vms/{}/serial?tail={tail}",

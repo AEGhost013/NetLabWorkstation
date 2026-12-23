@@ -4,6 +4,10 @@
 //! namespaces, L2 aislado (bridge/veth/VLAN), netns anidado y `nsenter` para
 //! routers netns, KVM, TAP/TUN, QEMU, qemu-img, xorriso (opcional), módulos del
 //! kernel e `ip`. No modifica el sistema.
+//!
+//! Para quien empieza con Rust: aquí se lanzan procesos externos con
+//! `std::process::Command` y se inspecciona su salida; los tipos `Check` se
+//! serializan a JSON con serde para que la UI pueda mostrarlos.
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -23,6 +27,12 @@ pub struct Check {
 }
 
 /// Ejecuta un comando y devuelve `(éxito, stdout o stderr)` sin fallar si no existe.
+///
+/// Devuelve una tupla: `bool` indica si el proceso terminó con código 0 y el
+/// `String` es la primera salida disponible (stdout, o stderr si aquel está
+/// vacío). Si el binario no existe, `Command::output` devuelve `Err` y se
+/// traduce a `(false, mensaje)` en vez de propagar el error: el preflight debe
+/// seguir comprobando el resto.
 fn cmd(program: &str, args: &[&str]) -> (bool, String) {
     match Command::new(program).args(args).output() {
         Ok(out) => {
@@ -37,6 +47,9 @@ fn cmd(program: &str, args: &[&str]) -> (bool, String) {
 }
 
 /// Primera línea no vacía de la salida de un comando.
+///
+/// `lines().next()` devuelve `Option<&str>`; `unwrap_or("")` evita pánico si la
+/// cadena está vacía y `trim()` limpia espacios de los extremos.
 fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or("").trim().to_string()
 }
@@ -47,6 +60,11 @@ fn kernel_version() -> String {
 }
 
 /// Ejecuta todas las comprobaciones del entorno y devuelve sus resultados.
+///
+/// Efectos laterales: lanza procesos externos (`unshare`, `ip`, `qemu`, etc.)
+/// y, para probar L2/netns, crea y destruye interfaces dentro de namespaces
+/// desechables; no toca la red del host. Cada prueba rellena un [`Check`] con
+/// su detalle; las no obligatorias (`required: false`) avisan pero no bloquean.
 pub fn run_checks() -> Vec<Check> {
     let mut checks = Vec::new();
 
@@ -62,6 +80,7 @@ pub fn run_checks() -> Vec<Check> {
         required: true,
     });
 
+    // Prueba rápida de que se pueden crear user namespaces con `-Ur`.
     let userns = cmd("unshare", &["-Ur", "true"]);
     checks.push(Check {
         name: "User namespaces".into(),
@@ -74,6 +93,8 @@ pub fn run_checks() -> Vec<Check> {
         required: true,
     });
 
+    // Crea bridge, pareja veth y VLAN dentro de un netns desechable; si sale
+    // bien, el aislamiento L2 que necesita el laboratorio está disponible.
     let l2_script = "ip link add br0 type bridge && \
         ip link add v0 type veth peer name v1 && \
         ip link add link v0 name v0.10 type vlan id 10";
@@ -89,6 +110,7 @@ pub fn run_checks() -> Vec<Check> {
         required: true,
     });
 
+    // Prueba de namespaces anidados: necesaria para los routers netns.
     let nested = cmd("unshare", &["-Urnm", "unshare", "-n", "true"]);
     checks.push(Check {
         name: "Netns anidado (router netns)".into(),
@@ -113,6 +135,7 @@ pub fn run_checks() -> Vec<Check> {
         required: true,
     });
 
+    // KVM se comprueba abriendo `/dev/kvm`: existir no basta si faltan permisos.
     let kvm = Path::new("/dev/kvm");
     let kvm_ok = kvm.exists()
         && std::fs::OpenOptions::new()
@@ -167,6 +190,7 @@ pub fn run_checks() -> Vec<Check> {
         required: true,
     });
 
+    // xorriso solo hace falta para generar la seed ISO de cloud-init.
     let xorriso = cmd("xorriso", &["-version"]);
     checks.push(Check {
         name: "xorriso".into(),
@@ -179,6 +203,8 @@ pub fn run_checks() -> Vec<Check> {
         required: false,
     });
 
+    // Comprueba que existen módulos para el kernel en ejecución (necesarios
+    // para los módulos de bridge/veth/VLAN etc.).
     let kernel = kernel_version();
     let modules_ok = Path::new(&format!("/lib/modules/{kernel}")).exists();
     checks.push(Check {
@@ -206,6 +232,9 @@ pub fn run_checks() -> Vec<Check> {
 }
 
 /// `true` si todas las comprobaciones marcadas como obligatorias pasaron.
+///
+/// Filtra solo las `required` y usa `all` (equivale a un AND lógico); si no
+/// hay ninguna obligatoria, el resultado es `true` por vacuidad.
 pub fn all_required_ok(checks: &[Check]) -> bool {
     checks.iter().filter(|c| c.required).all(|c| c.ok)
 }

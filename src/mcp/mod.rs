@@ -45,6 +45,8 @@ pub fn run(home: PathBuf, port: u16) -> Result<()> {
         if trimmed.is_empty() {
             continue;
         }
+        // `Value` es el árbol JSON genérico de serde_json; aquí puede ser un
+        // objeto (petición/notificación) o un array (lote/batch JSON-RPC).
         let message: Value = match serde_json::from_str(trimmed) {
             Ok(value) => value,
             Err(err) => {
@@ -92,6 +94,8 @@ fn handle_message(message: &Value, client: &ApiClient) -> Option<Value> {
     let id = message.get("id").cloned();
     let method = message.get("method").and_then(Value::as_str).unwrap_or("");
     let params = message.get("params").cloned().unwrap_or(Value::Null);
+    // `result` es un Result<Value, (código, mensaje)>: separa las respuestas
+    // correctas de los errores JSON-RPC antes de construir el sobre final.
     let result = match method {
         "initialize" => Ok(initialize_result(&params)),
         "ping" => Ok(json!({})),
@@ -100,6 +104,8 @@ fn handle_message(message: &Value, client: &ApiClient) -> Option<Value> {
         "" => Err((-32600, "falta el método JSON-RPC".to_string())),
         other => Err((-32601, format!("método no soportado: {other}"))),
     };
+    // El operador `?` sale con `None`: las notificaciones (sin `id`) no deben
+    // recibir respuesta según JSON-RPC/MCP.
     let id = id?;
     Some(match result {
         Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
@@ -144,6 +150,8 @@ fn call_tool_message(params: &Value, client: &ApiClient) -> Result<Value, (i64, 
         .cloned()
         .unwrap_or_else(|| json!({}));
     let api = Api { client };
+    // Los fallos de una herramienta no son errores JSON-RPC: se devuelven como
+    // resultado MCP válido con `isError: true` para que el modelo lea el texto.
     let (text, is_error) = match tools::call(name, &args, &api) {
         Ok(text) => (text, false),
         Err(ToolError::Failed(message)) => (message, true),
@@ -171,6 +179,8 @@ impl Api<'_> {
         path: String,
         body: Option<Value>,
     ) -> Result<String, ToolError> {
+        // `send` devuelve (código HTTP, cuerpo JSON); el error de transporte
+        // (backend apagado, timeout...) se convierte en un mensaje legible.
         let (status, value) = self.client.send(method, &path, body.as_ref()).map_err(|err| {
             ToolError::Failed(format!(
                 "no se pudo contactar con el backend en {}: {err}. ¿Está arrancado `netlab-workstation serve`?",

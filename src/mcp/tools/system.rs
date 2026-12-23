@@ -1,3 +1,8 @@
+//! Herramientas MCP del dominio «sistema»: preflight, ajustes e ISOs.
+//!
+//! `schemas_head` y `schemas_tail` se separan para conservar el orden original
+//! del catálogo (estas herramientas van al principio y al final del mismo).
+
 use super::super::schema;
 use super::*;
 use serde_json::{json, Value};
@@ -40,6 +45,8 @@ pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, To
         "netlab_preflight" => api.call("GET", "/api/preflight".into(), None),
         "netlab_get_settings" => api.call("GET", "/api/settings".into(), None),
         "netlab_set_iso_dir" => {
+            // Si el cliente omite `iso_dir`, se envía `null` explícito para
+            // limpiar el directorio configurado.
             let iso_dir = args.get("iso_dir").cloned().unwrap_or(Value::Null);
             api.call(
                 "POST",

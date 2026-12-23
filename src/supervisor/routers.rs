@@ -1,4 +1,10 @@
 //! Routers ligeros en netns anidado: creación, puertos, forwarding y NAT.
+//!
+//! Cada router es un proceso `unshare -n -- sleep infinity` que mantiene un
+//! network namespace propio (sin privilegios extra, anidado al del
+//! laboratorio). Sus interfaces son veths movidos a ese netns y su
+//! configuración (IPs, forwarding, ruta por defecto y NAT) se aplica con
+//! `nsenter -t <pid> -n -- ...`, siempre dentro del netns del laboratorio.
 
 use super::logical_model::*;
 use super::netns::*;
@@ -15,6 +21,18 @@ use std::time::Duration;
 
 impl Sup {
     /// Arranca un proceso portador en un netns anidado y registra su nodo.
+    ///
+    /// Lanza `unshare -n -- sleep infinity` con la salida redirigida a
+    /// `routers/<name>/router.log`, espera brevemente a que el proceso no
+    /// falle y levanta `lo` dentro del nuevo netns. Crea el socket de shell
+    /// del router, guarda el runtime en `routers` y añade el nodo lógico
+    /// `rt:<name>` con `ports` puertos `p1..pN`.
+    ///
+    /// # Errores
+    /// Valida el nombre lógico; falla si no puede crear el directorio/log,
+    /// si el proceso muere al arrancar (incluye el final del log) o si no
+    /// puede inicializar el loopback. En ese último caso mata y espera al
+    /// proceso hijo para no dejar recursos colgados.
     pub(super) fn create_netns_router(
         &mut self,
         name: &str,
@@ -33,6 +51,8 @@ impl Sup {
             .write(true)
             .open(&log_path)
             .with_context(|| format!("abriendo {}", log_path.display()))?;
+        // `try_clone` duplica el descriptor de archivo para poder pasar uno
+        // a stdout y otro a stderr (cada `Stdio::from` toma propiedad).
         let err_log = log.try_clone()?;
         let mut cmd = Command::new("unshare");
         cmd.args(["-n", "--", "sleep", "infinity"])
@@ -40,6 +60,8 @@ impl Sup {
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(err_log));
         let mut child = spawn_qemu(cmd).context("lanzando netns del router")?;
+        // Damos un margen para que `unshare` termine de crear el netns o
+        // falle; después comprobamos si el hijo ya salió.
         std::thread::sleep(Duration::from_millis(180));
         if let Some(status) = child.try_wait()? {
             let tail = tail_file(&log_path, 800);
@@ -90,6 +112,12 @@ impl Sup {
     }
 
     /// Configura un router netns: IPs por puerto, forwarding, gateway y NAT.
+    ///
+    /// Busca el nodo por `ref_name` o por id, valida que las IPv4 de los
+    /// puertos y el gateway no contengan espacios ni sean excesivamente
+    /// largos, actualiza las IPs de los puertos existentes, guarda la
+    /// `RouterConfig` y aplica el resultado con [`Self::sync_router_node`].
+    /// Devuelve el nodo lógico actualizado como JSON.
     pub(super) fn configure_router(
         &mut self,
         name: &str,
@@ -103,6 +131,8 @@ impl Sup {
             .position(|n| n.backend == NodeBackend::Netns && (n.ref_name == name || n.id == name))
             .ok_or_else(|| anyhow!("router netns no encontrado"))?;
         let ref_name = self.logical.nodes[idx].ref_name.clone();
+        // Primero validamos todo para no dejar el estado a medias si una IP
+        // es inválida.
         for pc in &ports {
             let ip = pc.ipv4.as_deref().map(str::trim).filter(|s| !s.is_empty());
             if let Some(ip) = ip {
@@ -136,7 +166,19 @@ impl Sup {
     }
 
     /// Aplica la configuración vigente de un router dentro de su netns.
+    ///
+    /// Para cada puerto con `ifname` limpia direcciones previas, asigna su
+    /// `ipv4` (si la hay) y lo levanta. Después escribe `ip_forward` según
+    /// `forwarding`, reemplaza o borra la ruta por defecto y reconstruye la
+    /// regla NAT `MASQUERADE` en `POSTROUTING` si `nat` está activo y hay
+    /// `wan_port`. Requiere que el router esté en `routers` (en ejecución).
+    ///
+    /// Los fallos de limpieza o de borrado de ruta se ignoran a propósito
+    /// (por ejemplo, si no había ruta previa); falla si no puede asignar una
+    /// IP o configurar iptables.
     pub(super) fn sync_router_node(&mut self, name: &str) -> Result<()> {
+        // `cloned()` permite mutar `self` más abajo sin mantener el préstamo
+        // inmutable de `self.logical.nodes`.
         let node = self
             .logical
             .nodes
@@ -153,6 +195,7 @@ impl Sup {
             let Some(ifname) = p.ifname.as_deref() else {
                 continue;
             };
+            // Flush de direcciones anteriores para que reconfigurar no acumule.
             let _ = nsenter_ip(pid, &["addr", "flush", "dev", ifname]);
             if let Some(ipv4) = p.ipv4.as_deref().filter(|s| !s.is_empty()) {
                 nsenter_ip(pid, &["addr", "add", ipv4, "dev", ifname])
@@ -162,6 +205,7 @@ impl Sup {
         }
         let cfg = node.router.clone().unwrap_or_default();
         let fwd = if cfg.forwarding { "1" } else { "0" };
+        // Activa/desactiva el reenvío IPv4 dentro del netns del router.
         let _ = nsenter_sh(pid, &format!("echo {fwd} > /proc/sys/net/ipv4/ip_forward"));
         if let Some(gw) = cfg
             .default_gateway
@@ -173,11 +217,13 @@ impl Sup {
         } else {
             let _ = nsenter_ip(pid, &["route", "del", "default"]);
         }
+        // Resuelve la interfaz WAN a partir del id del puerto configurado.
         let wan = cfg
             .wan_port
             .as_deref()
             .and_then(|pid_port| node.ports.iter().find(|p| p.id == pid_port))
             .and_then(|p| p.ifname.clone());
+        // Reconstruimos POSTROUTING desde cero para no duplicar reglas.
         let _ = nsenter_run(pid, &["iptables", "-t", "nat", "-F", "POSTROUTING"]);
         if cfg.nat {
             if let Some(wan) = wan {
@@ -202,6 +248,9 @@ impl Sup {
         Ok(())
     }
 
+    /// Devuelve el PID del proceso portador del router netns `name`.
+    ///
+    /// Falla si el router no está registrado o ya no está en ejecución.
     pub(super) fn router_pid(&self, name: &str) -> Result<u32> {
         self.routers
             .get(name)

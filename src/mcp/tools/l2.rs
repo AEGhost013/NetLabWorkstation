@@ -1,3 +1,9 @@
+//! Herramientas MCP de capa 2: bridges, enlaces veth y subinterfaces VLAN
+//! dentro del netns aislado del laboratorio.
+//!
+//! Los identificadores que se insertan en la URL pasan por `enc` para evitar
+//! caracteres reservados o rutas mal formadas.
+
 use super::super::schema;
 use super::*;
 use crate::client::enc;
@@ -95,6 +101,8 @@ pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, To
         }
         "netlab_add_vlan" => {
             let lab = req_str(args, "lab_id")?;
+            // Copiamos los argumentos restantes como cuerpo JSON de la API,
+            // pero el id se valida y normaliza aquí antes de enviarlo.
             let mut body = body_without(args, &["lab_id"]);
             // `id` debe ser numérico u16; validar aquí para dar un error claro.
             let vlan_id = req_u64(&body, "id")?;

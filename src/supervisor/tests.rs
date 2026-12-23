@@ -1,10 +1,16 @@
 //! Tests unitarios del supervisor (helpers puros).
+//!
+//! Prueban el parseo de salida de `ip`, la generación de cloud-init, la
+//! validación de discos qcow2 y los cálculos deterministas de la topología
+//! lógica. No levantan laboratorios reales ni tocan la red.
 
 use super::netns::*;
 use super::qemu::*;
 use crate::protocol::*;
 use std::fs;
 
+/// Verifica que el parseo de vecinos normaliza MAC a minúsculas, descarta
+/// duplicados, IPv6 link-local y entradas `FAILED`, y tolera JSON inválido.
 #[test]
 fn parsea_vecinos_arp_sin_duplicados_ni_fallidos() {
     let raw = r#"[
@@ -23,6 +29,8 @@ fn parsea_vecinos_arp_sin_duplicados_ni_fallidos() {
     assert!(parse_neighbor_ips("no-json").is_empty());
 }
 
+/// Comprueba que el perfil `alpine-tiny` genera un seed ISO con usuario
+/// `alpine`, root con contraseña cifrada y sin bloque `chpasswd`.
 #[test]
 fn alpine_tiny_cloud_init_genera_seed_sin_red() {
     let dir = std::env::temp_dir().join(format!("netlab-ci-unit-{}", std::process::id()));
@@ -49,6 +57,8 @@ fn alpine_tiny_cloud_init_genera_seed_sin_red() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Valida que `normalize_cloud_init` normaliza el perfil a minúsculas, exige
+/// contraseña en `alpine-tiny` y rechaza perfiles desconocidos.
 #[test]
 fn normaliza_perfil_y_exige_password_en_alpine_tiny() {
     let mut ok = CloudInit {
@@ -77,6 +87,7 @@ fn normaliza_perfil_y_exige_password_en_alpine_tiny() {
     assert!(normalize_cloud_init(&mut unknown).is_err());
 }
 
+/// Verifica la detección de la firma mágica de un disco qcow2.
 #[test]
 fn valida_firma_qcow2() {
     let dir = std::env::temp_dir().join(format!("netlab-qcow-unit-{}", std::process::id()));
@@ -91,6 +102,9 @@ fn valida_firma_qcow2() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Comprueba los cálculos puros de la topología lógica: índices de NIC,
+/// puertos, nombres deterministas de veth/cable/bridge auxiliar, orden de
+/// backends, puertos automáticos y posición por defecto.
 #[test]
 fn calcula_puertos_y_nombres_deterministas() {
     use super::logical_model::*;

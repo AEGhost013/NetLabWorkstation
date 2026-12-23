@@ -1,6 +1,26 @@
 //! Servidor HTTP/WebSocket (Axum) en loopback: API REST, assets embebidos y
 //! túneles WebSocket ↔ socket Unix.
 //!
+//! # Cómo funciona para quien empieza con Rust/Axum
+//!
+//! - [`run`] / [`run_until`] crean el router (`router`), abren un `TcpListener`
+//!   en `127.0.0.1:<port>` y entregan cada conexión a Axum.
+//! - Un **handler** es una función `async fn` asociada a una ruta. Axum le pasa
+//!   automáticamente los **extractores** declarados en sus parámetros:
+//!   `State(app)` (el estado compartido), `Path(...)` (segmentos `{id}` de la
+//!   URL), `Query(...)` (parámetros `?clave=valor`) y `Json(...)` (cuerpo JSON).
+//! - El estado compartido es `Arc<AppState>`: `Arc` es un contador de
+//!   referencias atómico que permite compartir el mismo estado entre todas las
+//!   peticiones concurrentes sin copiarlo. Dentro, `LabManager`, `Auth` y
+//!   `PluginManager` protegen sus datos mutables con `Mutex`/`RwLock` (o
+//!   equivalentes async) cuando hace falta.
+//! - Los handlers suelen devolver `ApiResult<T>`, un alias de `Result<T,
+//!   ApiError>`. El operador `?` propaga el error hacia arriba y, gracias a la
+//!   implementación de `IntoResponse` de [`ApiError`], Axum lo convierte en una
+//!   respuesta HTTP `{"error": "..."}` con estado 400 o 404.
+//! - Los handlers que devuelven `Response` construyen a mano la respuesta
+//!   (códigos de error concretos, descargas, upgrades a WebSocket, etc.).
+//!
 //! # Seguridad
 //!
 //! - Solo escucha en `127.0.0.1` y rechaza peticiones con cabecera `Host` que
@@ -38,11 +58,21 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+/// Tiempo máximo de espera por defecto para las órdenes que el servidor envía
+/// al supervisor de un laboratorio (crear nodos, VMs, bridges, etc.).
 const ACTION_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// Estado global compartido por todos los handlers.
+///
+/// Axum guarda una copia de `Arc<AppState>` en el router y entrega un clon
+/// barato (solo incrementa el contador de referencias) a cada petición. Los
+/// campos internos ya son seguros para usarse desde varias tareas `async`.
 struct AppState {
+    /// Gestiona laboratorios, ajustes, ISOs y la comunicación con los supervisores.
     manager: Arc<LabManager>,
+    /// Token de sesión y control de caducidad por inactividad.
     auth: Arc<Auth>,
+    /// Descubrimiento, ejecución y cancelación de plugins de integración.
     plugins: Arc<PluginManager>,
 }
 
@@ -50,18 +80,24 @@ struct AppState {
 /// mensaje indica «no encontrado» y 400 en el resto de casos.
 pub struct ApiError(anyhow::Error);
 
+/// Convierte cualquier `anyhow::Error` en [`ApiError`]. Es lo que permite usar
+/// `?` dentro de los handlers sobre errores de otros módulos.
 impl From<anyhow::Error> for ApiError {
     fn from(err: anyhow::Error) -> Self {
         Self(err)
     }
 }
 
+/// Convierte errores de serialización/deserialización JSON en [`ApiError`].
 impl From<serde_json::Error> for ApiError {
     fn from(err: serde_json::Error) -> Self {
         Self(err.into())
     }
 }
 
+/// `IntoResponse` enseña a Axum a transformar un [`ApiError`] en una respuesta
+/// HTTP. El contrato es simple: si el mensaje contiene «no encontrado» se
+/// responde 404; en cualquier otro caso, 400.
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let message = self.0.to_string();
@@ -74,6 +110,8 @@ impl IntoResponse for ApiError {
     }
 }
 
+/// Alias de resultado usado por los handlers de la API: `Ok(valor)` produce una
+/// respuesta correcta y `Err(ApiError)` se convierte en el JSON de error.
 type ApiResult<T> = Result<T, ApiError>;
 
 /// Arranca el servidor HTTP en `127.0.0.1:<port>` y espera hasta recibir
@@ -98,11 +136,15 @@ where
     let state = Arc::new(AppState {
         manager,
         auth,
+        // `Arc::clone` NO copia el manager de plugins: solo clona el puntero
+        // para compartir la misma instancia entre el router y esta función.
         plugins: Arc::clone(&plugins),
     });
 
     let app = router(Arc::clone(&state));
 
+    // Limitar el bind a 127.0.0.1 es la primera barrera de seguridad: la API
+    // nunca queda accesible desde la red local.
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!();
@@ -111,16 +153,29 @@ where
     println!("  Detén con Ctrl+C");
     println!();
 
+    // `axum::serve` devuelve un `Result`; `.with_graceful_shutdown(shutdown)`
+    // deja de aceptar conexiones nuevas cuando el futuro `shutdown` termina y
+    // espera a que las peticiones en curso acaben.
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .await;
+    // Pase lo que pase con el servidor, cancelamos los plugins aún en marcha.
     plugins.shutdown_all();
     result?;
     Ok(())
 }
 
 /// Construye el router con todas las rutas y capas de seguridad.
+///
+/// Las capas (`.layer`) se aplican de fuera hacia dentro en el orden inverso de
+/// declaración: `security_headers` envuelve a `auth_middleware`, que a su vez
+/// envuelve a los handlers. Es decir, toda petición pasa primero por la
+/// comprobación de `Host` y cabeceras, luego por token/CSRF y por último llega
+/// al handler correspondiente.
 fn router(state: Arc<AppState>) -> Router {
+    // Las subidas de discos e ISOs pueden ser muy grandes: se desactiva el
+    // límite global de 1 MiB solo en estas rutas. El streaming de la subida
+    // aplica después su propio límite en bytes (64 GiB / 600 GiB).
     let disk_route = get(download_disk)
         .put(upload_disk)
         .layer(DefaultBodyLimit::disable());
@@ -201,19 +256,28 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/ws/labs/{id}/vms/{name}/serial", get(ws_vm_serial))
         .route("/ws/labs/{id}/vms/{name}/vnc", get(ws_vm_vnc))
         .route("/ws/host/shell", get(ws_host_shell))
+        // Cualquier ruta que no coincida con las anteriores intenta servirse
+        // como asset embebido (JS, CSS, fuentes, etc.).
         .fallback(static_handler)
+        // Límite por defecto de 1 MiB para los cuerpos JSON (las subidas de
+        // disco/ISO lo desactivan ruta por ruta arriba).
         .layer(DefaultBodyLimit::max(1024 * 1024))
+        // Middleware con acceso al estado compartido para validar token/CSRF.
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             auth_middleware,
         ))
+        // Middleware que valida Host y añade CSP/cabeceras de seguridad.
         .layer(middleware::from_fn(security_headers))
+        // Entrega el estado al router; los handlers lo reciben con `State(app)`.
         .with_state(state)
 }
 
 /// Espera a Ctrl+C o SIGTERM para iniciar el cierre ordenado.
 async fn shutdown_signal() {
     // Ctrl+C o SIGTERM (systemctl stop): cierre ordenado de supervisores y QEMU.
+    // `tokio::select!` espera a que el primero de los dos futuros termine; el
+    // otro se cancela automáticamente.
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .expect("instalando manejador de SIGTERM");
     tokio::select! {
@@ -225,6 +289,10 @@ async fn shutdown_signal() {
 /* ---------------- middleware: Host, token y cabeceras ---------------- */
 
 /// `true` si `Host` identifica a loopback (con o sin puerto).
+///
+/// Se compara solo con nombres/IP de la propia máquina; si un navegador llega
+/// con otro `Host` (por ejemplo un dominio que apunta a 127.0.0.1) se rechaza
+/// para evitar ataques de DNS rebinding.
 fn host_allowed(host: &str) -> bool {
     let host = host.trim();
     host == "127.0.0.1"
@@ -236,6 +304,9 @@ fn host_allowed(host: &str) -> bool {
 }
 
 /// `true` si el origen es loopback con esquema http(s) o ws(s).
+///
+/// Se usa como defensa CSRF: un `Origin` de otra web (aunque sea `https://...`
+/// legítimo) no puede invocar la API local.
 fn origin_allowed(origin: &str) -> bool {
     let rest = origin
         .strip_prefix("http://")
@@ -249,6 +320,10 @@ fn origin_allowed(origin: &str) -> bool {
 }
 
 /// Extrae el valor (sin decodificar) de un parámetro de la query string.
+///
+/// Devuelve `None` si el parámetro no está; un parámetro sin `=` se interpreta
+/// con valor vacío. No usa un parser de URL completo porque solo necesitamos
+/// leer `token` y `confirm` de peticiones generadas por nuestra propia UI.
 fn query_param(uri: &axum::http::Uri, key: &str) -> Option<String> {
     let query = uri.query()?;
     for pair in query.split('&') {
@@ -261,6 +336,17 @@ fn query_param(uri: &axum::http::Uri, key: &str) -> Option<String> {
 }
 
 /// Middleware de autenticación y CSRF para `/api/*` (salvo `/api/health`) y `/ws/*`.
+///
+/// Un middleware en Axum recibe la petición (`req`), puede inspeccionarla o
+/// cortarla devolviendo una `Response` de error, o dejarla pasar llamando a
+/// `next.run(req).await`. Aquí se comprueban, en orden:
+/// 1. `Origin`/`Sec-Fetch-Site` (anti-CSRF).
+/// 2. Token de sesión (`x-netlab-token` o `?token=`).
+/// 3. Renovación de sesión solo en métodos mutantes.
+/// 4. Confirmación explícita para el shell del host.
+///
+/// Errores: 401 si falta o caduca el token, 403 si el origen no es válido,
+/// la petición es cross-site o falta `?confirm=host`.
 async fn auth_middleware(
     State(app): State<Arc<AppState>>,
     req: HttpRequest,
@@ -269,6 +355,8 @@ async fn auth_middleware(
     let path = req.uri().path().to_string();
     let protected =
         (path.starts_with("/api/") && path != "/api/health") || path.starts_with("/ws/");
+    // Rutas públicas (assets y health): pasan sin token, pero ya pasaron por
+    // `security_headers` para validar Host y añadir CSP.
     if !protected {
         return next.run(req).await;
     }
@@ -287,6 +375,8 @@ async fn auth_middleware(
                 .into_response();
         }
     }
+    // `Sec-Fetch-Site` lo envían los navegadores modernos y delata peticiones
+    // iniciadas desde otra web, aunque no manden `Origin`.
     if let Some(site) = req
         .headers()
         .get("sec-fetch-site")
@@ -301,6 +391,8 @@ async fn auth_middleware(
         }
     }
 
+    // El token puede viajar en cabecera (API normal) o en la query string
+    // (WebSockets, porque el navegador no permite cabeceras personalizadas).
     let token = req
         .headers()
         .get("x-netlab-token")
@@ -338,10 +430,15 @@ async fn auth_middleware(
             .into_response();
     }
 
+    // Todo comprobado: continuar hacia el handler.
     next.run(req).await
 }
 
 /// Valida el `Host` y añade las cabeceras de seguridad a todas las respuestas.
+///
+/// Se ejecuta para cualquier ruta (incluidas las públicas). El orden importa:
+/// primero se rechaza un `Host` no loopback con 403 y, si pasa, se deja que el
+/// resto de la pila genere la respuesta y se le insertan las cabeceras.
 async fn security_headers(request: HttpRequest, next: Next) -> Response {
     let host = request
         .headers()
@@ -352,26 +449,34 @@ async fn security_headers(request: HttpRequest, next: Next) -> Response {
         return (StatusCode::FORBIDDEN, "Host no permitido").into_response();
     }
 
+    // Se obtiene la respuesta del resto de la cadena y se le añaden cabeceras
+    // antes de devolverla al cliente.
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
+    // CSP: solo scripts del propio servidor (sin inline), sin incrustar la app
+    // en iframes (`frame-ancestors 'none'`) y WebSockets limitados a loopback.
     headers.insert(
         HeaderName::from_static("content-security-policy"),
         HeaderValue::from_static(
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; font-src 'self' data:; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
         ),
     );
+    // Evita que el navegador adivine tipos MIME distintos del declarado.
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
+    // Prohíbe mostrar la respuesta dentro de un frame/iframe.
     headers.insert(
         HeaderName::from_static("x-frame-options"),
         HeaderValue::from_static("DENY"),
     );
+    // No filtrar la URL (que puede llevar el token) como referer.
     headers.insert(
         HeaderName::from_static("referrer-policy"),
         HeaderValue::from_static("no-referrer"),
     );
+    // Respuestas nunca cacheables: pueden contener estado sensible o tokens.
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
@@ -379,10 +484,17 @@ async fn security_headers(request: HttpRequest, next: Next) -> Response {
 /* ---------------- páginas y estáticos ---------------- */
 
 /// Sirve `index.html` inyectando el token de sesión vigente en `__NETLAB_TOKEN__`.
+///
+/// `GET /` y `GET /index.html`. Es pública (no exige token) porque es la página
+/// que entrega el token a la UI; el HTML resultante nunca debe cachearse.
 async fn index_page(State(app): State<Arc<AppState>>) -> Response {
+    // `let ... else` es azúcar para un `match` que devuelve un error si el
+    // patrón no coincide: aquí, si el asset no está embebido, 404.
     let Some(file) = assets::get("index.html") else {
         return (StatusCode::NOT_FOUND, "index.html no embebido").into_response();
     };
+    // Se reemplaza el marcador por el token real en cada petición: así el token
+    // nunca queda grabado en el binario ni en un archivo estático.
     let html =
         String::from_utf8_lossy(&file.data).replace("__NETLAB_TOKEN__", &app.auth.current_token());
     (
@@ -397,6 +509,11 @@ async fn index_page(State(app): State<Arc<AppState>>) -> Response {
 
 /// Sirve el asset embebido correspondiente a la ruta (fallback de `/`).
 /// Rechaza rutas con `..` o vacías para no salir de `assets/`.
+///
+/// `GET /<ruta>` para cualquier asset no mapeado a un handler de API (JS, CSS,
+/// imágenes, librerías vendorizadas). Los assets se consultan en el binario
+/// (`assets::get`), no en el disco, por lo que no hay traversal real, pero se
+/// mantiene la comprobación como defensa en profundidad.
 async fn static_handler(uri: axum::http::Uri) -> Response {
     let raw = uri.path().trim_start_matches('/');
     if raw.is_empty() || raw == "index.html" || raw.contains("..") {
@@ -405,6 +522,8 @@ async fn static_handler(uri: axum::http::Uri) -> Response {
     match assets::get(raw) {
         Some(file) => {
             let mut response = Response::new(file.data.to_vec().into());
+            // Si el MIME no se puede convertir a cabecera válida, se usa un tipo
+            // binario genérico en lugar de fallar la respuesta.
             let content_type = HeaderValue::from_str(&assets::mime(raw))
                 .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
             response
@@ -421,10 +540,19 @@ async fn static_handler(uri: axum::http::Uri) -> Response {
 
 /* ---------------- sistema / ajustes / ISOs ---------------- */
 
+/// `GET /api/health`: comprobación pública de que el servidor responde.
+/// No exige token y devuelve `ok` y la versión del paquete.
 async fn health() -> Json<Value> {
     Json(json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }))
 }
 
+/// `GET /api/preflight`: ejecuta las comprobaciones del entorno (unshare, KVM,
+/// módulos, QEMU...) y devuelve la lista y si todos los requisitos obligatorios
+/// están satisfechos.
+///
+/// `spawn_blocking` mueve el trabajo síncrono (lento y bloqueante) a un hilo
+/// dedicado para no bloquear el runtime async de Tokio; si la tarea falla se
+/// devuelve una lista vacía.
 async fn preflight() -> Json<Value> {
     let checks = tokio::task::spawn_blocking(crate::preflight::run_checks)
         .await
@@ -435,6 +563,8 @@ async fn preflight() -> Json<Value> {
     }))
 }
 
+/// `GET /api/settings`: devuelve el directorio de ISOs configurado y cuántas
+/// ISOs recientes hay. Requiere token (lo valida el middleware).
 async fn get_settings(State(app): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
     let s = app.manager.settings().await;
     Ok(Json(json!({
@@ -443,11 +573,16 @@ async fn get_settings(State(app): State<Arc<AppState>>) -> ApiResult<Json<Value>
     })))
 }
 
+/// Cuerpo JSON de `POST /api/settings`.
 #[derive(Deserialize)]
 struct SettingsBody {
+    /// Nuevo directorio de ISOs; `None` deja el valor sin cambiar.
     iso_dir: Option<String>,
 }
 
+/// `POST /api/settings`: cambia el directorio de ISOs. Mutación: renueva la
+/// sesión y delega la validación/escritura en `LabManager`.
+/// Errores: 400 si el directorio no es válido; 404 si no se encuentra.
 async fn set_settings(
     State(app): State<Arc<AppState>>,
     Json(body): Json<SettingsBody>,
@@ -457,18 +592,23 @@ async fn set_settings(
     Ok(Json(json!({ "iso_dir": s.iso_dir })))
 }
 
+/// `GET /api/isos`: lista las ISOs/imágenes disponibles en el directorio
+/// configurado. La serialización a JSON puede fallar y se propaga con `?`.
 async fn get_isos(State(app): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
     let listing = app.manager.iso_listing().await;
     Ok(Json(serde_json::to_value(listing)?))
 }
 
-/// Extensiones admitidas al subir imágenes al directorio de ISOs.
-/// Límite de tamaño por subida (64 GiB), aplicado mientras se escribe a disco.
+/// Límite de tamaño por subida de ISO/imagen (64 GiB), aplicado mientras se
+/// escribe a disco. La extensión permitida se valida en `iso_upload_name`.
 const ISO_UPLOAD_MAX: u64 = 64 * 1024 * 1024 * 1024;
 
+/// Query string de `POST /api/isos/upload`.
 #[derive(Deserialize)]
 struct IsoUploadQuery {
+    /// Nombre del archivo destino (validado por `iso_upload_name`).
     name: String,
+    /// Si es `true`, reemplaza un archivo existente; por defecto falla.
     #[serde(default)]
     overwrite: bool,
 }
@@ -477,6 +617,8 @@ struct IsoUploadQuery {
 /// `POST /api/isos/upload?name=<archivo>[&overwrite=true]` con el contenido
 /// binario como cuerpo. Se escribe en un temporal `.upload` y se renombra al
 /// terminar; los `.qcow2` deben empezar por la firma QFI\xfb.
+/// Requiere token; si el archivo ya existe hace falta `overwrite=true` y si algo
+/// falla a mitad se elimina el temporal. Límite: [`ISO_UPLOAD_MAX`].
 async fn upload_iso(
     State(app): State<Arc<AppState>>,
     Query(query): Query<IsoUploadQuery>,
@@ -498,17 +640,21 @@ async fn upload_iso(
     let mut file = tokio::fs::File::create(&tmp)
         .await
         .map_err(|e| anyhow::anyhow!("creando temporal en {}: {e}", dir.display()))?;
+    // Streaming: el cuerpo no se carga entero en memoria; se lee por trozos
+    // (`chunk`) y cada trozo se escribe en el archivo temporal conforme llega.
     let mut stream = body.into_data_stream();
     let mut total: u64 = 0;
     let mut header = Vec::new();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| anyhow::anyhow!("subiendo imagen: {e}"))?;
+        // Guardar los 4 primeros bytes para comprobar la firma QFI\xfb si es .qcow2.
         if header.len() < 4 {
             let need = (4 - header.len()).min(chunk.len());
             header.extend_from_slice(&chunk[..need]);
         }
         total += chunk.len() as u64;
         if total > ISO_UPLOAD_MAX {
+            // Cerrar y borrar el temporal para no dejar basura a medias.
             drop(file);
             let _ = tokio::fs::remove_file(&tmp).await;
             return Err(anyhow::anyhow!("la imagen supera el máximo permitido (64 GiB)").into());
@@ -520,11 +666,14 @@ async fn upload_iso(
         }
     }
     file.flush().await.ok();
+    // Cerrar el archivo antes de renombrarlo (especialmente en otros SO).
     drop(file);
     if is_qcow2 && header != b"QFI\xfb" {
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(anyhow::anyhow!("el archivo no es una imagen qcow2 válida").into());
     }
+    // Renombrar al destino final es atómico: si falla, no queda un archivo
+    // parcial con el nombre definitivo.
     if let Err(e) = tokio::fs::rename(&tmp, &target).await {
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(anyhow::anyhow!("guardando {name}: {e}").into());
@@ -538,6 +687,8 @@ async fn upload_iso(
 
 /* ---------------- plugins de integración ---------------- */
 
+/// `GET /api/plugins`: lista los plugins descubiertos y los directorios
+/// registrados donde se buscan.
 async fn list_plugins(State(app): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({
         "plugins": app.plugins.list(),
@@ -545,6 +696,8 @@ async fn list_plugins(State(app): State<Arc<AppState>>) -> Json<Value> {
     }))
 }
 
+/// Objetivo opcional de una ejecución de plugin (`lab`, `interface`, `bridge`
+/// o `vm`). Si falta, se asume el laboratorio completo.
 #[derive(Deserialize)]
 struct PluginTargetBody {
     #[serde(default)]
@@ -588,10 +741,14 @@ fn resolve_plugin_target(
     }
 }
 
+/// Cuerpo JSON de `POST /api/plugins/{id}/run`.
 #[derive(Deserialize)]
 struct RunPluginBody {
+    /// Acción declarada en el manifiesto del plugin.
     action: String,
+    /// Laboratorio sobre el que se ejecuta.
     lab_id: String,
+    /// Objetivo concreto dentro del laboratorio; por defecto, el lab entero.
     #[serde(default)]
     target: Option<PluginTargetBody>,
 }
@@ -605,8 +762,14 @@ fn target_label(kind: &str, name: &str) -> String {
     }
 }
 
-/// Lanza una acción de plugin contra un laboratorio, valida el objetivo y
-/// registra la ejecución en la auditoría del laboratorio.
+/// `POST /api/plugins/{id}/run`: lanza una acción de plugin contra un
+/// laboratorio, valida el objetivo y registra la ejecución en la auditoría del
+/// laboratorio. Mutación: renueva la sesión.
+///
+/// Efectos: arranca un job en `PluginManager` (proceso/plugin fuera del netns)
+/// y envía al supervisor un `Request::Record` de auditoría (si falla el
+/// registro no se aborta la ejecución).
+/// Errores: 400 si `lab_id`/plugin/target no son válidos; 404 si el lab no existe.
 async fn run_plugin(
     State(app): State<Arc<AppState>>,
     Path(plugin_id): Path<String>,
@@ -618,11 +781,14 @@ async fn run_plugin(
         return Err(anyhow::anyhow!("id de plugin inválido").into());
     }
 
+    // El estado real del lab (interfaces, bridges, VMs) se usa para validar que
+    // el objetivo existe antes de arrancar el plugin.
     let runtime = app.manager.lab_runtime(&body.lab_id).await?;
     let state = app.manager.state(&body.lab_id).await?;
 
     let (target_kind, target_name) = resolve_plugin_target(body.target.as_ref(), &state)?;
 
+    // Contexto que recibirá el plugin por stdin/entorno.
     let ctx = JobContext {
         lab_id: runtime.id.clone(),
         lab_name: runtime.name.clone(),
@@ -633,6 +799,8 @@ async fn run_plugin(
     let job = app
         .plugins
         .start_job(&plugin_id, &body.action, &target_kind, &target_name, &ctx)?;
+    // Registro de auditoría best-effort: si el supervisor no responde a tiempo
+    // (`let _ = ...` descarta el error) no se revierte la ejecución ya lanzada.
     let _ = app
         .manager
         .request(
@@ -648,11 +816,14 @@ async fn run_plugin(
     Ok(Json(serde_json::to_value(job)?))
 }
 
+/// Query string de `GET /api/plugins/jobs` (`?lab_id=` opcional).
 #[derive(Deserialize)]
 struct PluginJobsQuery {
     lab_id: Option<String>,
 }
 
+/// `GET /api/plugins/jobs`: lista las ejecuciones de plugins, opcionalmente
+/// filtradas por `lab_id`. Valida el id si viene y devuelve 400 si no es válido.
 async fn list_plugin_jobs(
     State(app): State<Arc<AppState>>,
     Query(query): Query<PluginJobsQuery>,
@@ -672,6 +843,9 @@ fn require_job_id(job_id: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// `GET /api/plugins/jobs/{job_id}`: consulta el estado/resultado de una
+/// ejecución. 400 si el id es inválido; 404 si no existe (`ok_or_else` con `?`
+/// convierte el `None` en `ApiError`).
 async fn get_plugin_job(
     State(app): State<Arc<AppState>>,
     Path(job_id): Path<String>,
@@ -684,6 +858,9 @@ async fn get_plugin_job(
     Ok(Json(serde_json::to_value(job)?))
 }
 
+/// `POST /api/plugins/jobs/{job_id}/cancel`: solicita cancelar una ejecución.
+/// Mutación: renueva la sesión. 400 si el id no es válido; propaga el error del
+/// gestor si la ejecución no existe o ya terminó.
 async fn cancel_plugin_job(
     State(app): State<Arc<AppState>>,
     Path(job_id): Path<String>,
@@ -696,15 +873,21 @@ async fn cancel_plugin_job(
 
 /* ---------------- laboratorios ---------------- */
 
+/// `GET /api/labs`: devuelve el resumen de todos los laboratorios guardados.
 async fn list_labs(State(app): State<Arc<AppState>>) -> Json<Vec<LabSummary>> {
     Json(app.manager.list().await)
 }
 
+/// Cuerpo JSON de `POST /api/labs`.
 #[derive(Deserialize)]
 struct CreateLabBody {
+    /// Nombre visible del nuevo laboratorio.
     name: String,
 }
 
+/// `POST /api/labs`: crea un laboratorio nuevo (su supervisor aún no arranca
+/// hasta que se realizan acciones sobre él). Mutación: renueva la sesión.
+/// Errores: 400 si el nombre es inválido o el lab ya existe.
 async fn create_lab(
     State(app): State<Arc<AppState>>,
     Json(body): Json<CreateLabBody>,
@@ -713,6 +896,10 @@ async fn create_lab(
     Ok(Json(app.manager.create(&body.name).await?))
 }
 
+/// `DELETE /api/labs/{id}`: detiene y elimina un laboratorio del disco.
+/// Mutación: renueva la sesión. Antes de borrar el estado cancela los plugins
+/// que estuvieran ejecutándose sobre ese lab para que no queden procesos vivos.
+/// Errores: 400 si el id no es válido; 404 si el lab no existe.
 async fn delete_lab(
     State(app): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -724,6 +911,8 @@ async fn delete_lab(
     Ok(Json(json!({ "ok": true })))
 }
 
+/// `GET /api/labs/{id}/state`: devuelve el estado actual del lab (interfaces,
+/// bridges, VMs, nodos lógicos, etc.). Solo lectura; no renueva la sesión.
 async fn lab_state(
     State(app): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -732,6 +921,9 @@ async fn lab_state(
     Ok(Json(app.manager.state(&id).await?))
 }
 
+/// `GET /api/labs/{id}/export`: descarga la configuración del laboratorio como
+/// JSON formateado con `Content-Disposition: attachment`. Renueva la sesión
+/// (es una acción explícita del usuario). Errores: 400/404 según el id o lab.
 async fn export_lab(
     State(app): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -740,6 +932,8 @@ async fn export_lab(
     require_id(&id)?;
     let value = app.manager.export_lab(&id).await?;
     let body = serde_json::to_vec_pretty(&value)?;
+    // Se construye la respuesta a mano porque no es JSON plano: se añade la
+    // cabecera de descarga para que el navegador guarde el archivo.
     Ok((
         [
             (
@@ -756,17 +950,26 @@ async fn export_lab(
         .into_response())
 }
 
+/// Cuerpo JSON de `POST /api/labs/import`.
 #[derive(Deserialize)]
 struct ImportBody {
+    /// Nombre opcional para el lab importado; si falta o está vacío se usa uno
+    /// genérico.
     name: Option<String>,
+    /// Configuración exportada previamente.
     config: LabConfig,
 }
 
+/// `POST /api/labs/import`: crea un laboratorio a partir de una configuración
+/// importada. Mutación: renueva la sesión. Devuelve el resumen y los avisos de
+/// elementos que no se pudieron recrear.
 async fn import_lab(
     State(app): State<Arc<AppState>>,
     Json(body): Json<ImportBody>,
 ) -> ApiResult<Json<Value>> {
     app.auth.touch();
+    // `filter` + `unwrap_or_else`: si el nombre existe pero es solo espacios,
+    // se descarta y se aplica el valor por defecto.
     let name = body
         .name
         .filter(|s| !s.trim().is_empty())
@@ -788,6 +991,8 @@ fn require_id(id: &str) -> Result<(), ApiError> {
 
 /* ---------------- instantáneas de topología y uplink ---------------- */
 
+/// `GET /api/labs/{id}/topology-snapshots`: lista las instantáneas guardadas
+/// de la topología del lab. Primero comprueba que el lab existe (`lab_dir`).
 async fn list_topology_snapshots(
     State(app): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -798,11 +1003,15 @@ async fn list_topology_snapshots(
     Ok(Json(json!({ "snapshots": snaps })))
 }
 
+/// Cuerpo JSON para guardar una instantánea de topología.
 #[derive(Deserialize)]
 struct TopologySnapBody {
+    /// Nombre de la instantánea (se valida en el manager).
     name: String,
 }
 
+/// `POST /api/labs/{id}/topology-snapshots`: guarda una instantánea con nombre
+/// de la topología actual. Mutación: renueva la sesión.
 async fn save_topology_snapshot(
     State(app): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -814,6 +1023,9 @@ async fn save_topology_snapshot(
     Ok(Json(serde_json::to_value(snap)?))
 }
 
+/// `POST /api/labs/{id}/topology-snapshots/{name}/restore`: restaura una
+/// instantánea de topología. Mutación: renueva la sesión. Devuelve el resumen
+/// del lab y avisos de la restauración.
 async fn restore_topology_snapshot(
     State(app): State<Arc<AppState>>,
     Path((id, name)): Path<(String, String)>,
@@ -824,16 +1036,24 @@ async fn restore_topology_snapshot(
     Ok(Json(json!({ "lab": summary, "warnings": warnings })))
 }
 
+/// Cuerpo JSON de `POST /api/labs/{id}/uplink`.
 #[derive(Deserialize)]
 struct UplinkBody {
+    /// Activa NAT en modo L3 (`false` por defecto).
     #[serde(default)]
     nat: bool,
+    /// Interfaz del host que se usará como salida; si falta se elige una.
     host_if: Option<String>,
     /// Modo L2 (por defecto se conserva el flujo L3 histórico).
     #[serde(default)]
     l2: bool,
 }
 
+/// `POST /api/labs/{id}/uplink`: configura el uplink autorizado del lab (L3 con
+/// NAT opcional o L2). Requiere autorización explícita del usuario en la UI.
+/// Mutación: renueva la sesión y registra el resultado (éxito o error) en la
+/// auditoría del lab mediante `Request::Record`.
+/// Efectos: invoca el helper root `uplink-helper` a través del manager.
 async fn create_uplink(
     State(app): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -842,6 +1062,9 @@ async fn create_uplink(
     app.auth.touch();
     require_id(&id)?;
     let nat = body.nat;
+    // Tanto el éxito como el fallo del uplink se anotan en la auditoría del
+    // laboratorio antes de responder al cliente. El `Request::Record` es
+    // best-effort: si el supervisor no contesta en 4 s, se ignora su error.
     match app.manager.uplink(&id, nat, body.host_if, body.l2).await {
         Ok(detail) => {
             let _ = app
@@ -871,6 +1094,7 @@ async fn create_uplink(
                     Duration::from_secs(4),
                 )
                 .await;
+            // `.into()` convierte `anyhow::Error` en `ApiError` para `ApiResult`.
             Err(err.into())
         }
     }
@@ -878,6 +1102,9 @@ async fn create_uplink(
 
 /* ---------------- topología lógica, cables y routers ---------------- */
 
+/// `POST /api/labs/{id}/nodes`: crea un nodo lógico (host/router) en la
+/// topología. Envía la orden al supervisor RPC del lab con [`ACTION_TIMEOUT`].
+/// Errores: 400 si el id o la petición no son válidos.
 async fn create_node(
     State(app): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -891,6 +1118,7 @@ async fn create_node(
     Ok(Json(value))
 }
 
+/// `DELETE /api/labs/{id}/nodes/{node}`: elimina un nodo lógico.
 async fn delete_node(
     State(app): State<Arc<AppState>>,
     Path((id, node)): Path<(String, String)>,
@@ -903,6 +1131,7 @@ async fn delete_node(
     Ok(Json(value))
 }
 
+/// `POST /api/labs/{id}/nodes/{node}/ports`: añade un puerto al nodo.
 async fn add_node_port(
     State(app): State<Arc<AppState>>,
     Path((id, node)): Path<(String, String)>,
@@ -915,6 +1144,8 @@ async fn add_node_port(
     Ok(Json(value))
 }
 
+/// `DELETE /api/labs/{id}/nodes/{node}/ports/{port}`: elimina un puerto del
+/// nodo. El `Path` extrae los tres segmentos de la URL en una tupla.
 async fn delete_node_port(
     State(app): State<Arc<AppState>>,
     Path((id, node, port)): Path<(String, String, String)>,
@@ -927,13 +1158,18 @@ async fn delete_node_port(
     Ok(Json(value))
 }
 
+/// Cuerpo JSON de `POST /api/labs/{id}/nodes/{node}/config`.
 #[derive(Deserialize)]
 struct RouterConfigBody {
+    /// Configuración del router netns.
     config: RouterConfig,
+    /// Puertos adicionales del router; si falta, lista vacía.
     #[serde(default)]
     ports: Vec<RouterPortConfig>,
 }
 
+/// `POST /api/labs/{id}/nodes/{node}/config`: configura un router netns
+/// (direccionamiento, puertos, etc.) a través del supervisor del lab.
 async fn configure_router(
     State(app): State<Arc<AppState>>,
     Path((id, node)): Path<(String, String)>,
@@ -955,12 +1191,14 @@ async fn configure_router(
     Ok(Json(value))
 }
 
+/// Cuerpo JSON de `POST /api/labs/{id}/cables` (dos extremos del cable).
 #[derive(Deserialize)]
 struct CableBody {
     a: CableEndpoint,
     b: CableEndpoint,
 }
 
+/// `POST /api/labs/{id}/cables`: conecta dos puertos con un cable lógico.
 async fn connect_cable(
     State(app): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -981,6 +1219,7 @@ async fn connect_cable(
     Ok(Json(value))
 }
 
+/// `DELETE /api/labs/{id}/cables/{cable}`: desconecta un cable lógico.
 async fn disconnect_cable(
     State(app): State<Arc<AppState>>,
     Path((id, cable)): Path<(String, String)>,
@@ -993,12 +1232,17 @@ async fn disconnect_cable(
     Ok(Json(value))
 }
 
+/// Cuerpo JSON de `POST /api/labs/{id}/layout` (posiciones de nodos por vista).
 #[derive(Deserialize)]
 struct LayoutBody {
+    /// Vista de la topología (`logical`, `physical`, etc.).
     view: String,
+    /// Posiciones por id de nodo.
     positions: HashMap<String, Position>,
 }
 
+/// `POST /api/labs/{id}/layout`: guarda las posiciones de los nodos en una
+/// vista. Usa 10 s de timeout porque puede mover muchos elementos.
 async fn set_layout(
     State(app): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -1019,11 +1263,15 @@ async fn set_layout(
     Ok(Json(value))
 }
 
+/// Cuerpo JSON de `POST /api/labs/{id}/interfaces/{iface}/master`.
 #[derive(Deserialize)]
 struct MasterBody {
+    /// Bridge maestro (`None` quita el maestro actual).
     master: Option<String>,
 }
 
+/// `POST /api/labs/{id}/interfaces/{iface}/master`: asigna o quita el bridge
+/// maestro de una interfaz del laboratorio.
 async fn set_interface_master(
     State(app): State<Arc<AppState>>,
     Path((id, iface)): Path<(String, String)>,
@@ -1046,11 +1294,13 @@ async fn set_interface_master(
 
 /* ---------------- bridges, veth, VLANs ---------------- */
 
+/// Cuerpo JSON genérico `{ "name": "..." }` usado en varias rutas.
 #[derive(Deserialize)]
 struct NameBody {
     name: String,
 }
 
+/// `POST /api/labs/{id}/bridges`: crea un bridge Linux dentro del netns del lab.
 async fn add_bridge(
     State(app): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -1064,6 +1314,7 @@ async fn add_bridge(
     Ok(Json(value))
 }
 
+/// `DELETE /api/labs/{id}/bridges/{name}`: elimina un bridge del laboratorio.
 async fn delete_bridge(
     State(app): State<Arc<AppState>>,
     Path((id, name)): Path<(String, String)>,
@@ -1076,12 +1327,14 @@ async fn delete_bridge(
     Ok(Json(value))
 }
 
+/// Cuerpo JSON de `POST /api/labs/{id}/links` (par veth `name`/`peer`).
 #[derive(Deserialize)]
 struct LinkBody {
     name: String,
     peer: String,
 }
 
+/// `POST /api/labs/{id}/links`: crea un enlace veth en el netns del lab.
 async fn add_link(
     State(app): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -1102,6 +1355,7 @@ async fn add_link(
     Ok(Json(value))
 }
 
+/// `DELETE /api/labs/{id}/links/{name}`: elimina un enlace veth del lab.
 async fn delete_link(
     State(app): State<Arc<AppState>>,
     Path((id, name)): Path<(String, String)>,
@@ -1114,13 +1368,18 @@ async fn delete_link(
     Ok(Json(value))
 }
 
+/// Cuerpo JSON de `POST /api/labs/{id}/vlans`.
 #[derive(Deserialize)]
 struct VlanBody {
+    /// Interfaz padre sobre la que se crea la VLAN.
     parent: String,
+    /// VLAN id 802.1Q (1–4094).
     id: u16,
+    /// Nombre opcional de la interfaz VLAN.
     name: Option<String>,
 }
 
+/// `POST /api/labs/{id}/vlans`: crea una subinterfaz VLAN 802.1Q.
 async fn add_vlan(
     State(app): State<Arc<AppState>>,
     Path(lab): Path<String>,
@@ -1144,6 +1403,9 @@ async fn add_vlan(
 
 /* ---------------- VMs ---------------- */
 
+/// `POST /api/labs/{id}/vms`: añade una VM al lab. Tras crearla, si tiene ISO,
+/// la recuerda en la lista de ISOs recientes. El `iso` se clona antes de mover
+/// `spec` a la petición para poder usarlo después.
 async fn add_vm(
     State(app): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -1172,6 +1434,7 @@ async fn add_vm(
     Ok(Json(value))
 }
 
+/// `POST /api/labs/{id}/vms/{name}/start`: arranca una VM (lanza QEMU/KVM).
 async fn start_vm(
     State(app): State<Arc<AppState>>,
     Path((id, name)): Path<(String, String)>,
@@ -1184,12 +1447,15 @@ async fn start_vm(
     Ok(Json(value))
 }
 
+/// Cuerpo JSON opcional de `POST /api/labs/{id}/vms/{name}/stop`.
 #[derive(Deserialize, Default)]
 struct StopBody {
+    /// `true` fuerza la parada (kill) en vez de un apagado ordenado.
     #[serde(default)]
     force: bool,
 }
 
+/// `POST /api/labs/{id}/vms/{name}/stop`: detiene una VM; `force` fuerza el kill.
 async fn stop_vm(
     State(app): State<Arc<AppState>>,
     Path((id, name)): Path<(String, String)>,
@@ -1210,13 +1476,17 @@ async fn stop_vm(
     Ok(Json(value))
 }
 
+/// Cuerpo JSON de `POST /api/labs/{id}/vms/{name}/attach`.
 #[derive(Deserialize)]
 struct AttachBody {
+    /// Bridge al que se conecta la interfaz de la VM.
     bridge: String,
+    /// Índice de NIC (por defecto 0).
     #[serde(default)]
     nic: usize,
 }
 
+/// `POST /api/labs/{id}/vms/{name}/attach`: conecta una NIC de la VM a un bridge.
 async fn attach_vm(
     State(app): State<Arc<AppState>>,
     Path((id, name)): Path<(String, String)>,
@@ -1238,11 +1508,14 @@ async fn attach_vm(
     Ok(Json(value))
 }
 
+/// Cuerpo JSON de `POST /api/labs/{id}/vms/{name}/iso` (`iso: null` lo quita).
 #[derive(Deserialize)]
 struct IsoBody {
     iso: Option<String>,
 }
 
+/// `POST /api/labs/{id}/vms/{name}/iso`: cambia o quita la ISO de una VM.
+/// Si se asigna una ISO no vacía, la recuerda como reciente.
 async fn set_vm_iso(
     State(app): State<Arc<AppState>>,
     Path((id, name)): Path<(String, String)>,
@@ -1273,11 +1546,15 @@ async fn set_vm_iso(
     Ok(Json(value))
 }
 
+/// Query string de `DELETE /api/labs/{id}/vms/{name}`.
 #[derive(Deserialize)]
 struct DeleteVmQuery {
+    /// Si es `true`, conserva el disco qcow2 al borrar la VM.
     keep_disk: Option<bool>,
 }
 
+/// `DELETE /api/labs/{id}/vms/{name}`: elimina una VM; por defecto borra su
+/// disco salvo `?keep_disk=true`. Errores si la VM está arrancada o no existe.
 async fn delete_vm(
     State(app): State<Arc<AppState>>,
     Path((id, name)): Path<(String, String)>,
@@ -1298,11 +1575,16 @@ async fn delete_vm(
     Ok(Json(value))
 }
 
+/// Query string de `GET /api/labs/{id}/vms/{name}/serial`.
 #[derive(Deserialize)]
 struct SerialQuery {
+    /// Número de bytes finales del buffer serial a devolver.
     tail: Option<usize>,
 }
 
+/// `GET /api/labs/{id}/vms/{name}/serial`: devuelve las últimas líneas de la
+/// consola serial como `text/plain`. `tail` se limita a un rango seguro
+/// (1 024–200 000) para no volcar una salida enorme.
 async fn vm_serial(
     State(app): State<Arc<AppState>>,
     Path((id, name)): Path<(String, String)>,
@@ -1316,6 +1598,8 @@ async fn vm_serial(
 
 /* ---------------- snapshots de VM ---------------- */
 
+/// `GET /api/labs/{id}/vms/{name}/snapshots`: lista las instantáneas internas
+/// de la VM (snapshots de qcow2).
 async fn list_snapshots(
     State(app): State<Arc<AppState>>,
     Path((id, name)): Path<(String, String)>,
@@ -1328,11 +1612,14 @@ async fn list_snapshots(
     Ok(Json(value))
 }
 
+/// Cuerpo JSON de `POST /api/labs/{id}/vms/{name}/snapshots`.
 #[derive(Deserialize)]
 struct SnapBody {
     name: String,
 }
 
+/// `POST /api/labs/{id}/vms/{name}/snapshots`: crea una instantánea de la VM.
+/// Usa 40 s de timeout porque QEMU puede tardar en volcar el estado del disco.
 async fn create_snapshot(
     State(app): State<Arc<AppState>>,
     Path((id, vm)): Path<(String, String)>,
@@ -1353,6 +1640,8 @@ async fn create_snapshot(
     Ok(Json(value))
 }
 
+/// `POST /api/labs/{id}/vms/{name}/snapshots/{snap}/restore`: restaura una
+/// instantánea de la VM (timeout ampliado de 40 s).
 async fn restore_snapshot(
     State(app): State<Arc<AppState>>,
     Path((id, vm, snap)): Path<(String, String, String)>,
@@ -1372,6 +1661,8 @@ async fn restore_snapshot(
     Ok(Json(value))
 }
 
+/// `DELETE /api/labs/{id}/vms/{name}/snapshots/{snap}`: elimina una
+/// instantánea de la VM.
 async fn delete_snapshot(
     State(app): State<Arc<AppState>>,
     Path((id, vm, snap)): Path<(String, String, String)>,
@@ -1393,6 +1684,9 @@ async fn delete_snapshot(
 
 /* ---------------- backup de disco (qcow2) ---------------- */
 
+/// Comprueba el nombre de VM y devuelve la ruta de su disco `disk.qcow2`.
+/// Se usa en descarga y subida; este helper centraliza la validación contra
+/// traversal de rutas (`valid_vm_name`) y comprueba que el archivo existe.
 async fn disk_of(app: &AppState, id: &str, name: &str) -> Result<PathBuf, ApiError> {
     if !valid_vm_name(name) {
         return Err(anyhow::anyhow!("nombre de VM inválido").into());
@@ -1405,6 +1699,10 @@ async fn disk_of(app: &AppState, id: &str, name: &str) -> Result<PathBuf, ApiErr
     Ok(path)
 }
 
+/// `GET /api/labs/{id}/vms/{name}/disk`: descarga el disco qcow2 de una VM como
+/// adjunto binario. Solo se permite con la VM detenida para evitar leer un
+/// disco en uso; busca la VM en el estado real para comprobar su estado.
+/// Errores: 400/404 si la VM no existe o no tiene disco; si está arrancada.
 async fn download_disk(
     State(app): State<Arc<AppState>>,
     Path((id, name)): Path<(String, String)>,
@@ -1436,6 +1734,13 @@ async fn download_disk(
         .into_response())
 }
 
+/// `PUT /api/labs/{id}/vms/{name}/disk`: reemplaza el disco qcow2 de una VM con
+/// el cuerpo binario recibido (streaming, límite 600 GiB). Exige la VM detenida.
+///
+/// Efectos: escribe en un temporal `.qcow2.upload`, valida la firma `QFI\xfb`
+/// y solo entonces lo renombra sobre el disco real; en cualquier error borra el
+/// temporal. Errores: 400/404 si el nombre/VM no es válido o no existe; si la
+/// VM está arrancada o el archivo no es qcow2.
 async fn upload_disk(
     State(app): State<Arc<AppState>>,
     Path((id, name)): Path<(String, String)>,
@@ -1460,12 +1765,15 @@ async fn upload_disk(
     let mut file = tokio::fs::File::create(&tmp)
         .await
         .map_err(|e| anyhow::anyhow!("creando temporal: {e}"))?;
+    // Igual que en `upload_iso`: se escribe por streaming sin cargar todo en RAM.
     let mut stream = body.into_data_stream();
     let mut total: u64 = 0;
     let mut header = Vec::new();
+    // Límite propio de esta ruta (el límite global de Axum está desactivado).
     let max: u64 = 600 * 1024 * 1024 * 1024;
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| anyhow::anyhow!("subiendo disco: {e}"))?;
+        // Guardar los primeros 4 bytes para validar la cabecera qcow2 al final.
         if header.len() < 4 && chunk.len() >= 4 - header.len() {
             let need = 4 - header.len();
             header.extend_from_slice(&chunk[..need.min(chunk.len())]);
@@ -1496,23 +1804,35 @@ async fn upload_disk(
 /* ---------------- WebSockets ---------------- */
 
 /// WebSocket del shell interactivo dentro del netns del laboratorio.
+///
+/// `WebSocketUpgrade` es un extractor especial de Axum: si la petición trae las
+/// cabeceras de upgrade, `on_upgrade` negocia la conexión y ejecuta el cierre
+/// asíncrono con el `WebSocket` ya establecido. Antes del upgrade se comprueba
+/// que el lab exista; si no, se responde 404 sin abrir el WebSocket.
 async fn ws_lab_shell(
     ws: WebSocketUpgrade,
     State(app): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Response {
+    // Se ignora el error de validación aquí; si el id no sirve, `lab_dir`
+    // fallará y devolverá 404.
     require_id(&id).ok();
     app.auth.touch();
     let dir = match app.manager.lab_dir(&id).await {
         Ok(d) => d,
         Err(err) => return (StatusCode::NOT_FOUND, err.to_string()).into_response(),
     };
+    // `move` transfiere `dir` y el `Arc<AppState>` (clon barato) al futuro que
+    // se ejecutará cuando el upgrade se complete.
     ws.on_upgrade(move |socket| async move {
         bridge_unix(socket, dir.join("shell.sock"), app).await;
     })
 }
 
 /// WebSocket del shell interactivo dentro del netns de un router.
+///
+/// Errores: 400 si id/nombre son inválidos, 404 si el lab no existe, 409 si el
+/// socket del router no está disponible (router no arrancado).
 async fn ws_router_shell(
     ws: WebSocketUpgrade,
     State(app): State<Arc<AppState>>,
@@ -1526,6 +1846,7 @@ async fn ws_router_shell(
         Ok(d) => d,
         Err(err) => return (StatusCode::NOT_FOUND, err.to_string()).into_response(),
     };
+    // `safe_component` evita que el nombre del router salga de `routers/`.
     let sock = dir.join("routers").join(&name).join("shell.sock");
     if !sock.exists() {
         return (
@@ -1540,6 +1861,7 @@ async fn ws_router_shell(
 }
 
 /// WebSocket de la consola serial de una VM (socket `term.sock` del supervisor).
+/// Errores: 400 parámetros inválidos, 404 lab inexistente, 409 VM no arrancada.
 async fn ws_vm_serial(
     ws: WebSocketUpgrade,
     State(app): State<Arc<AppState>>,
@@ -1567,6 +1889,7 @@ async fn ws_vm_serial(
 }
 
 /// WebSocket de la pantalla VNC de una VM (socket `vnc.sock` de QEMU).
+/// Errores: 400 parámetros inválidos, 404 lab inexistente, 409 VM no arrancada.
 async fn ws_vm_vnc(
     ws: WebSocketUpgrade,
     State(app): State<Arc<AppState>>,
@@ -1594,6 +1917,8 @@ async fn ws_vm_vnc(
 }
 
 /// WebSocket del shell del host; el middleware ya exigió `?confirm=host`.
+/// Este handler no habla con ningún supervisor: lanza directamente un PTY y un
+/// shell `bash` en la máquina host, fuera del netns del laboratorio.
 async fn ws_host_shell(ws: WebSocketUpgrade, State(app): State<Arc<AppState>>) -> Response {
     app.auth.touch();
     ws.on_upgrade(move |socket| async move {
@@ -1602,6 +1927,13 @@ async fn ws_host_shell(ws: WebSocketUpgrade, State(app): State<Arc<AppState>>) -
 }
 
 /// Puente bidireccional WebSocket ↔ socket Unix (shell del lab, serial, VNC).
+///
+/// Hay dos flujos de datos independientes: salida del socket Unix → frames
+/// binarios al navegador, y frames de texto/binarios del navegador → socket
+/// Unix. `tokio::select!` espera el evento que llegue antes en cada vuelta del
+/// bucle; así no se bloquea un sentido mientras se espera al otro. Cada mensaje
+/// del usuario renueva la sesión (`touch`). Al terminar se envía un frame de
+/// cierre al navegador.
 async fn bridge_unix(mut ws: WebSocket, path: PathBuf, app: Arc<AppState>) {
     let stream = match tokio::net::UnixStream::connect(&path).await {
         Ok(s) => s,
@@ -1615,6 +1947,8 @@ async fn bridge_unix(mut ws: WebSocket, path: PathBuf, app: Arc<AppState>) {
             return;
         }
     };
+    // `into_split`/`split` permiten leer y escribir en paralelo en mitades
+    // independientes (el socket Unix y el WebSocket).
     let (mut rd, mut wr) = stream.into_split();
     let (mut ws_tx, mut ws_rx) = ws.split();
     let mut buf = vec![0u8; 16384];
@@ -1642,6 +1976,7 @@ async fn bridge_unix(mut ws: WebSocket, path: PathBuf, app: Arc<AppState>) {
                         app.auth.touch();
                     }
                     Some(Ok(Message::Close(_))) | None => break,
+                    // Ping/Pong y otros frames de control no se reenvían.
                     Some(Ok(_)) => {}
                     Some(Err(_)) => break,
                 }
@@ -1653,8 +1988,14 @@ async fn bridge_unix(mut ws: WebSocket, path: PathBuf, app: Arc<AppState>) {
 
 /// Terminal interactiva en el HOST (fuera del aislamiento), solo tras
 /// confirmación explícita en la UI y con token válido.
+///
+/// Efectos: lanza un shell `bash` con PTY en el host (no en el netns de ningún
+/// lab), reenvía la E/S entre el PTY y el WebSocket y, al cerrar, manda SIGHUP
+/// al proceso y lo mata si no termina en 800 ms.
 async fn host_shell_session(mut ws: WebSocket, app: Arc<AppState>) {
     use std::io::{Read as _, Write as _};
+    // El entorno y el cwd se preparan en el hilo bloqueante; `spawn_blocking`
+    // es necesario porque abrir un PTY usa llamadas síncronas del sistema.
     let env = crate::pty::shell_env("host:\\w\\$ ");
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     let spawn = tokio::task::spawn_blocking(move || {
@@ -1666,6 +2007,8 @@ async fn host_shell_session(mut ws: WebSocket, app: Arc<AppState>) {
         )
     })
     .await;
+    // `spawn` es un `Result<Result<Pty, Error>, JoinError>`: el exterior indica
+    // si el hilo bloqueante terminó bien y el interior si el shell arrancó.
     let pty = match spawn {
         Ok(Ok(p)) => p,
         Ok(Err(err)) => {
@@ -1686,12 +2029,17 @@ async fn host_shell_session(mut ws: WebSocket, app: Arc<AppState>) {
         .await
         .is_err()
     {
+        // Si el cliente se fue antes de recibir el banner no queda nadie que
+        // lea la salida: matar el shell para no dejar un proceso huérfano.
+        // `unsafe` es necesario para llamar a la función C `kill` de libc.
         unsafe {
             libc::kill(pid, libc::SIGKILL);
         }
         return;
     }
 
+    // Dos clones del extremo maestro del PTY: uno para leer (salida) y otro
+    // para escribir (entrada). El esclavo lo usa el shell hijo.
     let mut reader = match pty.master.try_clone() {
         Ok(f) => f,
         Err(_) => return,
@@ -1702,6 +2050,9 @@ async fn host_shell_session(mut ws: WebSocket, app: Arc<AppState>) {
     };
     let mut child = pty.child;
 
+    // Las lecturas/escrituras del PTY son bloqueantes y no existía un wrapper
+    // async: se usan hilos OS + canales `mpsc` para conectar con el runtime
+    // async. Los canales tienen capacidad 64 para aplicar contrapresión.
     let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
@@ -1713,6 +2064,7 @@ async fn host_shell_session(mut ws: WebSocket, app: Arc<AppState>) {
                         break;
                     }
                 }
+                // EINTR: interrupción por señal, reintentar la lectura.
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             }
@@ -1755,8 +2107,11 @@ async fn host_shell_session(mut ws: WebSocket, app: Arc<AppState>) {
             }
         }
     }
+    // Cerrar `in_tx` hace que el hilo escritor reciba `None` y termine.
     drop(in_tx);
     let _ = ws_tx.send(Message::Close(None)).await;
+    // Apagado del shell: SIGHUP y espera acotada; si no muere en 800 ms se
+    // fuerza con `child.kill()` (SIGKILL) y se recoge con `wait()`.
     let _ = tokio::task::spawn_blocking(move || {
         unsafe {
             libc::kill(pid, libc::SIGHUP);

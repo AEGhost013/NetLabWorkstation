@@ -9,6 +9,19 @@
 //! archivo de token y reintenta una sola vez. Las funciones de alto nivel
 //! devuelven `Result<_, String>` con mensajes en español listos para mostrar
 //! o devolver al agente.
+//!
+//! # Conceptos de Rust usados aquí
+//!
+//! - `Result<T, E>` representa una operación que puede fallar. El operador `?`
+//!   desempaqueta el `Ok` y, si es `Err`, devuelve ese error al llamador
+//!   (si el tipo de error coincide o puede convertirse con `From`).
+//! - `Arc<Mutex<String>>` comparte el token en memoria entre hilos: `Arc`
+//!   permite tener varias copias del mismo dato y `Mutex` garantiza que solo
+//!   un hilo lo lea o modifique a la vez.
+//! - Los métodos `upload_*` y `download_disk_file` mueven los bytes como
+//!   flujo (`File`/`Read`), sin cargar el archivo completo en RAM.
+//! - Los errores HTTP se normalizan a `Err("status|mensaje")` en las funciones
+//!   internas para poder distinguir un 401 de otros fallos y reintentar.
 
 use crate::protocol::*;
 use serde::de::DeserializeOwned;
@@ -64,9 +77,15 @@ pub struct SnapshotsResponse {
 /// Cliente clonable y seguro entre hilos para la API local.
 #[derive(Clone)]
 pub struct ApiClient {
+    /// URL base sin barra final, por ejemplo `http://127.0.0.1:8787`.
     base: String,
+    /// Ruta al archivo de sesión desde donde se relee el token tras un 401.
     token_path: PathBuf,
+    /// Token vigente compartido entre clones e hilos. Se protege con
+    /// `Arc<Mutex<..>>` porque `ApiClient` se clona y usa desde varios hilos.
     token: Arc<Mutex<String>>,
+    /// Agente HTTP de `ureq` con timeouts propios; reutilizarlo permite
+    /// mantener conexiones y centralizar los límites de espera.
     agent: ureq::Agent,
 }
 
@@ -84,6 +103,9 @@ impl ApiClient {
         Self::with_token(base, token_path, String::new())
     }
 
+    /// Construye el agente HTTP con timeouts acotados: conectar (3 s) es una
+    /// operación a `127.0.0.1`; leer y escribir (45 s) cubren respuestas lentas
+    /// o transferencias grandes sin colgar la UI indefinidamente.
     fn with_token(base: impl Into<String>, token_path: PathBuf, token: String) -> Self {
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(3))
@@ -104,6 +126,7 @@ impl ApiClient {
     }
 
     /// Token vigente en memoria (para abrir WebSockets con `?token=`).
+    /// Si el mutex quedó envenenado por un pánico previo, devuelve vacío.
     pub fn token(&self) -> String {
         self.token.lock().map(|t| t.clone()).unwrap_or_default()
     }
@@ -139,6 +162,8 @@ impl ApiClient {
     }
 
     /// Token vigente leído de disco (útil tras un 401 o para reconectar).
+    /// Actualiza la copia compartida en memoria solo si el mutex se puede
+    /// bloquear; el token recién leído es el que se devuelve igualmente.
     fn reload_token(&self) -> Result<String, String> {
         let token = read_token(&self.token_path)?;
         if let Ok(mut guard) = self.token.lock() {
@@ -149,6 +174,11 @@ impl ApiClient {
 
     /// Envía una petición HTTP y devuelve `(status, JSON)` sea cual sea el
     /// código; solo los fallos de transporte o de token son `Err`.
+    ///
+    /// `ureq` trata los códigos 4xx/5xx como `Error::Status`, así que aquí se
+    /// recuperan como respuesta normal para que el llamador decida. Solo
+    /// `Error::Transport` (conexión rechazada, timeout, etc.) se convierte en
+    /// `Err`. Si el cuerpo no es JSON válido se conserva como texto.
     fn send_once(
         &self,
         method: &str,
@@ -167,6 +197,8 @@ impl ApiClient {
                 .send_json(value.clone()),
             None => req.call(),
         };
+        // `ureq::Error::Status` trae el código y la respuesta; se tratan igual
+        // que una respuesta 2xx para no perder el cuerpo de error de la API.
         let (status, resp) = match result {
             Ok(resp) => (resp.status(), resp),
             Err(ureq::Error::Status(code, resp)) => (code, resp),
@@ -185,6 +217,7 @@ impl ApiClient {
 
     /// Ejecuta una petición con el token indicado y convierte los códigos no
     /// 2xx en `Err("status|mensaje")` (contrato interno del cliente).
+    /// El mensaje se toma del campo JSON `error` del backend si existe.
     fn request_once(
         &self,
         method: &str,
@@ -216,6 +249,8 @@ impl ApiClient {
     ) -> Result<(u16, Value), String> {
         let token = self.ensure_token()?;
         let (status, value) = self.send_once(method, path, body, &token)?;
+        // Solo reintenta si el backend respondió 401 y el token en disco de
+        // verdad cambió (no tiene sentido repetir con el mismo token).
         if status == 401 {
             let fresh = self.reload_token()?;
             if fresh != token {
@@ -226,6 +261,9 @@ impl ApiClient {
     }
 
     /// Petición con autenticación, recarga de token y errores legibles.
+    /// Si el primer intento recibe un 401, relee el token del disco y reintenta
+    /// una sola vez cuando éste haya cambiado; si sigue fallando, devuelve un
+    /// mensaje que sugiere pulsar «Reconectar».
     pub fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
         let token = self.ensure_token()?;
         match self.request_once(method, path, body, &token) {
@@ -250,6 +288,8 @@ impl ApiClient {
     }
 
     /// `GET` con deserialización tipada.
+    /// `T` debe implementar `DeserializeOwned` (se puede construir desde JSON
+    /// sin referencias prestadas) y aquí se convierte el `Value` en `T`.
     pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
         let value = self.request("GET", path, None)?;
         serde_json::from_value(value).map_err(|e| format!("respuesta inesperada de {path}: {e}"))
@@ -272,6 +312,9 @@ impl ApiClient {
     }
 
     /* ---------------- atajos de la API ---------------- */
+    // Métodos finos que construyen la ruta y el cuerpo JSON de cada endpoint.
+    // Todos los segmentos dinámicos se codifican con `enc` para evitar que un
+    // id o nombre con `/`, `?` o espacios altere la URL.
 
     pub fn list_labs(&self) -> Result<Vec<LabSummary>, String> {
         self.get("/api/labs")
@@ -588,6 +631,8 @@ impl ApiClient {
     /// Sube un archivo local al directorio de ISOs configurado (`POST /api/isos/upload`).
     /// El cuerpo se envía en streaming desde disco para no cargar la imagen en memoria.
     pub fn upload_iso_file(&self, source: &Path, overwrite: bool) -> Result<Value, String> {
+        // El nombre del archivo viaja como query (`name=`), no se deriva ninguna
+        // ruta del servidor a partir de la ruta local completa.
         let name = source
             .file_name()
             .and_then(|n| n.to_str())
@@ -609,12 +654,23 @@ impl ApiClient {
 
     /// Descarga el disco qcow2 de una VM a `target` (`GET .../disk?token=`).
     /// Escribe en un temporal contiguo y lo renombra atómicamente al terminar.
+    ///
+    /// Si la descarga falla a mitad, se borra el temporal y `target` no se
+    /// toca; así nunca queda un disco a medio escribir con el nombre final.
+    /// El token va también en la query porque el navegador/descarga directa no
+    /// siempre puede añadir cabeceras; la cabecera `x-netlab-token` se envía
+    /// igualmente para el contrato normal de la API.
     pub fn download_disk_file(&self, lab: &str, vm: &str, target: &Path) -> Result<u64, String> {
+        // Enum local para que el cierre `attempt` devuelva un resultado
+        // distinguible: éxito con la respuesta abierta, 401 reintentable o
+        // error ya formateado.
         enum Attempt {
             Ok(Box<ureq::Response>),
             Unauthorized,
             Failed(String),
         }
+        // Intenta la petición con un token concreto. `Box` guarda la respuesta
+        // (de tamaño grande) fuera de la pila del enum.
         let attempt = |token: &str| -> Attempt {
             let url = format!(
                 "{}/api/labs/{}/vms/{}/disk?token={}",
@@ -642,6 +698,7 @@ impl ApiClient {
         let token = self.ensure_token()?;
         let resp = match attempt(&token) {
             Attempt::Ok(resp) => resp,
+            // Igual que en `request`: si fue 401, relee el token y reintenta una vez.
             Attempt::Unauthorized => {
                 let fresh = self.reload_token()?;
                 match attempt(&fresh) {
@@ -652,6 +709,8 @@ impl ApiClient {
             }
             Attempt::Failed(err) => return Err(err),
         };
+        // Escribe primero en `<target>.download` y copia en streaming del
+        // lector de la respuesta al archivo; no se materializa el disco en RAM.
         let tmp = PathBuf::from(format!("{}.download", target.display()));
         let mut out =
             fs::File::create(&tmp).map_err(|e| format!("creando {}: {e}", tmp.display()))?;
@@ -665,6 +724,7 @@ impl ApiClient {
             let _ = fs::remove_file(&tmp);
             return Err(format!("escribiendo {}: {e}", target.display()));
         }
+        // Cerrar el archivo antes de renombrar evita dejar datos en búfer.
         drop(out);
         if let Err(e) = fs::rename(&tmp, target) {
             let _ = fs::remove_file(&tmp);
@@ -674,6 +734,11 @@ impl ApiClient {
     }
 
     /// Envía un archivo en streaming con autenticación y reintento tras 401.
+    ///
+    /// El `File` se abre dentro de cada intento (`attempt`) para poder
+    /// reenviarlo desde el principio si hubo que reintentar el 401. Se declara
+    /// `content-length` con el tamaño del archivo y `ureq` lee el `Read` directo
+    /// al socket sin cargarlo en memoria.
     fn upload_file(&self, method: &str, path: &str, source: &Path) -> Result<Value, String> {
         let meta =
             fs::metadata(source).map_err(|e| format!("leyendo {}: {e}", source.display()))?;
@@ -708,6 +773,7 @@ impl ApiClient {
             Ok((status, value))
         };
         let (mut status, mut value) = attempt(&token)?;
+        // Reintento único ante 401 si el token de disco cambió.
         if status == 401 {
             let fresh = self.reload_token()?;
             if fresh != token {
@@ -727,6 +793,8 @@ impl ApiClient {
     }
 
     /// URL de WebSocket con token para `/ws/...` en `127.0.0.1`.
+    /// `strip_prefix` convierte `http://` en `ws://`; elige `?` o `&` según
+    /// la ruta ya tenga parámetros y codifica el token con `enc`.
     pub fn ws_url(&self, path_and_query: &str) -> String {
         let base = self.base.strip_prefix("http://").unwrap_or(&self.base);
         let sep = if path_and_query.contains('?') {
@@ -742,6 +810,7 @@ impl ApiClient {
 }
 
 /// Lee y limpia el token de sesión de disco.
+/// Recorta espacios/saltos de línea y rechaza un archivo vacío como error.
 pub fn read_token(path: &Path) -> Result<String, String> {
     let text = fs::read_to_string(path).map_err(|e| {
         format!(
@@ -757,6 +826,8 @@ pub fn read_token(path: &Path) -> Result<String, String> {
 }
 
 /// Codifica un componente de ruta igual que `encodeURIComponent`.
+/// Recorre los bytes UTF-8 y deja intactos `[A-Za-z0-9._~-]`; el resto se
+/// convierte en `%XX` en hexadecimal mayúscula.
 pub fn enc(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for byte in raw.as_bytes() {
@@ -770,6 +841,8 @@ pub fn enc(raw: &str) -> String {
     out
 }
 
+/// Separa el contrato interno `"status|mensaje"` en `(código, mensaje)`.
+/// Si no hay `|` se devuelve `(0, error)` para tratarlo como fallo sin código.
 fn split_status_error(err: &str) -> (u16, String) {
     match err.split_once('|') {
         Some((code, msg)) => (code.parse().unwrap_or(0), msg.to_string()),
@@ -777,6 +850,7 @@ fn split_status_error(err: &str) -> (u16, String) {
     }
 }
 
+/// Quita el prefijo de estado y deja solo el mensaje legible.
 fn clean_error(err: &str) -> String {
     split_status_error(err).1
 }
