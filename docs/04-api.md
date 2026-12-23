@@ -134,7 +134,7 @@ laboratorio existente. Los binarios/texto se reenvían tal cual.
 | `/ws/labs/{id}/shell` | Shell PTY dentro del netns del lab (`shell.sock`) | 404 si no existe el lab |
 | `/ws/labs/{id}/routers/{name}/shell` | Shell PTY dentro del netns de un router ligero | 400 parámetros, 409 si no está en ejecución |
 | `/ws/labs/{id}/vms/{name}/serial` | Consola serial interactiva de una VM (`term.sock`) | 400/404/409 |
-| `/ws/labs/{id}/vms/{name}/vnc` | Proxy VNC para noVNC (`vnc.sock`) | 400/404/409 |
+| `/ws/labs/{id}/vms/{name}/vnc` | Proxy VNC/RFB para el cliente nativo o noVNC legacy (`vnc.sock`) | 400/404/409 |
 | `/ws/host/shell?confirm=host&token=…` | Shell del host fuera del netns | Exige `confirm=host` |
 
 El shell del host imprime un aviso de que se ejecuta fuera del netns y mata el

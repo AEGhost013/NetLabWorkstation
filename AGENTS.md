@@ -11,12 +11,14 @@ está claro, pregunta antes de ejecutar acciones destructivas.
 Aplicación local para crear **laboratorios de red aislados**: cada laboratorio
 es un proceso supervisor dentro de `unshare -Urnm` (user + mount + net
 namespace) que crea bridges, veth, VLAN y taps, y lanza VMs **QEMU/KVM
-directamente** (sin libvirt). El backend es Rust/Axum y sirve una UI en
-español con HTML/CSS/JS embebido; los assets se compilan dentro del binario con
-`rust-embed`. Escucha **solo en `127.0.0.1:8787`**.
+directamente** (sin libvirt). El backend es Rust/Axum y el **frontend principal y
+mantenido** es nativo de escritorio en Rust con egui/eframe (`gui`), que consume
+la misma API local. La UI web embebida (HTML/CSS/JS con `rust-embed`) queda como
+**legacy congelada** de respaldo. Escucha **solo en `127.0.0.1:8787`**.
 
-No hay Node/React en el proyecto: el frontend son IIFE que amplían
-`window.NL`, y xterm.js/noVNC están vendorizados.
+No hay Node/React en el proyecto: la UI web legacy son IIFE que amplían
+`window.NL`, con xterm.js/noVNC vendorizados; el cliente nativo no depende de
+esos assets.
 
 ## Mapa del código
 
@@ -38,7 +40,8 @@ No hay Node/React en el proyecto: el frontend son IIFE que amplían
 | `src/preflight.rs` | Comprobaciones del entorno (unshare, KVM, módulos, QEMU...) |
 | `src/plugins.rs` | Descubrimiento, validación y ejecución de plugins de integración |
 | `assets/` | UI web **legacy/congelada** (respaldo mientras el nativo alcanza paridad): `index.html`, `app.css`, JS y vendorizados |
-| `tests/integration.rs` | Tests E2E con el binario real y labs descartables |
+| `tests/common/mod.rs` | Helpers compartidos de las pruebas E2E (servidor real, HTTP crudo, token, `Server`) |
+| `tests/*.rs` | Tests E2E por dominio (`auth`, `topology`, `vms`, `uplink`, `plugins`, `mcp`) con labs descartables |
 | `plugins/wireshark/` | Plugin de referencia (captura en el netns) |
 | `install.sh` | Instalación como servicio systemd, usuario `netlab` y sudoers |
 
@@ -97,18 +100,22 @@ cargo run --release -- preflight
 
 Notas:
 
-- `cargo test` ejecuta tests unitarios y de integración. Los de integración
-  arrancan el binario real en un puerto libre con `NETLAB_HOME` temporal y crean
-  labs descartables (bridges, veth, VLAN, VMs, snapshots y plugins). Si faltan
-  `unshare -Urnm`, QEMU/KVM o requisitos del plugin Wireshark, los casos
-  afectados se omiten o avisan; no los des por fallidos sin leer el motivo.
+- `cargo test` ejecuta tests unitarios (incluidos los del frontend nativo en
+  `src/native/`) y de integración por dominio (`tests/[auth|topology|vms|uplink|plugins|mcp].rs`
+  sobre `tests/common/mod.rs`). Los de integración arrancan el binario real en
+  un puerto libre con `NETLAB_HOME` temporal y crean labs descartables (bridges,
+  veth, VLAN, VMs, snapshots y plugins). Si faltan `unshare -Urnm`, QEMU/KVM o
+  requisitos del plugin Wireshark, los casos afectados se omiten o avisan; no
+  los des por fallidos sin leer el motivo.
 - `NETLAB_TEST_ISO=/ruta/iso` hace que el test de VM verifique el arranque por
   consola serial.
 - `NETLAB_PLUGINS_DIR` (rutas separadas por `:`) permite probar plugins sin
   tocar `<home>/plugins`; si está definida sustituye a los demás directorios.
 - Los tests de plugins usan `NETLAB_CAPTURE_SECS=1` para acortar la captura.
-- El frontend no tiene build: editar `assets/*.js` y recompilar el binario (los
-  assets van embebidos). Para ver cambios hace falta reiniciar el backend.
+- El frontend nativo se compila dentro del binario (`gui`): recompilar tras
+  editar `src/native/`. La UI web legacy no tiene build de JS; si se toca
+  `assets/*.js` por seguridad/compatibilidad, recompilar el binario y reiniciar
+  el backend para servir los assets embebidos.
 
 ## Convenciones de código
 

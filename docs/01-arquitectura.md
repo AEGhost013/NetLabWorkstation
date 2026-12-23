@@ -93,8 +93,10 @@ framework:
 ### Extensiones y pruebas
 
 - `plugins/wireshark/`: plugin de referencia (`plugin.json` + `run`).
-- `tests/integration.rs`: pruebas E2E contra el binario real con `NETLAB_HOME`
-  temporal y puerto libre.
+- `tests/common/mod.rs`: helpers compartidos de las pruebas E2E (servidor real
+  con `NETLAB_HOME` temporal, puerto libre, HTTP crudo y token de sesión).
+- `tests/{auth,topology,vms,uplink,plugins,mcp}.rs`: pruebas de integración por
+  dominio; cada una es una crate independiente que declara `mod common;`.
 - `install.sh`: instalador/desinstalador (binario o servicio systemd).
 
 ## Comunicación entre procesos

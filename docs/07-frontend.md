@@ -1,11 +1,21 @@
-# Frontend (UI)
+# Frontend: nativo principal y UI web legacy
 
-La UI se sirve desde el binario (assets embebidos con `rust-embed`). No hay
-Node/React ni paso de compilación: cada archivo de `assets/*.js` es un IIFE en
-modo estricto que amplía `window.NL`. Los assets vendorizados (`assets/vendor/`
-y `assets/novnc/`) no se editan salvo actualización deliberada.
+El cliente **activo y mantenido** es el **frontend nativo** (`src/native/`,
+egui/eframe) descrito en la segunda mitad de este documento. La **UI web
+embebida** (`assets/*.js`, sin build, con xterm.js/noVNC vendorizados) queda
+como **legacy congelada**: se conserva como respaldo contra la misma API, pero
+no se refactoriza ni recibe funcionalidades nuevas (solo seguridad,
+compatibilidad o fallos bloqueantes).
 
-## Carga de módulos
+## UI web legacy (`assets/`)
+
+La UI legacy se sirve desde el binario (assets embebidos con `rust-embed`). No
+hay Node/React ni paso de compilación: cada archivo de `assets/*.js` es un IIFE
+en modo estricto que amplía `window.NL`. Los assets vendorizados
+(`assets/vendor/` y `assets/novnc/`) no se editan salvo actualización
+deliberada.
+
+### Carga de módulos
 
 Orden en `assets/index.html`:
 
@@ -18,7 +28,7 @@ Orden en `assets/index.html`:
 7. `terminals.js` — xterm.js y noVNC.
 8. `app.js` — orquestación, polling, arrastre y arranque.
 
-## Convenciones
+### Convenciones
 
 - Todo dato dinámico pasa por `NL.esc()` antes de insertarse como HTML.
 - Las URLs se construyen con `encodeURIComponent`/`NL.enc`.
@@ -27,7 +37,7 @@ Orden en `assets/index.html`:
 - Textos, comentarios y errores en español.
 - Sin frameworks; cada acción llama a la función de render correspondiente.
 
-## Estado global (`core.js`)
+### Estado global (`core.js`)
 
 `window.NL.state` actúa como único store (no reactivo):
 - `labs`, `currentLabId`, `lab`, `data` (último `LabState`);
@@ -40,7 +50,7 @@ Orden en `assets/index.html`:
 - `NL.api` con manejo de 401/sesión caducada (aviso para recargar);
 - toasts, apertura/cierre de modales y desplegables de ISOs.
 
-## Vistas
+### Vistas
 
 | Vista (`data-view`) | Contenido |
 |---|---|
@@ -58,7 +68,7 @@ con Escape y devuelven el foco al botón que los abrió. Hay enlace «Saltar al
 contenido» y foco visible. Con `prefers-reduced-motion` se desactivan las
 animaciones.
 
-## Gestor de paneles flotantes (`panels.js`)
+### Gestor de paneles flotantes (`panels.js`)
 
 - Cada panel es un `<section class="float-panel">` dentro de `#panelLayer`.
 - Cabecera arrastrable, asa de redimensionado y API (`setStatus`, `setTitle`,
@@ -70,9 +80,9 @@ animaciones.
 - La disposición de los paneles se guarda en `localStorage` del navegador (a
   diferencia de las posiciones de nodos, que viven en el servidor).
 
-## Topología (`topology.js` y `logical.js`)
+### Topología (`topology.js` y `logical.js`)
 
-### Vista Bajo el capó (`topology.js`)
+#### Vista Bajo el capó (`topology.js`)
 
 - Dibuja bridges, taps, veth, VLAN, VMs e interfaces del `LabState`.
 - Zoom con rueda e botones (−, +, ⌖), vista movible y nodos arrastrables.
@@ -82,7 +92,7 @@ animaciones.
   (`rx_bytes`/`tx_bytes`), master L2 y acciones L2.
 - Botón ⟲ restablece la disposición guardada de la vista activa.
 
-### Vista Lógica (`logical.js`)
+#### Vista Lógica (`logical.js`)
 
 - Nodos: **Equipo**, **Router**, **Switch**, **Internet** con iconos y estados.
 - Puertos visibles por nodo; el inspector muestra MAC, IP y direcciones
@@ -99,7 +109,7 @@ animaciones.
   Cloud, router netns, router VM, switch bridge, switch VM, Internet).
 - Layout guardado en el servidor (`view: "logical"`).
 
-## Terminales y pantallas remotas (`terminals.js`)
+### Terminales y pantallas remotas (`terminals.js`)
 
 - xterm.js 5.5 + addon-fit.
 - Paneles para:
@@ -111,7 +121,7 @@ animaciones.
 - Los paneles siguen al cambiar de vista; al cambiar de laboratorio se cierran
   los del lab anterior y se conserva el del host.
 
-## Orquestación (`app.js`)
+### Orquestación (`app.js`)
 
 - Carga y selección de laboratorios; polling del estado cada 2 s y botón
   **Refrescar**.
@@ -121,7 +131,7 @@ animaciones.
 - Arranque (`init`), atajos de teclado (Escape, Supr), carril de refresco.
 - La vista Plugins sondea sus ejecuciones cada 1,2 s mientras está activa.
 
-## Plantillas de VM (`views.js`)
+### Plantillas de VM (`views.js`)
 
 | Clave | Nombre | Memoria | CPUs | Disco | cloud-init |
 |---|---|---|---|---|---|
@@ -135,7 +145,7 @@ animaciones.
 El campo ISO es un `<datalist>` con las ISOs del directorio configurado y las
 recientes; admite escribir una ruta absoluta.
 
-## Cambios y recarga
+### Cambios y recarga
 
 - Editar `assets/*.js`: recompilar (`cargo build --release`) y reiniciar el
   backend para servir los assets nuevos.
@@ -145,11 +155,6 @@ recientes; admite escribir una ruta absoluta.
 for f in assets/*.js; do node --check "$f"; done
 ```
 
-
-> **Estado:** la UI web descrita en las secciones anteriores es **legacy y está
-> congelada**: no se refactoriza ni recibe nuevas funcionalidades; solo se aceptan
-> correcciones críticas de seguridad, compatibilidad o bloqueo. El cliente activo
-> es el frontend nativo de la sección siguiente.
 
 ## Frontend nativo de escritorio (`src/native/`) — cliente principal
 
@@ -224,7 +229,7 @@ netlab-workstation gui --connect-only --port 8787
 - `mod.rs`: detección de backend existente, arranque embebido, bucle `eframe::run_native`
   y registro de `term_emu`/`vnc`.
 
-### Alcance y limitaciones
+#### Alcance y limitaciones
 
 - Cubre la paridad funcional: labs, topología lógica, «Bajo el capó», VMs/snapshots, red
   L2, VNC nativo, terminal VT/ANSI, subida de ISOs, descarga/subida de discos, auditoría,

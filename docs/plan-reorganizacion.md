@@ -154,16 +154,16 @@ depender de la UI web legacy.
 
 ## Orden y entregables
 
-| PR | Contenido | Riesgo |
-|---|---|---|
-| 1 | Higiene repo + docs base | Muy bajo |
-| 2 | `supervisor/` (solo movimiento) | Medio (archivo grande, mecánico) |
-| 3 | `server/`, `manager/`, `validate.rs`, `client.rs` | Bajo/medio |
-| 4 | `plugins/`, `mcp/` | Bajo |
-| 5 | Frontend nativo: modularización (`app/views/dialogs`) | Bajo/medio |
-| 6 | Paridad nativa: VNC, «Bajo el capó», ISOs/discos, terminal | Medio |
-| 7 | Tests + docs (enfoque nativo; web solo no-regresión) | Bajo |
-| — | Frontend web legacy: sin PR de refactor | — |
+| PR | Contenido | Riesgo | Estado |
+|---|---|---|---|
+| 1 | Higiene repo + docs base | Muy bajo | Hecho (`.gitignore` de claves SSH, docs base) |
+| 2 | `supervisor/` (solo movimiento) | Medio (archivo grande, mecánico) | Hecho (`refactor/supervisor-modular`) |
+| 3 | `server/`, `manager/`, `validate.rs`, `client.rs` | Bajo/medio | Hecho: validadores, cliente y `logical_model`; `server.rs`/`manager.rs` se mantienen únicos y cohesivos |
+| 4 | `plugins/`, `mcp/` | Bajo | Hecho: `mcp/` dividido por dominios; `plugins.rs` se mantiene único |
+| 5 | Frontend nativo: modularización (`app/views/dialogs`) | Bajo/medio | Hecho (`refactor/native-frontend-modular`) |
+| 6 | Paridad nativa: VNC, «Bajo el capó», ISOs/discos, terminal | Medio | Hecho (misma rama) |
+| 7 | Tests + docs (enfoque nativo; web solo no-regresión) | Bajo | Hecho (`refactor/tests-docs`) |
+| — | Frontend web legacy: sin PR de refactor | — | Congelado |
 
 Cada PR debe compilar y pasar la batería completa. Si un movimiento exige
 cambiar lógica, se parte en un PR aparte para que el diff siga siendo

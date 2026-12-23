@@ -7,36 +7,54 @@ alcance salvo autorización explícita de uplink.
 
 - Backend **Rust + Axum** y **frontend nativo principal** de escritorio en Rust con
   egui/eframe (`gui`), que consume la API local. La UI web HTML/CSS/JS embebida (sin
-  CDN) queda como **legacy/congelada** mientras el nativo alcanza la paridad funcional.
-- VMs **QEMU/KVM** directas dentro del netns, sin libvirt ni Docker.
+  CDN) queda como **legacy/congelada** de respaldo.
+- VMs **QEMU/KVM** directas dentro del netns, sin libvirt ni Docker/Podman.
 - **Nodos lógicos** (equipo, router, switch e Internet) con **cableado puerto a puerto**
-  por arrastre (o clic origen→destino), router híbrido (VM con ISO propia o router ligero
+  por arrastre o clic origen→destino, router híbrido (VM con ISO propia o router ligero
   en netns Linux sin VM) y switch híbrido (bridge Linux o VM switch).
 - **Dos vistas sincronizadas**: **Lógica** (nodos, puertos y cables) y **Bajo el capó**
-  (bridges, veth, taps, VLAN e `ip link set master`), ambas editables; la topología
-  lógica, los cables y las posiciones se guardan en el servidor (`lab.json`, export/import
-  e instantáneas de topología).
-- Topología SVG en vivo con **nodos movibles** (posición libre por laboratorio guardada
-  en el servidor) e inspector de nodos, cables, routers y puertos, multi-NIC y MAC configurables.
-- **Paneles flotantes** para terminal del laboratorio, terminal del host, consola serial por VM y pantalla VNC (noVNC): se mueven por la cabecera, se redimensionan y se cierran con ×.
+  (bridges, veth, taps, VLAN e `ip link set master`), ambas editables y guardadas en el
+  servidor (`lab.json`, export/import e instantáneas de topología).
+- Terminal nativo con emulador VT/ANSI, consola serial por VM y pantalla VNC/RFB; subida
+  de ISOs y backup/restauración de discos qcow2.
 - Cloud-init (NoCloud), plantillas de VM, instantáneas de VM (QMP) y de topología.
-- **Plugins de integración** locales con manifiesto (`plugin.json`), ejecuciones con salida y cancelación, y vista propia en la UI; incluye el plugin de prueba **Wireshark**.
+- **Plugins de integración** locales con manifiesto (`plugin.json`), ejecuciones con
+  salida y cancelación, y vista propia; incluye el plugin de prueba **Wireshark**.
+- **Servidor MCP** por stdio para agentes de IA sobre la API local.
 - Puerto fijo: **http://127.0.0.1:8787**
+
+## Documentación
+
+El README es la guía rápida. El detalle de cada subsistema está en [`docs/`](docs/README.md):
+
+| Documento | Contenido |
+|---|---|
+| [`docs/01-arquitectura.md`](docs/01-arquitectura.md) | Componentes, flujos y mapa de módulos |
+| [`docs/02-instalacion.md`](docs/02-instalacion.md) | Requisitos, instalador y servicio systemd |
+| [`docs/03-cli.md`](docs/03-cli.md) | Subcomandos y variables de entorno |
+| [`docs/04-api.md`](docs/04-api.md) | REST, WebSockets, auth y cuerpos |
+| [`docs/05-modelo-datos.md`](docs/05-modelo-datos.md) | Protocolo supervisor y persistencia |
+| [`docs/06-supervisor-red.md`](docs/06-supervisor-red.md) | Netns, L2, VMs, cloud-init, routers y uplink |
+| [`docs/07-frontend.md`](docs/07-frontend.md) | Frontend nativo principal y UI web legacy |
+| [`docs/08-plugins.md`](docs/08-plugins.md) | Manifiesto, jobs, API y plugin Wireshark |
+| [`docs/09-mcp.md`](docs/09-mcp.md) | Servidor MCP y herramientas `netlab_*` |
+| [`docs/10-seguridad.md`](docs/10-seguridad.md) | Modelo de seguridad y validación |
+| [`docs/11-tests-desarrollo.md`](docs/11-tests-desarrollo.md) | Tests por dominio, calidad y convenciones |
+| [`docs/12-roadmap.md`](docs/12-roadmap.md) | Fases, no objetivos y riesgos |
+| [`docs/plan-reorganizacion.md`](docs/plan-reorganizacion.md) | Plan incremental de reorganización |
 
 ## Requisitos
 
 - Linux con user namespaces habilitados (`unshare -Urnm true` funciona).
-- `ip` (iproute2), `unshare` (util-linux), `nsenter` (util-linux), `mount`, `socat`.
+- `ip` (iproute2), `unshare`/`nsenter` (util-linux), `mount`, `socat`.
 - `qemu-system-x86_64` y `qemu-img`.
-- `xorriso` para generar el seed de cloud-init (opcional; solo si usas cloud-init).
+- `xorriso` para generar seeds de cloud-init (opcional; solo si usas cloud-init).
 - Módulos `bridge`, `tun`, `veth` y `8021q` (el instalador los precarga).
 - `/dev/kvm` para aceleración (si falta, QEMU usa TCG).
 - Opcional: `sudo` con la regla sudoers del instalador para el **uplink autorizado**;
   `iptables` para el NAT opcional.
-- Opcional (plugin de prueba Wireshark): `tcpdump`, `nsenter`, `python3`, `ip` y
-  `wireshark` (paquete p. ej. `wireshark-qt`). Sin Wireshark instalado, el plugin sigue
-  disponible para diagnóstico y capturas `.pcap`; sin `tcpdump`/`nsenter`/`python3`
-  aparece como «no disponible» con el requisito que falta.
+- Opcional (plugin Wireshark): `tcpdump`, `nsenter`, `python3`, `ip` y `wireshark`.
+- Gráficos para el frontend nativo (`DISPLAY` o `WAYLAND_DISPLAY`, X11/Wayland/EGL).
 
 Comprueba todo con:
 
@@ -47,378 +65,154 @@ cargo run --release -- preflight
 ## Uso rápido (desarrollo)
 
 ```bash
-cargo run --release -- serve --port 8787
-# abre http://127.0.0.1:8787 con el token de sesión ya inyectado
+# Backend + UI web legacy en http://127.0.0.1:8787 (token inyectado)
+NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- serve --port 8787
 
-# Frontend nativo principal (arranca un backend embebido si no hay uno en el puerto)
-cargo run --release -- gui --port 8787
+# Frontend nativo principal: usa un backend en marcha o arranca uno embebido
+NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- gui --port 8787
 
-# O conéctalo a un `serve` ya en marcha (mismo NETLAB_HOME)
-cargo run --release -- gui --connect-only --port 8787
+# Conéctalo a un `serve` ya en marcha (mismo NETLAB_HOME)
+NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- gui --connect-only --port 8787
 ```
 
-La UI web legacy y el frontend nativo comparten backend, token de sesión, validaciones y
-laboratorios: puedes alternar entre ambos sin migrar estado. El frontend nativo es el
-cliente mantenido y cubre
-selección/alta de labs, topología lógica interactiva (arrastre, cableado, inspector,
-router netns), vista «Bajo el capó», VMs y snapshots, red L2, terminales WebSocket con
-emulador VT/ANSI (lab, host con confirmación, routers y consola serial), pantalla VNC
-nativa (RFB sobre WebSocket, sin navegador), subida de ISOs y backup de discos qcow2,
-auditoría, plugins y ajustes/preflight. Al cerrar la ventana, el backend embebido se
-apaga de forma ordenada.
+El frontend nativo y la UI web legacy comparten backend, token de sesión, validaciones y
+laboratorios: se puede alternar entre ambos sin migrar estado. El nativo cubre selección
+y alta de labs, topología lógica interactiva, vista «Bajo el capó», VMs y snapshots, red
+L2, terminales WebSocket con emulador VT/ANSI (lab, host con confirmación, routers y
+serial), pantalla VNC nativa, subida de ISOs, backup/descarga de discos, auditoría,
+plugins y ajustes/preflight. Al cerrar la ventana, el backend embebido se apaga de forma
+ordenada.
 
 El estado se guarda en `~/.netlab-workstation` (cámbialo con `--home` o
 `NETLAB_HOME`). Cada laboratorio se **autoguarda** en `<home>/labs/<id>/lab.json`
 (0600) tras cada cambio de topología (bridges, veth, VLAN, VMs, NICs, ISO, cloud-init,
 nodos lógicos, puertos, cables, configuración de routers y posiciones de ambas vistas):
-al arrancar el backend se restauran automáticamente con su mismo id y nombre, la
-topología L2 y las VMs con sus discos existentes. Las VMs se restauran **detenidas**
-(aunque estuvieran arrancadas) y el uplink autorizado debe reautorizarse; los discos,
-ajustes, ISOs recordadas, instantáneas de topología y backups también quedan en disco.
-Los `lab.json` de versión 1 (sin campo `logical`) se migran al arrancar sintetizando
-nodos y cables a partir de las VMs y los bridges existentes.
+al arrancar el backend se restauran con su mismo id y nombre, la topología L2 y las VMs
+con sus discos existentes. Las VMs se restauran **detenidas** (aunque estuvieran
+arrancadas) y el uplink autorizado debe reautorizarse; los discos, ajustes, ISOs
+recordadas, instantáneas de topología y backups también quedan en disco. Los `lab.json`
+de versión 1 (sin campo `logical`) se migran al arrancar sintetizando nodos y cables a
+partir de las VMs y los bridges existentes.
 
-### Recorrido por la interfaz
+## Recorrido por la interfaz
 
-1. **Crear laboratorio**: levanta un supervisor en su propio netns y crea el bridge `lab0`.
-   El laboratorio se autoguarda y reaparece tras reiniciar el backend.
-2. **Nueva VM**: plantillas (PC / servidor / cloud-init), nombre, memoria, vCPUs, disco,
-   ISO y **varias NICs** (hasta 8) con bridge y MAC opcional. El campo ISO tiene
-   desplegable con las ISOs detectadas en el directorio configurado y las usadas
-   recientemente (se recuerdan entre reinicios).
+1. **Crear laboratorio**: levanta un supervisor en su propio netns y crea el bridge
+   `lab0`. El laboratorio se autoguarda y reaparece tras reiniciar el backend.
+2. **Nueva VM**: plantillas (PC mínimo, servidor, cloud-init y Alpine Cloud), nombre,
+   memoria, vCPUs, disco, ISO e imágenes qcow2, y **varias NICs** (hasta 8) con bridge y
+   MAC opcional. El campo ISO ofrece las ISOs del directorio configurado y las recientes.
 3. **Conectar VMs**: cada NIC se conecta a un bridge; desde el inspector puedes mover
-   cualquier NIC a otro bridge (detenida la VM) o añadir bridges.
-4. **Arrancar y ver**: *Arrancar* lanza QEMU con KVM/TCG. El inspector ofrece
-   *Consola serial* (xterm.js interactivo sobre el puerto serial de la VM), *Pantalla VNC*
-   (noVNC embebido, para instaladores gráficos) y *Instantáneas*. Cada consola se abre
-   en su propio panel flotante, tantos a la vez como se quieran.
-5. **Terminal**: vista *Terminal* para abrir el shell interactivo dentro del netns del
-   laboratorio y, con confirmación explícita, el shell del host. Ambos se abren como
-   paneles flotantes que siguen al cambiar de vista; al cambiar de laboratorio se
-   cierran los paneles del laboratorio anterior (el shell del host se conserva). El
-   shell del host exige marcar la casilla y confirmar; el backend valida `confirm=host`.
-6. **Instantáneas**: en caliente (HMP `savevm`/`loadvm` vía QMP) o en frío con la VM
-   detenida (`qemu-img snapshot`). La topología completa se guarda como instantánea en
-   *Ajustes* y se restaura creando un laboratorio nuevo.
-7. **Red**: bridges, veth, VLAN 802.1Q, y **uplink autorizado** (ver abajo).
-8. **Ajustes**: directorio de ISOs, preflight, instantáneas de topología, export/import.
-9. **Exportar / Importar**: el laboratorio (topología, VMs) se exporta como JSON y se
-   importa como laboratorio nuevo, con avisos si algo no se pudo recrear.
-10. **Plugins**: vista *Plugins* para lanzar integraciones del host (Wireshark, etc.)
-    contra el netns del laboratorio, con objetivo (lab, interfaz, bridge o VM), salida en
-    vivo y botón *Cancelar*. Ver «Plugins de integración» abajo.
+   cualquier NIC a otro bridge (con la VM detenida) o añadir bridges.
+4. **Arrancar y ver**: *Arrancar* lanza QEMU con KVM/TCG. El inspector ofrece *Consola
+   serial*, *Pantalla VNC* (cliente RFB nativo; noVNC en la UI web legacy) e
+   *Instantáneas*. Cada terminal o pantalla se abre en su propio panel/ventana.
+5. **Terminal**: shell interactivo dentro del netns del laboratorio y, con confirmación
+   explícita, shell del host; también shell de routers netns y consola serial por VM.
+6. **Topología**: vista *Lógica* para nodos, puertos, cables, routers netns y uplink;
+   vista *Bajo el capó* para las primitivas reales del netns. En ambas se arrastran
+   nodos, se hace zoom/paneo y se guarda la disposición en el servidor
+   (`POST /api/labs/{id}/layout`); ⟲ restablece la disposición de la vista activa.
+7. **Red**: bridges, veth, VLAN 802.1Q y uplink autorizado L2/L3.
+8. **Ajustes**: directorio de ISOs con subida en streaming, preflight, instantáneas de
+   topología, export/import y eliminación del laboratorio.
 
-La topología se refresca cada 2 s; también puedes pulsar *Refrescar*. El selector
-**Lógica / Bajo el capó** cambia entre las dos vistas sin perder el estado del
-laboratorio: en ambas se arrastran los nodos para colocarlos (la posición se guarda en
-el servidor vía `POST /api/labs/{id}/layout`), se hace clic sin arrastre para
-seleccionar y el lienzo vacío permite mover la vista con rueda de zoom. El botón ⟲
-restablece la disposición guardada de la vista activa.
+La UI web legacy es adaptable (cajón lateral en pantallas estrechas, modales con foco
+atrapado y cierre con Escape, `prefers-reduced-motion`). El detalle de vistas y
+estructura interna del cliente nativo y de la UI legacy está en
+[`docs/07-frontend.md`](docs/07-frontend.md).
 
-### Topología lógica, router netns y vista «Bajo el capó»
+### Topología lógica, router netns y «Bajo el capó»
 
-- **Vista Lógica**: muestra nodos de tipo **Equipo** (VM con subtipo PC Linux,
-  servidor o cloud-init), **Router** (VM con ISO propia o router ligero en un netns
-  Linux dentro del lab, sin VM), **Switch** (bridge Linux o VM switch) e **Internet**
-  (siempre presente; representa el uplink autorizado). El inspector de cada nodo
-  muestra **MAC e IP** por puerto (observadas en el netns del lab y en el de cada
-  router: `mac` y `addresses` en `logical.nodes[].ports[]`) y, si el nodo es una VM,
-  la acción **Cambiar ISO** abre un modal para elegir una ISO reciente o del
-  directorio configurado (o escribir una ruta); con la VM en marcha la acción queda
-  deshabilitada. En las VMs se muestran su MAC, tap y las IP observadas por
-  ARP/NDP en el netns del lab o de los routers (así como las direcciones configuradas
-  en bridges, routers y uplink).
-- **Cableado**: arrastra de un puerto a otro puerto (o a un nodo switch/router para
-  usar su primer puerto libre), o toca el puerto origen y luego el destino para
-  dispositivos táctiles o teclado. Cada cable se materializa con primitivas reales:
-  tap esclavizado al bridge del switch (`vm_bridge`), veth entre switches
-  (`bridge_bridge`), veth con un extremo dentro del netns del router (`bridge_router`,
-  `router_router`, `vm_router`) y **bridge auxiliar** (`nlaux…`) para cables directos
-  VM↔VM, VM↔router o VM↔Internet, porque un veth no puede entrar en una VM.
-  Un puerto solo admite un cable; el nodo Internet solo admite un cable (elimínalo
-  antes de moverlo). Para **borrar un cable** haz clic sobre él (zona de pulsación
-  ampliada) y usa **Eliminar cable** en el inspector, el botón **×** del puerto
-  conectado en el inspector del nodo o la tecla **Supr**; se pide confirmación y se
-  eliminan sus primitivas y el bridge auxiliar. Al borrar un nodo también se eliminan
-  sus cables.
-- **Router netns**: el nodo se crea con un proceso `unshare -n -- sleep infinity`
-  persistente dentro del lab (muere con el supervisor vía `PR_SET_PDEATHSIG`). El
-  inspector abre un **shell interactivo** dentro de su netns
-  (`/ws/labs/{id}/routers/{name}/shell`) y un modal para fijar IPv4 por puerto,
-  forwarding (`ip_forward`), ruta por defecto y NAT opcional (`MASQUERADE` en el puerto
-  WAN con NAT activado en el modal). Los puertos sin IPv4 quedan solo L2 (p. ej. trunk).
-- **Vista Bajo el capó**: muestra y edita las primitivas reales del netns (bridges, taps,
-  veth, VLAN, VMs e interfaces). Se pueden crear/quitar bridges, veth y VLAN, y cambiar
-  el **Master L2** de una interfaz (`POST /api/labs/{id}/interfaces/{iface}/master`):
-  esclavizar un tap o ambos extremos de un veth a bridges de usuario actualiza los
-  cables lógicos equivalentes; liberarlo los quita. Las VLAN 802.1Q se gestionan por
-  ahora solo en esta vista.
-- La misma topología lógica se expone en `GET /api/labs/{id}/state` (`logical`),
-  se guarda en `lab.json`, se exporta/importa y se incluye en las instantáneas de
-  topología.
+- **Vista Lógica**: nodos **Equipo** (VM PC/servidor/cloud-init), **Router** (VM con ISO
+  propia o router ligero en netns Linux sin VM), **Switch** (bridge Linux o VM switch) e
+  **Internet** (siempre presente; representa el uplink autorizado). El inspector muestra
+  MAC/IP por puerto (observadas en el netns del lab y en los routers) y, en VMs,
+  *Cambiar ISO* (deshabilitado en marcha).
+- **Cableado**: arrastra de puerto a puerto (o a un switch/router para usar su primer
+  puerto libre), o toca origen→destino. Cada cable se materializa con primitivas reales:
+  tap esclavizado al bridge (`vm_bridge`), veth entre switches o routers y **bridge
+  auxiliar** `nlaux…` para cables directos VM↔VM, VM↔router o VM↔Internet. Un puerto
+  admite un cable; Internet solo uno. Para borrar un cable usa *Eliminar cable* en el
+  inspector, el botón × del puerto o la tecla **Supr** (con confirmación).
+- **Router netns**: proceso `unshare -n -- sleep infinity` persistente en el lab; ofrece
+  shell interactivo y modal para IPv4 por puerto, forwarding (`ip_forward`), ruta por
+  defecto y NAT opcional (`MASQUERADE` en el puerto WAN). Los puertos sin IPv4 quedan L2.
+- **Vista Bajo el capó**: muestra y edita las primitivas reales (bridges, taps, veth,
+  VLAN, VMs e interfaces). Permite crear/quitar bridges, veth y VLAN y cambiar el
+  **Master L2** de una interfaz (`POST .../interfaces/{iface}/master`), manteniendo los
+  cables lógicos equivalentes. Las VLAN 802.1Q se editan por ahora solo aquí.
+- La topología lógica sale en `GET /api/labs/{id}/state` (`logical`), se guarda en
+  `lab.json`, se exporta/importa y entra en las instantáneas de topología.
 
-La interfaz es adaptable: en pantallas estrechas el menú lateral se convierte en un
-cajón deslizable (botón ☰) y las tarjetas, tablas y modales se apilan. Los modales
-atrapan el foco, se cierran con Escape y devuelven el foco al botón que los abrió; hay
-enlace «Saltar al contenido» y foco visible para navegación por teclado. Si el sistema
-pide reducir movimiento (`prefers-reduced-motion`), se desactivan las animaciones.
+Detalle de red, nodos y persistencia: [`docs/06-supervisor-red.md`](docs/06-supervisor-red.md).
 
-### ISOs recordadas y directorio configurable
+### ISOs, cloud-init y plantillas
 
-- Cada ISO usada al crear una VM o asignar a una VM existente se guarda en
-  `~/.netlab-workstation/settings.json` (`recent_isos`) y aparece en el desplegable.
-- En *Ajustes → Directorio de ISOs* puedes indicar una carpeta: se listan sus `*.iso`
-  y sus imágenes de disco `*.qcow2` (`images` en `GET /api/isos`), que alimentan los
-  desplegables de ISO e imagen base del modal de VM.
-- Si no existe `settings.json`, se usa por defecto `<estado>/isos` si la carpeta
-  existe (el instalador la crea al instalar el servicio).
-- El desplegable del modal de VM es un `<datalist>`: puedes elegir una entrada o escribir
-  una ruta absoluta.
-- Los botones *Subir ISO…* / *Subir qcow2…* (en el modal de VM y en
-  *Ajustes → Directorio de ISOs*) suben el archivo desde el navegador a ese directorio
-  (`POST /api/isos/upload?name=…`) y rellenan el campo con la ruta resultante. Es la
-  forma recomendada si el servicio corre como `netlab`: el backend solo puede leer
-  rutas a las que ese usuario tenga permiso de travesía, no `~` de otro usuario. Si no
-  hay directorio configurado, la primera subida crea y guarda `<home>/isos`. Se
-  admiten `.iso`, `.img` y `.qcow2` (este último con firma `QFI\xfb`); no se
-  sobrescribe un archivo existente salvo `&overwrite=true`.
+- Cada ISO usada se recuerda en `<home>/settings.json` (`recent_isos`). En *Ajustes →
+  Directorio de ISOs* se configura una carpeta y se listan sus `*.iso` y `*.qcow2`
+  (`images` en `GET /api/isos`); si no existe `settings.json` se usa `<estado>/isos`.
+- El modal de VM permite elegir ISO o escribir una ruta absoluta, y subir archivos
+  (`POST /api/isos/upload?name=…`, `.iso`/`.img`/`.qcow2`, firma `QFI\xfb` en qcow2, sin
+  sobrescribir salvo `overwrite=true`).
+- **Cloud-init estándar (Debian/Ubuntu)**: seed NoCloud `cidata` con `xorriso` y
+  `hashed_passwd` SHA-512; exige una imagen que incluya cloud-init (rechaza nombres
+  `nocloud`). Las credenciales solo se aplican en el primer arranque.
+- **Alpine Cloud offline (`alpine-tiny`)**: copia la imagen qcow2 oficial con
+  `qemu-img convert`, genera `users` con `hashed_passwd` para `root` y `alpine`,
+  `ssh_pwauth`, seed en CD-ROM de solo lectura (`xorriso`/`openssl`) y marca la VM sin
+  red (`offline: true`, `nics: []`, QEMU `-nic none`). Exige contraseña.
+- **Plantillas**: PC mínimo, PC con dos NICs, Servidor cloud-init y Alpine Cloud.
+- **Apagado ordenado**: *Detener* y el cierre del backend piden `system_powerdown` ACPI
+  antes de SIGTERM/SIGKILL; *Detener forzado* no espera al invitado.
+- **Instantáneas y backups**: snapshots de VM en caliente (QMP→HMP) o en frío
+  (`qemu-img snapshot`); instantáneas de topología que restauran en un lab nuevo; en el
+  inspector de una VM detenida, descarga (`GET .../disk?token=…`) y restauración
+  (`PUT .../disk`, firma qcow2, límite 600 GiB, escritura temporal + rename).
 
-### Cloud-init y plantillas
-
-- Al crear una VM con cloud-init se genera un seed NoCloud (`cidata`) con `user-data`
-  y `meta-data` (usuario, por defecto `root`, contraseña o clave SSH) usando `xorriso`, y se añade como
-  disco de solo lectura. Se inyecta al arrancar; también se genera para VMs existentes
-  si se les añade más adelante.
-- Plantillas en el modal de VM: *PC mínimo*, *PC con dos NICs*, *Servidor cloud-init* y
-  **Alpine Cloud (qcow2 + Tiny Cloud sin red)**.
-- **cloud-init estándar (Debian/Ubuntu)**: `user-data` incluye `hostname`,
-  `ssh_pwauth: true`, el usuario indicado con `sudo: ALL=(ALL) NOPASSWD:ALL`,
-  `lock_passwd: false` y, si hay contraseña, `hashed_passwd` con SHA-512 crypt
-  (generado con `openssl passwd -6`; no se escribe la contraseña en claro). Si el
-  usuario es `root` se añade `disable_root: false` para permitir su login. La imagen
-  qcow2 base **debe incluir cloud-init**: en Debian Cloud sirven las variantes
-  `genericcloud` y `generic`, pero **no** `nocloud` (esa variante se publica sin
-  cloud-init, así que ignora el seed y no aplica usuario ni contraseña). El modal de
-  VM rechaza crear una VM cloud-init con una imagen cuyo nombre contenga `nocloud`.
-  Las credenciales solo se aplican en el **primer arranque**: si reutilizas un disco
-  ya inicializado, cambia la contraseña desde dentro de la VM o parte de un disco
-  nuevo.
-- **Alpine Cloud offline con qcow2 propio**: en el modal de VM elige la plantilla
-  Alpine (o rellena a mano) e indica la ruta de una imagen qcow2 oficial, p. ej.
-  `alpine-3.25.1-x86_64-limine-tiny-r0.qcow2` (`x86_64 • limine • tiny • vm`). La app:
-  - valida la firma qcow2 y copia la imagen como `disk.qcow2` de la VM con `qemu-img
-    convert` (el archivo original no se modifica);
-  - genera `user-data`/`meta-data` y `seed.iso` con volumen `cidata` para Tiny Cloud:
-    `users` con `hashed_passwd` (SHA-512 crypt generado con `openssl passwd -6`) y
-    `lock_passwd: false` para `root` y `alpine` (la misma contraseña), y
-    `ssh_pwauth: true`. Tiny Cloud no implementa `chpasswd`, por eso se usan hashes;
-    el seed se conecta como CD-ROM de solo lectura (requiere `xorriso` y `openssl`);
-  - marca **VM aislada sin red** (`offline: true`, `nics: []`), con lo que QEMU arranca
-    con `-nic none` y la VM queda 100 % sin conexión.
-  En la API son los campos `disk_image`, `offline` y `cloud_init.profile =
-  "alpine-tiny"` de `POST /api/labs/{id}/vms` (también disponibles en la herramienta
-  MCP `netlab_add_vm` y en el modal de nodo lógico con subtipo *Alpine Cloud*).
-- **Persistencia y apagado ordenado**: los archivos y la configuración que se crean
-  dentro de la VM (usuarios, contraseñas, red, paquetes) viven en su `disk.qcow2` y se
-  conservan tras parar/arrancar la VM y tras reiniciar el backend. *Detener* —y el
-  apagado del backend— pide primero al invitado un apagado ordenado por ACPI
-  (`system_powerdown` vía QMP) para que sincronice el sistema de archivos; si no
-  responde en unos segundos recurre a SIGTERM y luego a SIGKILL. *Detener forzado*
-  (`force: true`) mata QEMU sin esperar al invitado, por lo que puede perder los
-  últimos cambios sin sincronizar. En Alpine Tiny Cloud el seed de cloud-init se aplica
-  en el primer arranque y sus datos quedan en el disco; el seed es de solo lectura.
-
-### Instantáneas y backups
-
-- **Instantáneas de VM**: `GET/POST /api/labs/{id}/vms/{name}/snapshots`,
-  `POST .../snapshots/{snap}/restore` y `DELETE .../snapshots/{snap}`. Con la VM
-  encendida se usa QMP → HMP (`savevm`, `loadvm`, `delvm`, `info snapshots`); detenida se
-  usa `qemu-img snapshot`.
-- **Instantáneas de topología**: `GET/POST /api/labs/{id}/topology-snapshots` y
-  `POST .../{name}/restore`. Se guardan en
-  `~/.netlab-workstation/topology-snapshots/<lab>/<name>.json`; restaurar crea un
-  laboratorio nuevo con la misma topología, discos nuevos y las ISO/cloud-init
-  reaplicadas cuando procede.
-- **Backup/restauración de disco**: en el inspector de una VM detenida,
-  *Descargar qcow2* (`GET /api/labs/{id}/vms/{name}/disk?token=…`) y
-  *Restaurar qcow2* (`PUT` con el archivo como cuerpo). La subida valida la firma qcow2
-  (`QFI\xfb`) y escribe a un temporal antes de reemplazar el disco. Límite 600 GiB.
+Detalle de cloud-init, QEMU y persistencia: [`docs/06-supervisor-red.md`](docs/06-supervisor-red.md)
+y [`docs/05-modelo-datos.md`](docs/05-modelo-datos.md).
 
 ### Uplink autorizado (host / Internet)
 
-Por defecto un laboratorio no tiene salida. En *Red → Uplink autorizado* se pide
-explícitamente un uplink:
+Por defecto un laboratorio no tiene salida. En *Red → Uplink autorizado* se autoriza de
+forma explícita: el backend ejecuta `sudo -n netlab-workstation uplink-helper …` (regla
+sudoers instalada por `install.sh`), el helper valida root, PID del supervisor del lab,
+id e interfaz, y crea un veth host↔netns con subred `10.213.<hash>.0/30` y NAT opcional.
+En modo **L2** (`l2: true`, el que usa la UI) no asigna IP/ruta dentro del lab y deja el
+extremo para conectarlo al nodo **Internet** (a un router netns le asigna IP y ruta por
+defecto; a un switch o VM lo conecta como extremo L2). El estado root vive en
+`/run/netlab-uplink/<lab>.json` y se limpia al borrar el laboratorio. Sin la regla
+sudoers el endpoint devuelve un error claro y no toca el host.
 
-1. El backend ejecuta `sudo -n /usr/local/bin/netlab-workstation uplink-helper …` como
-   root (regla sudoers instalada por `install.sh`).
-2. El helper valida que es root, que el PID pertenece a un supervisor de *ese*
-   laboratorio (línea de comandos y propietario), el id y el nombre de interfaz.
-3. Crea un veth entre el host y el netns del laboratorio, con subred
-   `10.213.<hash>.0/30` y ruta por defecto dentro del lab. Opcionalmente activa NAT
-   (iptables masquerade + forward) hacia la interfaz de salida del host. La UI pide el
-   modo **L2** (`l2: true` en el cuerpo): el helper no asigna IP ni ruta dentro del
-   lab y deja el extremo `nluplink-l` para que el supervisor lo coloque según el cable
-   del nodo **Internet** en la vista Lógica (a un router netns le asigna IP
-   `10.213.x.2/30` y ruta por defecto vía `10.213.x.1`; a un switch o VM lo conecta como
-   extremo L2). Sin `l2` se conserva el flujo L3 histórico (IP y ruta en el lab).
-4. El estado root se guarda en `/run/netlab-uplink/<lab>.json` y se limpia al borrar
-   el laboratorio o al desinstalar.
+Detalle L2/L3 y limpieza: [`docs/06-supervisor-red.md`](docs/06-supervisor-red.md) y
+[`docs/10-seguridad.md`](docs/10-seguridad.md).
 
-Al autorizar el uplink, conecta el nodo **Internet** en la vista Lógica a un router o
-switch (el nodo avisa si aún no hay cable); el extremo se reubica al reconectar el
-cable (desconectando antes el existente).
+### Plugins de integración y plugin Wireshark
 
-Sin la regla sudoers el endpoint devuelve un error claro y no toca el host.
+Un plugin es un directorio con `plugin.json` (`id`, `name`, `entry` relativo y
+ejecutable, `targets` ∈ `lab`/`interface`/`bridge`/`vm`, `requires` y `actions[]` con
+`timeout_secs`, `0` = sin límite) y un ejecutable. Se buscan en `NETLAB_PLUGINS_DIR` (si
+está definida sustituye a los demás), `<home>/plugins` y `plugins/` del cwd; el backend
+los lanza sin shell, con contexto JSON por `stdin` y variables `NETLAB_*`, salida
+capturada (64 KiB por flujo), jobs en memoria (máx. 60), timeout y cancelación por grupo
+de procesos. La lista se recalcula en cada consulta.
 
-### Plugins de integración y plugin de prueba Wireshark
+El plugin de prueba `plugins/wireshark` ofrece **Abrir en Wireshark** (con sesión gráfica
+y `tcpdump` por `stdin`), **Captura de prueba** de 5 s (`.pcap` en
+`<lab_dir>/plugin-output/wireshark/`) y **Diagnóstico**. Si `dumpcap` del sistema no es
+ejecutable por el usuario, prepara una copia sin privilegios en
+`<home>/cache/wireshark-prefix/`. Los plugins corren **fuera** del netns con los permisos
+del usuario del servicio: son código local de confianza.
 
-La vista **Plugins** lista los plugins disponibles, sus requisitos y acciones, y las
-ejecuciones del laboratorio actual. Un plugin es un directorio con `plugin.json` y un
-ejecutable de entrada; el backend lo lanza directamente (sin shell) con el contexto del
-laboratorio.
-
-**Dónde se buscan.** Por orden: `NETLAB_PLUGINS_DIR` (directorios separados por `:`; si
-está definida sustituye a los demás), `<home>/plugins` y `plugins/` del directorio de
-trabajo del backend. En desarrollo, `cargo run --release` desde el repo encuentra
-`plugins/wireshark`; en la instalación, `install.sh` copia los plugins del repo a
-`/home/netlab/.netlab-workstation/plugins`. Un `id` repetido se resuelve por el primer
-directorio encontrado.
-
-**Manifiesto (`plugin.json`).**
-
-```json
-{
-  "id": "wireshark",
-  "name": "Wireshark (captura del laboratorio)",
-  "version": "0.1.0",
-  "description": "Captura tráfico del netns y lo abre en Wireshark",
-  "entry": "run",
-  "targets": ["lab", "interface", "bridge", "vm"],
-  "requires": ["python3", "tcpdump", "nsenter"],
-  "actions": [
-    { "id": "open", "label": "Abrir en Wireshark", "description": "…", "timeout_secs": 0 },
-    { "id": "capture", "label": "Captura de prueba (5 s)", "description": "…", "timeout_secs": 25 },
-    { "id": "diagnose", "label": "Diagnóstico", "description": "…", "timeout_secs": 15 }
-  ]
-}
-```
-
-- `entry` debe ser una ruta relativa dentro del plugin y ser ejecutable.
-- `targets`: subconjunto de `lab`, `interface`, `bridge`, `vm`. La UI solo ofrece
-  objetivos válidos del laboratorio actual y el backend valida que existan.
-- `requires`: comandos que deben estar en `PATH`; si falta alguno el plugin se muestra
-  como «no disponible» con el problema y no se puede lanzar.
-- `actions[].timeout_secs`: `0` = sin tiempo límite (hasta cerrar o cancelar).
-- Si el manifiesto es inválido o el `entry` no es ejecutable, el plugin aparece en la
-  lista como no disponible con la lista de problemas.
-
-**Ejecución.** El backend arranca el `entry` en su propia sesión/grupo de procesos
-(`setsid`), con `stdin` = contexto JSON (`plugin`, `action`, `home`, `target`, `lab` con
-`supervisor_pid` y `netns`, y `state` con la topología del lab), y variables de entorno
-`NETLAB_PLUGIN_ID`, `NETLAB_PLUGIN_ACTION`, `NETLAB_LAB_ID`, `NETLAB_LAB_NAME`,
-`NETLAB_LAB_DIR`, `NETLAB_SUPERVISOR_PID`, `NETLAB_NETNS`, `NETLAB_TARGET_KIND`,
-`NETLAB_TARGET_NAME`, `NETLAB_HOME` y `NETLAB_PLUGIN_DIR`.
-
-- `stdout` y `stderr` se capturan por flujo (hasta 64 KiB cada uno, con marca de
-  truncado) y se consultan mientras el job corre.
-- Estados: `running`, `succeeded`, `failed`, `timeout` (se envía SIGTERM al grupo, y
-  SIGKILL 1,5 s después si no termina) y `cancelled` (mismo procedimiento desde la UI o
-  la API).
-- Los jobs viven en memoria (máximo 60, los terminados más antiguos se descartan); al
-  borrar un laboratorio se cancelan sus jobs en curso y al apagar el backend se cancelan
-  todos. Cada lanzamiento queda registrado en la auditoría del laboratorio como
-  `plugin:<id>/<acción>`.
-- La API exige token de sesión y CSRF igual que el resto (los `POST` también renuevan la
-  sesión).
-
-**Plugin de prueba `plugins/wireshark`.** Demuestra una integración real con el netns:
-
-- Entra en el netns del laboratorio con
-  `nsenter -t $NETLAB_SUPERVISOR_PID -U -n --preserve-credentials -- …`, ejecuta
-  `tcpdump -i <interfaz> -U -s 0 -w -` y transmite el pcap a `wireshark -k -i -`.
-  Funciona porque el backend corre con el mismo usuario que creó el user namespace del
-  supervisor (el usuario del servicio, o el usuario de desarrollo); no requiere root.
-- Objetivos: `lab` captura en `any`; `interface` y `bridge` usan su nombre; `vm` usa el
-  tap de la primera NIC de la VM.
-- Acciones:
-  - **Abrir en Wireshark** (`open`, sin timeout): necesita `wireshark` en `PATH` y que el
-    entorno del backend tenga `DISPLAY` o `WAYLAND_DISPLAY`. Cerrar Wireshark o pulsar
-    *Cancelar* termina también `tcpdump`. En el servicio systemd no hay sesión gráfica
-    por defecto; en ese caso usar la captura de prueba.
-  - **Captura de prueba (5 s)** (`capture`): guarda el `.pcap` en
-    `<lab_dir>/plugin-output/wireshark/captura-AAAAMMDD-HHMMSS.pcap`, muestra el número
-    de paquetes y las primeras líneas; no necesita Wireshark ni sesión gráfica.
-  - **Diagnóstico** (`diagnose`): comprueba herramientas, sesión gráfica, acceso al
-    netns (lista enlaces e interfaces que ve el laboratorio) y taps de las VMs.
-- El pcap se escribe dentro del directorio del laboratorio, así que se borra con él.
-- Wireshark busca `dumpcap` junto a su ejecutable y lo usa incluso cuando la
-  captura llega por `stdin`. Si el `dumpcap` del sistema no es ejecutable por el usuario
-  (habitual en paquetes Linux: `root:wireshark 0754`), el plugin crea en
-  `<home>/cache/wireshark-prefix/` una copia propia de `wireshark` y `dumpcap` con modo
-  `0755`, sin setuid ni capabilities: la copia de `dumpcap` solo lee el pcap que llega por
-  `stdin` y no abre interfaces del host. Así «Abrir en Wireshark» funciona sin `sudo` ni
-  modificar el sistema; «Diagnóstico» indica si `dumpcap` es ejecutable y qué ruta se usa.
-- Opcionalmente se puede usar el `dumpcap` del sistema añadiendo el usuario al grupo
-  `wireshark` (`sudo usermod -aG wireshark "$USER"` y volver a iniciar sesión).
-  `install.sh` añade al grupo `wireshark`, si existe, al usuario del servicio (`netlab`) y
-  al que invoca `sudo`.
-- `NETLAB_CAPTURE_SECS` permite acortar la captura de prueba (los tests usan `1`).
-
-**Crear un plugin propio.** Crea `plugins/<id>/plugin.json` con `entry` apuntando a un
-ejecutable relativo (por ejemplo `run` con `chmod +x`), declara `targets` y `requires`, y
-lee el contexto JSON de `stdin` o las variables `NETLAB_*`. El backend no necesita
-reiniciarse para plugins nuevos en directorios ya buscados: la lista se recalcula en cada
-consulta. Prueba primero una acción con `timeout_secs` corto y usa el objetivo `lab`; si
-el script falla, el job queda en `failed` con su `stderr` en la UI.
-
-**Seguridad de los plugins.** Un plugin es código local que se ejecuta como proceso hijo
-del backend, con los permisos del usuario del servicio y **fuera** del aislamiento del
-netns del laboratorio (igual que el shell del host). Por eso solo debe escribir en los
-directorios de plugins quien administre el servicio: en la instalación real
-`<home>/plugins` es propiedad de `netlab`, y el usuario de escritorio no puede modificarlo;
-en desarrollo, cualquiera que pueda escribir en `plugins/` o `NETLAB_PLUGINS_DIR` puede
-ejecutar código como el backend. El backend no descarga plugins de la red y valida
-nombres, rutas de `entry`, objetivos y acciones. Para inspeccionar solo tráfico del
-laboratorio, los plugins pueden usar el netns como hace Wireshark; para tocar el host
-necesitan los permisos del usuario del servicio, no root.
-
-**API de plugins.**
-
-| Método | Ruta | Uso |
-|---|---|---|
-| `GET` | `/api/plugins` | lista plugins, requisitos, acciones y directorios buscados |
-| `POST` | `/api/plugins/{id}/run` | lanza una acción: `{ action, lab_id, target: { kind, name } }` |
-| `GET` | `/api/plugins/jobs?lab_id={lab}` | ejecuciones (opcionalmente filtradas por laboratorio) |
-| `GET` | `/api/plugins/jobs/{job_id}` | estado, salida y error de una ejecución |
-| `POST` | `/api/plugins/jobs/{job_id}/cancel` | cancela una ejecución en curso (SIGTERM → SIGKILL al grupo) |
-
-Ejemplo con `curl` (token de `~/.netlab-workstation/session.token`):
-
-```bash
-TOKEN=$(cat ~/.netlab-workstation/session.token)
-curl -s -H "x-netlab-token: $TOKEN" http://127.0.0.1:8787/api/plugins | jq .
-curl -s -H "x-netlab-token: $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"action":"diagnose","lab_id":"<id>","target":{"kind":"lab","name":""}}' \
-  http://127.0.0.1:8787/api/plugins/wireshark/run | jq .
-```
+Manifiesto completo, contexto, API (`/api/plugins`, `/api/plugins/jobs`), ejemplo con
+`curl` y cómo crear tu propio plugin: [`docs/08-plugins.md`](docs/08-plugins.md).
 
 ### Servidor MCP para agentes de IA
 
-El subcomando `mcp` expone NetLab Workstation como servidor **Model Context
-Protocol** por stdio (JSON-RPC 2.0, un objeto compacto por línea). No habla
-directamente con netns, QEMU ni el host: traduce cada herramienta a la API HTTP
-local del backend `serve` en `127.0.0.1:<puerto>` y se autentica con el token de
-`<home>/session.token` (el mismo de la UI; si la sesión caduca y el token rota,
-relee el archivo y reintenta una vez).
-
-Requisitos:
-
-- El backend `netlab-workstation serve` debe estar arrancado en el mismo
-  `NETLAB_HOME` y puerto (por defecto `8787`).
-- El proceso MCP se ejecuta con el mismo usuario y `NETLAB_HOME` que el servicio
-  para poder leer `session.token` (0600).
-
-Configuración típica en un cliente MCP (Claude Desktop, OpenCode, etc.):
+El subcomando `mcp` expone NetLab Workstation por **stdio** (JSON-RPC 2.0) y traduce
+cada herramienta `netlab_*` a la API HTTP local en `127.0.0.1:<puerto>`, autenticándose
+con `<home>/session.token`. Requiere un backend `serve` arrancado con el mismo
+`NETLAB_HOME` y usuario, y relee el token si rota (reintento único tras 401).
 
 ```json
 {
@@ -432,21 +226,10 @@ Configuración típica en un cliente MCP (Claude Desktop, OpenCode, etc.):
 }
 ```
 
-Herramientas disponibles (prefijo `netlab_`): preflight; listar, consultar,
-crear, borrar, exportar e importar laboratorios; bridges, veth y VLAN;
-alta/baja/arranque/parada de VMs, attach de NICs, ISO y consola serial;
-nodos lógicos (crear, borrar, añadir/quitar puertos), cables (conectar,
-desconectar), disposición de nodos (`netlab_set_nodes_layout`), configuración
-de routers netns (`netlab_configure_router`) y master L2 de interfaces
-(`netlab_set_interface_master`); instantáneas de VM y de topología; uplink
-autorizado (con `l2`); plugins y sus ejecuciones; y ajustes/ISOs.
-
-Seguridad: el MCP hereda todas las validaciones y la auditoría de la API. Las
-acciones destructivas o privilegiadas (`netlab_delete_lab`, `netlab_delete_vm`,
-`netlab_delete_bridge`/`link`, `netlab_create_uplink`) solo deben invocarse con
-confirmación explícita del usuario; la descripción de cada herramienta lo
-indica al modelo. Los fallos de una herramienta vuelven como resultado MCP con
-`isError: true` y los errores de protocolo como error JSON-RPC.
+Las herramientas cubren sistema/ajustes, laboratorios, red L2, VMs y snapshots,
+topología lógica y routers, uplink autorizado y plugins. Las acciones destructivas o
+privilegiadas exigen confirmación explícita del usuario. Lista completa y seguridad:
+[`docs/09-mcp.md`](docs/09-mcp.md).
 
 ## Instalación
 
@@ -455,257 +238,140 @@ cargo build --release
 sudo ./install.sh
 ```
 
-El instalador es interactivo y pregunta:
+El instalador interactivo (o con `INSTALL_MODE=binario|servicio` y
+`SERVICE_START=arranque|menu`) ofrece:
 
-1. **Qué instalar**: *solo el binario* o *servicio del sistema* (opción por defecto).
-   - **Solo binario**: copia `/usr/local/bin/netlab-workstation`, los plugins en
-     `/usr/local/share/netlab-workstation/plugins` y un lanzador en el menú
-     (`/usr/local/bin/netlab-workstation-launch`) que ejecuta la aplicación en la sesión
-     del usuario con estado en `~/.netlab-workstation`. No crea usuario `netlab`, servicio
-     systemd ni helper de uplink autorizado.
-   - **Servicio del sistema**: crea el usuario `netlab`, su home
-     `/home/netlab/.netlab-workstation`, el servicio `netlab-workstation.service`, la
-     regla `/etc/sudoers.d/netlab-workstation` (solo para `uplink-helper`), copia los
-     plugins en `<estado>/plugins`, crea `<estado>/isos` para tus ISOs y precarga los
-     módulos de red (incluidos los de NAT).
-2. **Cuándo iniciar el servicio** (solo en modo servicio):
-   - **Al arrancar el sistema** (opción por defecto): `systemctl enable` + `restart`.
-   - **Al hacer clic en la aplicación del menú**: el servicio no se habilita al arranque;
-     el lanzador del menú lo inicia (`systemctl start`) y después abre el navegador.
-     Para ello se instala la regla polkit
-     `/etc/polkit-1/rules.d/50-netlab-workstation.rules`, que permite a usuarios locales
-     activos iniciar/detener únicamente `netlab-workstation.service` sin contraseña.
+- **Solo binario**: copia `/usr/local/bin/netlab-workstation`, plugins en
+  `/usr/local/share/netlab-workstation/plugins` y lanzador de menú con estado en
+  `~/.netlab-workstation`. No crea usuario `netlab`, servicio ni sudoers.
+- **Servicio del sistema** (por defecto): crea usuario `netlab`, su home
+  `/home/netlab/.netlab-workstation`, el servicio systemd, la regla sudoers limitada a
+  `uplink-helper`, plugins en `<estado>/plugins` y `<estado>/isos`, y precarga los
+  módulos de red. El arranque puede ser al inicio del sistema o al hacer clic en el
+  lanzador (regla polkit) según `SERVICE_START`.
 
-El instalador comprueba antes las dependencias obligatorias (`ip`, `unshare`,
-`nsenter`, `qemu-system-x86_64`, `qemu-img`) y avisa si falta `iptables` (necesario para
-el NAT del uplink y de los routers netns). Si el puerto del servicio ya está ocupado por
-otro proceso, aborta con un mensaje claro en lugar de entrar en un bucle de reinicios.
+Variables útiles: `PORT`, `BIN_SRC`, `ISO_SRC` (copia `*.iso` a `<estado>/isos`),
+`INSTALL_MODE`, `SERVICE_START`. Desinstalación conservando datos:
+`sudo ./install.sh --uninstall`.
 
-En ambos modos se añade el acceso directo
-`/usr/share/applications/netlab-workstation.desktop` con icono en
-`/usr/share/icons/hicolor/scalable/apps/netlab-workstation.svg`; las categorías son
-`Development` y `Network` (esta última es la categoría estándar de freedesktop que los
-escritorios suelen mostrar como **Desarrollo** e **Internet**).
-
-- En entornos no interactivos (sin TTY) o para automatizar la instalación se puede fijar
-  la elección con `INSTALL_MODE=binario|servicio` y `SERVICE_START=arranque|menu`
-  (por defecto sin TTY: servicio con arranque al inicio).
-- `PORT` y `BIN_SRC` se pueden sobrescribir al instalar:
-  `sudo PORT=8790 BIN_SRC=./netlab-workstation ./install.sh`.
-- En modo servicio, `ISO_SRC=/ruta/iso-o-carpeta` copia las `*.iso` indicadas a
-  `<estado>/isos` (la carpeta por defecto de la UI):
-  `sudo ISO_SRC=/home/aeghost/lab_redes/iso ./install.sh`.
-- La UI queda en `http://127.0.0.1:$PORT`.
-- Si existe el grupo del sistema `wireshark`, el instalador añade a él los usuarios
-  `netlab` (en modo servicio) y `SUDO_USER` para que `dumpcap` sea ejecutable; el plugin
-  también funciona sin ese permiso con su copia sin privilegios en la caché del estado.
-
-```bash
-sudo ./install.sh --uninstall   # desinstala (conserva los datos)
-```
-
-La desinstalación elimina los artefactos de ambos modos (binario, lanzador, servicio,
-regla sudoers, regla polkit, plugins del sistema, lanzador del menú e icono) y conserva
-los datos de los laboratorios.
-
-Hardening systemd: `ProtectSystem=strict`, `ProtectHome=read-only`,
-`ReadWritePaths` limitado al estado, `RuntimeDirectory=netlab-uplink`,
-`PrivateTmp`, `ProtectKernelTunables=no` (necesario para que el helper y los
-routers netns activen `ip_forward`), `ProtectKernelModules/Logs`,
-`ProtectControlGroups`, `ProtectClock`, `ProtectHostname`,
-`RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`,
-`RestrictNamespaces=user net mnt`, `RestrictSUIDSGID`, `RestrictRealtime`,
-`LockPersonality`, `UMask=0077`, `NoNewPrivileges=no` (necesario para que `sudo -n`
-pueda ejecutar el helper de uplink; el resto de la operación corre sin privilegios).
+El servicio aplica hardening (`ProtectSystem=strict`, `ProtectHome=read-only`,
+`PrivateTmp`, `RestrictNamespaces=user net mnt`, `RestrictAddressFamilies`, `UMask=0077`,
+`NoNewPrivileges=no` solo para el `sudo -n` del helper, etc.). Detalle del flujo,
+hardening y grupo `wireshark`: [`docs/02-instalacion.md`](docs/02-instalacion.md).
 
 ## Cómo funciona
 
 ```
-Browser (127.0.0.1:8787, token de sesión)
-   │  HTTP/JSON + WebSocket (terminales, serial, VNC)
-Axum backend (usuario netlab, sin privilegios de red en el host)
-   ├─ Auth: token por sesión, CSRF, idle-expiry, CSP
+Frontend nativo principal (gui, egui/eframe)   o   UI web legacy (http://127.0.0.1:8787)
+   │  HTTP/JSON + WebSocket (terminales, serial, VNC) con token de sesión
+   ▼
+Backend Axum (usuario sin privilegios de red en el host)
+   ├─ Auth: token de sesión, CSRF, idle-expiry, CSP
    ├─ LabManager: labs, ajustes/ISOs, topología, export/import, uplink
+   ├─ PluginManager: plugins locales y jobs en memoria
    ├─ Preflight: namespaces, KVM, QEMU, módulos, xorriso
    └─ Supervisor del lab (unshare -Urnm)
          ├─ sysfs remontado → solo ve sus interfaces
          ├─ bridge lab0 + bridges/veth/VLAN/taps (uno por NIC)
          ├─ QEMU/KVM con -netdev tap × NIC, qcow2, ISO, seed cloud-init
          ├─ consola serial multiplexada (socket) + log
-         ├─ QMP (snapshots) y VNC sobre socket Unix
-         └─ shell PTY del netns
+         ├─ QMP (snapshots) y VNC sobre sockets Unix
+         ├─ routers netns anidados y shell PTY del netns
+         └─ uplink autorizado (solo vía helper root acotado)
 ```
 
 - El backend habla con cada supervisor por un socket Unix con JSON por línea.
 - Cada laboratorio se autoguarda en `<home>/labs/<id>/lab.json` tras cada cambio de
   topología; al arrancar el backend se lanza un supervisor nuevo por cada `lab.json` y se
   recrean bridges, veth, VLAN y VMs (detenidas) con sus discos.
-- Los QEMU se lanzan desde un hilo lanzador persistente con `PR_SET_PDEATHSIG`, así
-  que no sobreviven al supervisor ni mantienen vivo el netns.
+- Los QEMU se lanzan desde un hilo lanzador persistente con `PR_SET_PDEATHSIG`, así que
+  no sobreviven al supervisor ni mantienen vivo el netns.
 - La UI nunca llama a `ip` ni a QEMU: todo pasa por el supervisor del laboratorio.
 - No hay daemon de Docker, Podman ni conexión a libvirt.
 
 ### Seguridad
 
-- Bind exclusivo en `127.0.0.1` y validación del header `Host` (anti DNS-rebinding).
-- **Token por sesión** en `<home>/session.token` (0600), inyectado en `index.html` y
-  exigido en `x-netlab-token` (o `?token=` para descargas y WebSocket) en toda la API
-  salvo `/api/health`.
-- La sesión caduca por inactividad (12 h por defecto, `NETLAB_IDLE_SECS`); el token
-  rota y la UI muestra un aviso para recargar.
-- CSRF: se valida `Origin`/`Sec-Fetch-Site` (solo loopback/same-origin).
-- CSP estricta (`default-src 'self'`, sin scripts inline), `X-Frame-Options: DENY`,
-  `nosniff`, `no-referrer`, `Cache-Control: no-store`.
-- Validación estricta de nombres de interfaces, VMs, bridges, instantáneas y rutas.
-- El terminal del host exige confirmación explícita en la UI y `confirm=host` en el backend.
-- Las acciones destructivas piden confirmación en la UI.
-- Los plugins se cargan solo de directorios locales, nunca de la red; su ejecución exige
-  token/CSRF y sus procesos se lanzan sin shell, con `entry` relativo al plugin y grupos
-  de procesos propios para poder cancelarlos. Corren con el usuario del servicio fuera del
-  netns del lab, así que los directorios de plugins deben ser de confianza (ver arriba).
-- El shell del laboratorio es `root` **solo dentro del user namespace** (uid 0 asignado
-  al usuario sin privilegios del servicio) y está aislado en red por el netns; no es
-  root del host. Comparte el sistema de archivos del usuario que ejecuta el backend, así
-  que puede leer y escribir lo que ese usuario pueda (incluido el estado de NetLab).
-  Para aislar el estado, ejecuta el servicio con el usuario dedicado `netlab`.
+- Bind exclusivo en `127.0.0.1` y validación de `Host` (anti DNS-rebinding).
+- **Token de sesión** en `<home>/session.token` (0600), exigido en `x-netlab-token` o
+  `?token=` salvo `/api/health`; caduca por inactividad (12 h por defecto) y rota.
+- CSRF con `Origin`/`Sec-Fetch-Site`; CSP estricta, `X-Frame-Options: DENY`, `nosniff`,
+  `no-referrer`, `no-store`.
+- Validación estricta de ids, nombres de interfaces, VMs, bridges, instantáneas y rutas;
+  subidas de ISOs/discos con límite, firma qcow2 y escritura temporal + rename.
+- El shell del host exige confirmación explícita en la UI y `confirm=host` en el backend;
+  las acciones destructivas piden confirmación.
+- Los plugins son código local de confianza, se lanzan sin shell y fuera del netns; el
+  único proceso root real es `uplink-helper` bajo `sudo -n` acotado por sudoers.
+- El shell del lab es root solo dentro del user namespace y comparte el sistema de
+  archivos del usuario del servicio (no es sandbox de archivos).
+
+Modelo de amenazas y reglas completas: [`docs/10-seguridad.md`](docs/10-seguridad.md).
 
 ### API principal
 
-| Método | Ruta | Uso |
-|---|---|---|
-| `GET` | `/api/health` | salud (sin token) |
-| `GET` | `/api/preflight` | comprobaciones del sistema |
-| `GET/POST` | `/api/settings` | ajustes (`iso_dir`) |
-| `GET` | `/api/isos` | ISOs del directorio y recientes |
-| `POST` | `/api/isos/upload?name=…` | subir `.iso`/`.img`/`.qcow2` al directorio (`&overwrite=true`) |
-| `GET` | `/api/plugins` | plugins de integración y requisitos |
-| `POST` | `/api/plugins/{id}/run` | lanzar acción de un plugin sobre un laboratorio |
-| `GET` | `/api/plugins/jobs` | ejecuciones de plugins (`?lab_id=`) |
-| `GET` | `/api/plugins/jobs/{job_id}` | estado y salida de una ejecución |
-| `POST` | `/api/plugins/jobs/{job_id}/cancel` | cancelar una ejecución en curso |
-| `GET/POST` | `/api/labs` | listar / crear laboratorio |
-| `DELETE` | `/api/labs/{id}` | destruir laboratorio (y limpiar uplink) |
-| `GET` | `/api/labs/{id}/state` | topología, VMs, interfaces, auditoría |
-| `GET` | `/api/labs/{id}/export` | exportar topología JSON |
-| `POST` | `/api/labs/import` | importar topología como lab nuevo |
-| `GET/POST` | `/api/labs/{id}/topology-snapshots` | listar / guardar instantánea de topología |
-| `POST` | `/api/labs/{id}/topology-snapshots/{name}/restore` | restaurar en lab nuevo |
-| `POST` | `/api/labs/{id}/uplink` | veth + ruta L3 o modo L2 (`l2: true`) (+ NAT opcional) autorizado |
-| `POST` | `/api/labs/{id}/nodes` | crear nodo lógico (equipo/router/switch/internet) y su primitiva |
-| `DELETE` | `/api/labs/{id}/nodes/{node}` | borrar nodo lógico, sus cables y su primitiva |
-| `POST` | `/api/labs/{id}/nodes/{node}/ports` | añadir puerto/NIC lógica |
-| `DELETE` | `/api/labs/{id}/nodes/{node}/ports/{port}` | quitar puerto libre (sin cables) |
-| `POST` | `/api/labs/{id}/nodes/{node}/config` | configurar router netns (IPv4 por puerto, forwarding, gateway, NAT) |
-| `POST` | `/api/labs/{id}/cables` | conectar dos puertos lógicos (`{a:{node,port},b:{node,port}}`) |
-| `DELETE` | `/api/labs/{id}/cables/{cable}` | eliminar cable y limpiar sus primitivas |
-| `POST` | `/api/labs/{id}/layout` | guardar posiciones de nodos (`view`: `logical` o `hood`) |
-| `POST` | `/api/labs/{id}/interfaces/{iface}/master` | esclavizar interfaz a bridge o liberarla (`master: null`) |
-| `POST` | `/api/labs/{id}/bridges` | crear bridge (y nodo switch lógico) |
-| `DELETE` | `/api/labs/{id}/bridges/{name}` | borrar bridge sin puertos |
-| `POST` | `/api/labs/{id}/links` | crear veth (`{name, peer}`) |
-| `DELETE` | `/api/labs/{id}/links/{name}` | borrar veth |
-| `POST` | `/api/labs/{id}/vlans` | crear VLAN 802.1Q |
-| `POST` | `/api/labs/{id}/vms` | crear VM (`nics`, `mac`, `iso`, `cloud_init`, `role`, `subtype`) |
-| `DELETE` | `/api/labs/{id}/vms/{name}` | borrar VM y su disco |
-| `POST` | `/api/labs/{id}/vms/{name}/start\|stop\|attach\|iso` | arrancar, parar, mover NIC, fijar ISO |
-| `GET` | `/api/labs/{id}/vms/{name}/serial` | log serial |
-| `GET/PUT` | `/api/labs/{id}/vms/{name}/disk` | descargar / restaurar disco qcow2 |
-| `GET/POST` | `/api/labs/{id}/vms/{name}/snapshots` | listar / crear instantánea |
-| `POST` | `/api/labs/{id}/vms/{name}/snapshots/{snap}/restore` | restaurar instantánea |
-| `DELETE` | `/api/labs/{id}/vms/{name}/snapshots/{snap}` | borrar instantánea |
-| `WS` | `/ws/labs/{id}/shell` | shell PTY en el netns del lab |
-| `WS` | `/ws/labs/{id}/routers/{name}/shell` | shell PTY dentro del netns de un router ligero |
-| `WS` | `/ws/labs/{id}/vms/{name}/serial` | consola serial interactiva |
-| `WS` | `/ws/labs/{id}/vms/{name}/vnc` | proxy VNC (RFB nativo en `gui`; noVNC en la UI web legacy) |
-| `WS` | `/ws/host/shell?confirm=host` | shell del host (con confirmación) |
+La API REST/WebSocket completa (autenticación, validación, cuerpos, errores y rutas de
+labs, topología, red, VMs, plugins, ISOs, discos y WebSockets) está en
+[`docs/04-api.md`](docs/04-api.md). Ejemplo rápido:
+
+```bash
+TOKEN=$(cat ~/.netlab-workstation/session.token)
+curl -s -H "x-netlab-token: $TOKEN" http://127.0.0.1:8787/api/labs | jq .
+```
 
 ## Tests, calidad y desarrollo
 
-Comprobaciones antes de dar por bueno un cambio (todas deben pasar):
+Comprobaciones obligatorias antes de dar por bueno un cambio:
 
 ```bash
-cargo fmt --check                         # formato Rust (rustfmt)
-cargo clippy --all-targets -- -D warnings # lints sin avisos
-cargo test                                # tests unitarios + integración
-for f in assets/*.js; do node --check "$f"; done  # sintaxis del frontend
-bash -n install.sh plugins/wireshark/run  # sintaxis de los scripts de shell
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+for f in assets/*.js; do node --check "$f"; done   # no-regresión de la UI web legacy
+bash -n install.sh plugins/wireshark/run
 ```
 
-- **Tests unitarios** (`#[cfg(test)]` en los módulos): validación de ajustes/ISOs,
-  límites de salida de plugins sin partir UTF-8, ids/comandos válidos y carga de
-  manifiestos (incluidos `entry` con `..` y JSON inválido).
-- **Tests de integración** (`tests/integration.rs`): arrancan el binario real con un
-  `NETLAB_HOME` temporal y un puerto libre, hablan HTTP crudo y crean **laboratorios
-  descartables**: autenticación, CSRF, cabeceras, ciclo de vida de topología (bridges,
-  veth, VLAN, multi-NIC, cloud-init, export/import, instantáneas de topología),
-  autoguardado en `lab.json` (versión 2 con `logical`) y restauración tras reiniciar el
-  backend con sus nodos lógicos, cables, routers netns y posiciones (equipo VM,
-  router netns, switches bridge, veth, configuración de router con IPv4 por puerto,
-  esclavizado L2 desde «Bajo el capó»), VM real
-  (arranque, serial, snapshots en caliente y en frío, backup/restauración de disco),
-  fallo limpio del uplink sin autorización y **plugins**: descubrimiento, manifiestos
-  inválidos, plugin no disponible, cancelación y timeout, y el plugin Wireshark
-  (diagnóstico, objetivo VM y captura de prueba de 1 s) contra un netns real. Si
-  `unshare -Urnm`, QEMU o los requisitos de Wireshark no están disponibles, los tests
-  afectados se omiten o avisan. `NETLAB_TEST_ISO=/ruta/iso` opcional hace que el test de
-  VM verifique el arranque por consola serial.
-
-### Convenciones de código y git
-
-- **Rust**: documentación de módulo (`//!`) y de elementos públicos (`///`) explicando el
-  contrato y los efectos laterales; `rustfmt` y `clippy -D warnings` limpios. Estado
-  compartido con `Mutex`/`RwLock`; los errores de validación se convierten en 400 y los de
-  recurso inexistente en 404 en `server.rs`.
-- **Frontend**: JS sin framework, cada archivo es un IIFE que amplía `window.NL`; los
-  comentarios JSDoc de cabecera describen la responsabilidad del módulo y las funciones
-  documentan parámetros/estado que manejan. Todo texto dinámico pasa por `esc()` antes de
-  insertarse como HTML.
-- **Git**: rama `main` (sin remoto configurado), commits en español y atómicos; LF para
-  todo el texto (`.gitattributes` + `core.autocrlf=false`), estilo de indentación en
-  `.editorconfig`. `target/` y el estado local/artefactos (`.netlab-workstation/`,
-  `*.pcap`, `*.log`, `plugin-output/`) están ignorados en `.gitignore`; nunca se commitean
-  binarios de compilación. El repositorio no contiene credenciales ni claves.
+- **Tests unitarios** (`#[cfg(test)]` dentro de los módulos): validadores compartidos,
+  cliente HTTP con subida/descarga en streaming, protocolo MCP, plugins, cloud-init y
+  supervisor, y lógica pura del **frontend nativo** (emulador VT/ANSI, teclado, cliente
+  VNC/RFB, disposición de «Bajo el capó», formato y formularios).
+- **Tests de integración** (`tests/`): `tests/common/mod.rs` concentra los helpers
+  (`Server` con el binario real, `NETLAB_HOME` temporal, HTTP crudo y token de sesión) y
+  cada dominio es una crate independiente: `auth.rs`, `topology.rs`, `vms.rs`,
+  `uplink.rs`, `plugins.rs` y `mcp.rs`. Cubren autenticación/CSRF/cabeceras, ciclo de
+  vida L2, autoguardado/restauración, topología lógica con routers, VM real con serial y
+  snapshots, subida de ISOs, uplink sin autorización, plugins/Wireshark y MCP. Si faltan
+  `unshare -Urnm`, QEMU/KVM o requisitos del plugin Wireshark, los casos afectados se
+  omiten o avisan. `NETLAB_TEST_ISO=/ruta/iso` verifica el arranque por consola serial.
+- **Frontend nativo**: es el cliente activo y el foco de mantenimiento; sus mejoras y
+  pruebas nuevas van en `src/native/`. La UI web legacy (`assets/*.js`) está congelada:
+  `node --check` solo comprueba no-regresión de sintaxis.
+- Guía completa de tests, variables y convenciones: [`docs/11-tests-desarrollo.md`](docs/11-tests-desarrollo.md)
+  y [`AGENTS.md`](AGENTS.md).
 
 ## Limitaciones conocidas
 
-- Al reiniciar el backend los laboratorios se restauran con la topología y sus VMs
-  **detenidas**: las que estaban arrancadas no se encienden solas (pulsa *Arrancar*) y
-  el uplink autorizado no se conserva (debe reautorizarse; su nodo Internet y su cable
-  sí se restauran, y el extremo se recoloca al autorizar). Los laboratorios creados con
-  versiones anteriores (sin `lab.json`) no se pueden restaurar; sus discos siguen en
-  `<home>/labs/<id>/vms`. Los `lab.json` versión 1 (sin `logical`) se migran al
-  sintetizar nodos y cables a partir de las NICs conectadas.
-- Las VLAN 802.1Q se editan solo en la vista «Bajo el capó»; el cableado access/trunk
-  lógico sobre VLAN queda para una fase posterior.
-- Un router netns no tiene sistema operativo propio: ofrece shell dentro de su netns y
-  configuración IPv4/forwarding/gateway/NAT; para enrutado avanzado usa un router VM con
-  ISO propia. Los cables lógicos no admiten bucles ni más de un cable por puerto.
-- Un nodo Internet solo admite un cable; para reconectarlo hay que desconectar el cable
-  anterior. El uplink en modo L2 no asigna IP ni ruta en el laboratorio hasta que el
-  extremo se conecta a un router netns (a un switch/VM queda como extremo L2).
-- `lab.json` incluye la configuración de cloud-init (incluida la contraseña, si la hay):
-  vive con permisos 0600 dentro del estado local y no se exporta fuera de él.
-- **Contenedores rootless (Podman) dentro del netns**: no incluidos. Estaban planteados
-  en la Fase 3 «si se aprueba» y no se ha aprobado su inclusión.
-- Un bridge con puertos no se puede eliminar hasta vaciarlo.
-- El instalador (`install.sh`) está validado en sintaxis pero no se ha probado en una
-  instalación real como root en esta máquina; el uplink requiere esa regla sudoers.
-- ISO sin soporte de consola serial → usar la pantalla VNC.
-- Las posiciones personalizadas de los nodos (view lógica y bajo el capó) se guardan en
-  el servidor, viajan en `lab.json`/export/import y se restauran con la topología; la
-  disposición de los paneles flotantes sigue viviendo en el `localStorage` del navegador.
-- Las ejecuciones de plugins viven en memoria del backend y su salida se trunca a 64 KiB
-  por flujo; no se persisten entre reinicios ni se pueden descargar aparte (la captura de
-  prueba queda como `.pcap` en el directorio del laboratorio).
-- La acción «Abrir en Wireshark» necesita que el backend tenga una sesión gráfica
-  (`DISPLAY`/`WAYLAND_DISPLAY`); el servicio systemd no la tiene, así que desde la
-  instalación como servicio usa «Captura de prueba» y abre el `.pcap` desde el host (o
-  ejecuta el backend en tu sesión gráfica para desarrollo).
-- El shell del laboratorio comparte el sistema de archivos del usuario del servicio
-  (el user namespace aísla privilegios y red, no el home). No lo uses como sandbox de
-  archivos; el aislamiento fuerte de archivos requeriría un montaje propio para el lab.
+- Al reiniciar el backend las VMs se restauran **detenidas** y el uplink debe
+  reautorizarse; los `lab.json` v1 se migran, pero laboratorios sin `lab.json` no se
+  restauran (sus discos siguen en `<home>/labs/<id>/vms`).
+- Las VLAN 802.1Q se editan solo en «Bajo el capó»; el cableado access/trunk lógico sobre
+  VLAN queda pendiente.
+- Un router netns no tiene SO propio; para enrutado avanzado usa un router VM con ISO.
+- Los cables lógicos no admiten bucles ni más de un cable por puerto; Internet solo uno.
+- El emulador de terminal nativo es mínimo (colores, cursor, pantalla alternativa, scroll;
+  sin scrollback completo ni bracketed paste). VNC usa `Raw` sin compresión, sin
+  portapapeles bidireccional ni barra de progreso en subidas/descargas.
+- `lab.json` incluye la configuración de cloud-init (contraseña incluida) con permisos
+  0600; no se exporta fuera del estado local.
+- El instalador está validado en sintaxis y tests, pero no probado en una instalación
+  real como root en esta máquina; el uplink requiere la regla sudoers.
+- Los jobs de plugins viven en memoria y su salida se trunca a 64 KiB por flujo. «Abrir
+  en Wireshark» necesita sesión gráfica en el backend; el servicio systemd no la tiene.
+- Contenedores rootless (Podman) **no incluidos**.
+- El shell del laboratorio comparte el sistema de archivos del usuario del servicio; no
+  es un sandbox de archivos.
 
-Consulta [roadmap.md](roadmap.md) para el detalle de fases.
+Lista completa y riesgos: [`docs/12-roadmap.md`](docs/12-roadmap.md) y
+[`roadmap.md`](roadmap.md).
 
 ## Licencia
 
@@ -775,32 +441,23 @@ src/
   pty.rs         # shell PTY del laboratorio / host
   protocol.rs    # tipos compartidos
   preflight.rs   # comprobaciones del sistema
-assets/
-  index.html     # UI (sidebar, vistas, modales)
-  core.js        # estado, API con token, modales, ISOs
-  panels.js      # gestor de paneles flotantes (arrastre, resize, z-order, cierre)
-  topology.js    # SVG de topología, posiciones libres por lab e inspector
-  logical.js     # vista lógica, nodos/puertos/cables, router netns y modales
-  views.js       # máquinas, red, terminal, auditoría, ajustes, modales
-  plugins.js     # vista de plugins de integración y ejecuciones
-  terminals.js   # paneles xterm.js (lab/host/serial) y noVNC
-  app.js         # orquestación, polling, arrastre de nodos y acciones
-  app.css
-  vendor/        # xterm.js 5.5 + addon-fit 0.10 (vendorizado)
-  novnc/         # noVNC 1.7.0 (vendorizado)
-  netlab-workstation.svg  # icono del lanzador del menú de aplicaciones
+assets/          # UI web legacy/congelada (HTML/CSS/JS + xterm.js y noVNC vendorizados)
+  index.html, core.js, panels.js, topology.js, logical.js,
+  views.js, plugins.js, terminals.js, app.js, app.css
 plugins/
   wireshark/     # plugin de prueba: plugin.json + run (tcpdump en el netns → Wireshark)
 tests/
-  integration.rs # tests de integración con labs descartables
+  common/mod.rs  # helpers compartidos de integración (Server, HTTP crudo, token)
+  auth.rs, topology.rs, vms.rs, uplink.rs, plugins.rs, mcp.rs  # E2E por dominio
+docs/            # documentación por subsistema (ver índice arriba)
 install.sh       # usuario netlab + systemd + sudoers del helper de uplink + plugins
 .editorconfig    # estilo de indentación/finales de línea por tipo de archivo
 .gitattributes   # normaliza texto a LF y marca binarios
-.gitignore       # excluye target/, estado local, capturas, logs y editores
+.gitignore       # excluye target/, estado local, capturas, logs, claves SSH y editores
 AGENTS.md        # guía para agentes de código (seguridad, comandos, convenciones)
 CLAUDE.md        # punto de entrada para Claude Code (importa AGENTS.md)
 .cursor/rules/   # reglas equivalentes para Cursor
 .github/         # instrucciones para GitHub Copilot
 LICENSE          # GNU AGPL v3.0 (texto completo de la licencia)
-roadmap.md
+roadmap.md       # histórico completo de fases; resumen en docs/12-roadmap.md
 ```
