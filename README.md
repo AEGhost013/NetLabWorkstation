@@ -61,10 +61,11 @@ La UI web legacy y el frontend nativo comparten backend, token de sesión, valid
 laboratorios: puedes alternar entre ambos sin migrar estado. El frontend nativo es el
 cliente mantenido y cubre
 selección/alta de labs, topología lógica interactiva (arrastre, cableado, inspector,
-router netns), VMs y snapshots, red L2, terminales WebSocket (lab, host con
-confirmación, routers y consola serial), auditoría, plugins y ajustes/preflight. No
-incluye VNC ni subida de ISOs desde la ventana (usa la UI web para eso). Al cerrar la
-ventana, el backend embebido se apaga de forma ordenada.
+router netns), vista «Bajo el capó», VMs y snapshots, red L2, terminales WebSocket con
+emulador VT/ANSI (lab, host con confirmación, routers y consola serial), pantalla VNC
+nativa (RFB sobre WebSocket, sin navegador), subida de ISOs y backup de discos qcow2,
+auditoría, plugins y ajustes/preflight. Al cerrar la ventana, el backend embebido se
+apaga de forma ordenada.
 
 El estado se guarda en `~/.netlab-workstation` (cámbialo con `--home` o
 `NETLAB_HOME`). Cada laboratorio se **autoguarda** en `<home>/labs/<id>/lab.json`
@@ -615,7 +616,7 @@ Axum backend (usuario netlab, sin privilegios de red en el host)
 | `WS` | `/ws/labs/{id}/shell` | shell PTY en el netns del lab |
 | `WS` | `/ws/labs/{id}/routers/{name}/shell` | shell PTY dentro del netns de un router ligero |
 | `WS` | `/ws/labs/{id}/vms/{name}/serial` | consola serial interactiva |
-| `WS` | `/ws/labs/{id}/vms/{name}/vnc` | proxy VNC (noVNC) |
+| `WS` | `/ws/labs/{id}/vms/{name}/vnc` | proxy VNC (RFB nativo en `gui`; noVNC en la UI web legacy) |
 | `WS` | `/ws/host/shell?confirm=host` | shell del host (con confirmación) |
 
 ## Tests, calidad y desarrollo
@@ -748,10 +749,12 @@ src/
     mod.rs       # arranque del backend embebido o conexión a un serve existente
     api.rs       # reexportación fina del cliente HTTP compartido
     app/         # estado, tareas, actualización, formato y bucle eframe
-    views/       # una vista por archivo (máquinas, red, terminal, auditoría, plugins, ajustes)
+    views/       # una vista por archivo (hood, máquinas, red, terminal, auditoría, plugins, ajustes)
     dialogs/     # diálogos por familia y helpers puros de formularios
     topology.rs  # vista de topología lógica interactiva
     terminal.rs  # terminal WebSocket del cliente nativo
+    term_emu.rs  # emulador VT/ANSI mínimo (colores, cursor, pantalla alternativa)
+    vnc.rs       # cliente VNC/RFB nativo sobre el WebSocket de QEMU
   auth.rs        # token de sesión y caducidad por inactividad
   manager.rs     # ciclo de vida de labs, ajustes/ISOs, topología, uplink
   plugins.rs     # plugins de integración: manifiestos, ejecución, jobs, cancelación

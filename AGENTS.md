@@ -25,9 +25,9 @@ No hay Node/React en el proyecto: el frontend son IIFE que amplían
 | `src/main.rs` | CLI (`serve`, `preflight`, `mcp`, `supervisor`, `uplink-helper`), arranque y tracing |
 | `src/server.rs` | Axum, rutas REST, WebSockets, auth/CSRF, CSP, assets embebidos |
 | `src/mcp/` | Servidor MCP por stdio (JSON-RPC) en `mod.rs`; catálogo y despacho de herramientas por dominio en `tools/` (`labs`, `l2`, `vms`, `logical`, `plugins`, `system`) |
-| `src/client.rs` | Cliente HTTP local compartido (token, reintento 401 y `send`/`request`), reexportado por el frontend nativo |
+| `src/client.rs` | Cliente HTTP local compartido (token, reintento 401, `send`/`request` y subida/descarga en streaming de ISOs y discos), reexportado por el frontend nativo |
 | `src/validate.rs` | Validadores compartidos de ids, componentes de ruta, nombres de VM/nodo/interfaz/instantánea y archivos de subida |
-| `src/native/` | **Frontend principal y mantenido** egui/eframe (`gui`): `app/` (estado, tareas, actualización, formato y bucle eframe), `views/` (una por vista), `dialogs/` (por familia y `forms.rs` puro), `topology.rs`, `terminal.rs` y `api.rs` que reexporta `crate::client` |
+| `src/native/` | **Frontend principal y mantenido** egui/eframe (`gui`): `app/` (estado, tareas, actualización, formato y bucle eframe), `views/` (una por vista, incluida `hood.rs` para «Bajo el capó»), `dialogs/` (por familia y `forms.rs` puro), `topology.rs`, `terminal.rs`, `term_emu.rs` (emulador VT/ANSI mínimo), `vnc.rs` (cliente RFB/VNC nativo) y `api.rs` que reexporta `crate::client` |
 | `src/auth.rs` | Token de sesión, caducidad por inactividad y rotación |
 | `src/manager.rs` | Ciclo de vida de labs, autoguardado/restauración (`labs/<id>/lab.json`), RPC al supervisor, ajustes/ISOs, topologías, uplink |
 | `src/supervisor/` | Netns, L2 (`l2.rs`), VMs/QEMU (`vms.rs`, `qemu.rs`), serial y terminales (`terminal.rs`), nodos lógicos/cables (`logical.rs` y cálculos puros en `logical_model.rs`), routers netns (`routers.rs`), uplink (`uplink.rs`) y helpers (`netns.rs`); `mod.rs` concentra arranque, RPC y estado |

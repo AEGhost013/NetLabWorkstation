@@ -183,8 +183,8 @@ netlab-workstation gui --connect-only --port 8787
   export/import y `ws_url`.
 - `app/`:
   - `mod.rs`: reexporta los tipos y helpers de estado/formato.
-  - `state.rs`: `NativeApp`, `View`, `Msg`, formularios, confirmaciones y sesión de
-    terminal; canal `mpsc` para resultados de tareas en hilos.
+  - `state.rs`: `NativeApp`, `View` (incluida `Hood`), `Msg`, formularios, confirmaciones
+    y sesión de terminal/VNC; canal `mpsc` para resultados de tareas en hilos.
   - `tasks.rs`: lanzamiento de tareas en segundo plano y polling del estado cada 2 s,
     labs cada 5 s, jobs de plugins cada 1,2 s en la vista Plugins.
   - `update.rs`: manejo de mensajes, selección de laboratorio, toasts, confirmaciones y
@@ -197,27 +197,45 @@ netlab-workstation gui --connect-only --port 8787
   `POST /layout` (`view: "logical"`), clic en dos puertos para cablear y botón ⟲ para
   restablecer la disposición. El inspector muestra puertos, MAC/IP/direcciones, acciones
   de VM (iniciar/detener/serial), configuración/shell del router netns, uplink y borrado.
-- `views/`: un archivo por vista — `machines.rs` (VM, snapshots, ISO, adjuntar NIC,
-  borrado con confirmación y opción de conservar disco), `network.rs` (bridges, veth,
-  VLAN, master L2, uplink autorizado), `terminal.rs` (shell del lab/host con casilla de
-  confirmación, routers y serial de VMs), `audit.rs`, `plugins.rs` (objetivos, acciones,
-  ejecuciones y cancelar) y `settings.rs` (preflight, ISO dir, export/import a archivo,
-  instantáneas de topología y zona peligrosa).
+- `views/`: un archivo por vista — `hood.rs` (vista «Bajo el capó»: bridges, VMs, taps,
+  veth/VLAN, disposición automática o `hood_positions` con arrastre, zoom/paneo, guardado
+  `POST /layout` `view: "hood"`, inspector con acciones de VM, NIC, master L2, backup de
+  disco y borrado), `machines.rs` (VM, snapshots, ISO, adjuntar NIC, VNC, subida/descarga
+  de disco qcow2, borrado con confirmación y opción de conservar disco), `network.rs`
+  (bridges, veth, VLAN, master L2, uplink autorizado), `terminal.rs` (shell del lab/host
+  con casilla de confirmación, routers, serial de VMs y pantalla VNC), `audit.rs`,
+  `plugins.rs` (objetivos, acciones, ejecuciones y cancelar) y `settings.rs` (preflight,
+  ISO dir con subida en streaming, export/import a archivo, instantáneas de topología y
+  zona peligrosa).
 - `dialogs/`: `lab.rs` (alta de laboratorio), `vm.rs` (VM, instantáneas e ISO),
   `node.rs` (nodo lógico y router netns), `network.rs` (uplink y primitivas L2),
   `confirm.rs` (confirmación de acciones destructivas) y `forms.rs` (builders puros de
   `VmSpec`/`NodeCreateRequest` con tests unitarios).
 - `terminal.rs`: WebSocket cliente con `tungstenite`, tiempo de lectura corto y hilo
-  dedicado; limpia secuencias ANSI/OSC y normaliza CRLF. La entrada es por línea (Enter),
-  con botones `Ctrl+C` y `Tab`; no es un emulador completo (sin control de cursor ni
-  colores).
-- `mod.rs`: detección de backend existente, arranque embebido y bucle `eframe::run_native`.
+  dedicado; alimenta bytes (UTF-8 troceado incluido) a `term_emu.rs`, que mantiene
+  rejilla, cursor visible, pantalla alternativa, región de scroll, SGR 16/256/true color
+  y secuencias CSI habituales. El teclado se reenvía directo al PTY (texto, flechas,
+  Tab, Enter, Backspace, Supr, Home/End, F1–F12, Ctrl+tecla y Alt) con foco al hacer clic
+  en la pantalla; botones rápidos Ctrl+C/D/L, Tab y Esc.
+- `vnc.rs`: cliente RFB 3.8 mínimo sobre el WebSocket `/ws/labs/{id}/vms/{name}/vnc`
+  con codificación `Raw`, formato de píxel BGRX de 32 bits y textura egui; reenvía ratón
+  (botones, rueda) y teclado (keysyms X11, modificadores y pegado). Sustituye a noVNC en
+  la ventana nativa.
+- `mod.rs`: detección de backend existente, arranque embebido, bucle `eframe::run_native`
+  y registro de `term_emu`/`vnc`.
 
 ### Alcance y limitaciones
 
-- Cubre el flujo principal: labs, topología lógica, VMs/snapshots, red L2, terminales,
-  auditoría, plugins y ajustes; la vista «Bajo el capó», VNC/noVNC, subida de ISOs y la
-  descarga/subida de discos se siguen usando desde la UI web.
+- Cubre la paridad funcional: labs, topología lógica, «Bajo el capó», VMs/snapshots, red
+  L2, VNC nativo, terminal VT/ANSI, subida de ISOs, descarga/subida de discos, auditoría,
+  plugins y ajustes/preflight.
+- El emulador de terminal es deliberadamente mínimo: cubre shell, editores y programas
+  con colores/cursor/pantalla alternativa, pero no implementa todos los modos DEC/xterm
+  (ratón en la aplicación, bracketed paste, reflow al redimensionar, etc.).
+- VNC usa `Raw` sin compresión y sin autenticación RFB (el socket de QEMU es local y va
+  tras el WebSocket autenticado del backend); no hay escalado remoto ni portapapeles
+  bidireccional. La subida de ISOs/discos y la descarga no muestran barra de progreso:
+  se ejecutan en hilo y avisan con toast al terminar.
 - Los textos y errores están en español y las acciones destructivas piden confirmación
   explícita (borrar lab/VM/nodo/bridge/veth/cable, restaurar/borrar snapshots).
 - Los terminales usan la API `/ws/...` con `?token=`; el shell del host solo se ofrece
