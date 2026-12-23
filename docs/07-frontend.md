@@ -212,7 +212,8 @@ netlab-workstation gui --connect-only --port 8787
   con casilla de confirmación, routers, serial de VMs y pantalla VNC), `audit.rs`,
   `plugins.rs` (objetivos, acciones, ejecuciones y cancelar), `resources.rs` (vista
   «Recursos»: directorio de ISOs/imágenes, listado de `*.iso`/`*.qcow2`, recientes y
-  subida en streaming de `.iso`/`.img`/`.qcow2`, accesible sin laboratorio activo) y
+  subida en streaming de `.iso`/`.img`/`.qcow2`, con botón «Examinar…» que abre el
+  selector nativo de archivos vía portal XDG (`rfd`), accesible sin laboratorio activo) y
   `settings.rs` (preflight, export/import a archivo, instantáneas de topología y
   zona peligrosa).
 - `dialogs/`: `lab.rs` (alta de laboratorio), `vm.rs` (VM, instantáneas e ISO),

@@ -153,8 +153,9 @@ Detalle de red, nodos y persistencia: [`docs/06-supervisor-red.md`](docs/06-supe
 - Cada ISO usada se recuerda en `<home>/settings.json` (`recent_isos`). En *Recursos →
   Directorio de recursos* se configura una carpeta y se listan sus `*.iso` y `*.qcow2`
   (`images` en `GET /api/isos`); si no existe `settings.json` se usa `<estado>/isos`.
-  La vista *Recursos* también permite subir ISOs/imágenes en streaming y está accesible
-  aunque no haya laboratorio activo.
+  La vista *Recursos* también permite subir ISOs/imágenes en streaming (con el botón
+  *Examinar…* se abre el selector nativo de archivos) y está accesible aunque no haya
+  laboratorio activo.
 - El modal de VM permite elegir ISO o escribir una ruta absoluta, y subir archivos
   (`POST /api/isos/upload?name=…`, `.iso`/`.img`/`.qcow2`, firma `QFI\xfb` en qcow2, sin
   sobrescribir salvo `overwrite=true`).

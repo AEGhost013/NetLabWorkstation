@@ -3,13 +3,27 @@
 //!
 //! Los datos vienen de `GET /api/isos` (`Msg::Isos`); el directorio se guarda
 //! con `POST /api/settings` y la subida usa `POST /api/isos/upload` en segundo
-//! plano sin bloquear el hilo de dibujo.
+//! plano sin bloquear el hilo de dibujo. El botón «Examinar…» abre el selector
+//! nativo de archivos (`rfd`, vía portal XDG) y sube el archivo elegido.
 
 use crate::native::app::*;
 use eframe::egui;
 use std::path::Path;
 
 impl NativeApp {
+    /// Lanza la subida en segundo plano de `src` al directorio de recursos.
+    fn start_iso_upload(&self, src: String) {
+        let src = src.trim().to_string();
+        if src.is_empty() {
+            return;
+        }
+        let overwrite = self.iso_upload_overwrite;
+        self.spawn_action("Subir imagen", move |c| {
+            c.upload_iso_file(Path::new(&src), overwrite)?;
+            Ok(base_name(&src))
+        });
+    }
+
     pub(in crate::native) fn view_resources(&mut self, ui: &mut egui::Ui) {
         let isos = self.isos.clone();
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -147,6 +161,7 @@ impl NativeApp {
 
             ui.separator();
             ui.heading("Subir ISO o imagen");
+            let mut pick_file = false;
             ui.horizontal(|ui| {
                 ui.label("Archivo local:");
                 ui.add(
@@ -154,20 +169,34 @@ impl NativeApp {
                         .desired_width(420.0)
                         .hint_text("/ruta/imagen.iso, .img o .qcow2"),
                 );
+                if ui
+                    .button("Examinar…")
+                    .on_hover_text("Abre el explorador de archivos y sube la ISO o imagen elegida")
+                    .clicked()
+                {
+                    pick_file = true;
+                }
                 ui.checkbox(&mut self.iso_upload_overwrite, "Sobrescribir si existe");
             });
+            if pick_file {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Seleccionar ISO o imagen para subir")
+                    .add_filter("ISOs e imágenes", &["iso", "img", "qcow2"])
+                    .add_filter("ISOs", &["iso"])
+                    .add_filter("Imágenes de disco", &["img", "qcow2"])
+                    .pick_file()
+                {
+                    self.iso_upload_path = path.to_string_lossy().into_owned();
+                    self.start_iso_upload(self.iso_upload_path.clone());
+                }
+            }
             let trimmed = self.iso_upload_path.trim().to_string();
             let can_upload = !trimmed.is_empty();
             if ui
                 .add_enabled(can_upload, egui::Button::new("Subir a Recursos"))
                 .clicked()
             {
-                let src = trimmed.clone();
-                let overwrite = self.iso_upload_overwrite;
-                self.spawn_action("Subir imagen", move |c| {
-                    c.upload_iso_file(Path::new(&src), overwrite)?;
-                    Ok(base_name(&src))
-                });
+                self.start_iso_upload(trimmed);
             }
             ui.label(
                 egui::RichText::new(
