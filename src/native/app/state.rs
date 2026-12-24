@@ -393,9 +393,7 @@ impl NativeApp {
         client: ApiClient,
         home: PathBuf,
     ) -> Self {
-        let mut fonts = egui::FontDefinitions::default();
-        egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-        cc.egui_ctx.set_fonts(fonts);
+        super::theme::install_fonts(&cc.egui_ctx);
         super::theme::install_style(&cc.egui_ctx);
         let (tx, rx) = channel();
         let mut app = Self {

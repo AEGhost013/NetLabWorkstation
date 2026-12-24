@@ -44,6 +44,15 @@ pub(in crate::native) const RIBBON_GROUP_HEIGHT: f32 = 84.0;
 pub(in crate::native) const TITLE_BAR_HEIGHT: f32 = 30.0;
 pub(in crate::native) const TAB_HEIGHT: f32 = 28.0;
 
+/// Instala las fuentes del tema: fuentes por defecto de egui más Phosphor como
+/// fallback de texto proporcional, de modo que los iconos se mezclen con las
+/// etiquetas sin mostrar glifos ausentes («tofu»).
+pub(in crate::native) fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    ctx.set_fonts(fonts);
+}
+
 /// Instala `egui::Visuals` y la escala tipográfica/espaciado del tema oscuro.
 pub(in crate::native) fn install_style(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
@@ -310,6 +319,64 @@ mod tests {
         const {
             assert!(SPACE_XS < SPACE_SM && SPACE_SM < SPACE_MD && SPACE_MD < SPACE_LG);
             assert!(RIBBON_BUTTON_HEIGHT < RIBBON_GROUP_HEIGHT);
+        }
+    }
+
+    #[test]
+    fn instala_iconos_phosphor_en_texto_proporcional() {
+        use egui_phosphor::regular as icon;
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let font = egui::FontId::proportional(14.0);
+        // Cubre los iconos usados por la shell, las vistas y los diálogos.
+        let icons = [
+            icon::ARROWS_CLOCKWISE,
+            icon::ARROW_LEFT,
+            icon::ARROW_RIGHT,
+            icon::BRIDGE,
+            icon::BUG,
+            icon::CAMERA,
+            icon::CARET_DOWN,
+            icon::CARET_UP,
+            icon::CHECK_CIRCLE,
+            icon::CIRCLE,
+            icon::CLOUD,
+            icon::CROSSHAIR,
+            icon::DESKTOP,
+            icon::FOLDER_OPEN,
+            icon::GEAR,
+            icon::HOUSE,
+            icon::KEYBOARD,
+            icon::LAYOUT,
+            icon::LINK,
+            icon::LINK_SIMPLE_HORIZONTAL,
+            icon::LIST_CHECKS,
+            icon::MAGNIFYING_GLASS,
+            icon::MAGNIFYING_GLASS_MINUS,
+            icon::MAGNIFYING_GLASS_PLUS,
+            icon::PLAY,
+            icon::PLUG,
+            icon::PLUGS,
+            icon::PLUS,
+            icon::QUESTION,
+            icon::RECTANGLE,
+            icon::SHARE_NETWORK,
+            icon::SIDEBAR,
+            icon::STOP,
+            icon::TAG,
+            icon::TERMINAL,
+            icon::TRASH,
+            icon::UPLOAD_SIMPLE,
+            icon::WARNING,
+            icon::WRENCH,
+            icon::X_CIRCLE,
+        ];
+        for glyph in icons {
+            assert!(
+                ctx.fonts_mut(|fonts| fonts.has_glyph(&font, glyph.chars().next().unwrap())),
+                "falta el icono Phosphor U+{:04X}",
+                glyph.chars().next().unwrap() as u32
+            );
         }
     }
 }
