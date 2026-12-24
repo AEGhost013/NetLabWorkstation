@@ -91,6 +91,7 @@ pub(in crate::native) fn fmt_time(ts: u64) -> String {
     }
 }
 
+#[allow(dead_code)]
 pub(in crate::native) fn fmt_gps_time(ts: u64) -> String {
     if ts == 0 {
         return "—".into();

@@ -67,7 +67,8 @@ impl NativeApp {
                 View::Topology => self.view_topology(ui),
                 View::Machines => self.view_machines(ui),
                 View::Network => self.view_network(ui),
-                View::Resources | View::Settings => self.view_settings(ui),
+                View::Resources => self.view_resources(ui),
+                View::Settings => self.view_settings(ui),
                 View::Plugins => self.view_plugins(ui),
             });
 

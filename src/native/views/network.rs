@@ -96,28 +96,33 @@ impl NativeApp {
                         } else {
                             iface.addresses.join(", ")
                         });
-                        ui.label(egui::RichText::new(&iface.mac).small());
+                        ui.label(egui::RichText::new(&iface.mac).size(14.0));
+                        let is_loopback = iface.name == "lo";
                         let current = self
                             .master_edit
                             .get(&iface.name)
                             .cloned()
                             .unwrap_or_else(|| iface.master.clone().unwrap_or_default());
                         let mut chosen = current;
-                        egui::ComboBox::from_id_salt(("master", &iface.name))
-                            .selected_text(if chosen.is_empty() { "—" } else { &chosen })
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut chosen, String::new(), "—");
-                                for bridge in &lab.bridges {
-                                    ui.selectable_value(
-                                        &mut chosen,
-                                        bridge.name.clone(),
-                                        &bridge.name,
-                                    );
-                                }
-                            });
+                        if is_loopback {
+                            ui.label("—");
+                        } else {
+                            egui::ComboBox::from_id_salt(("master", &iface.name))
+                                .selected_text(if chosen.is_empty() { "—" } else { &chosen })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut chosen, String::new(), "—");
+                                    for bridge in &lab.bridges {
+                                        ui.selectable_value(
+                                            &mut chosen,
+                                            bridge.name.clone(),
+                                            &bridge.name,
+                                        );
+                                    }
+                                });
+                        }
                         self.master_edit.insert(iface.name.clone(), chosen.clone());
                         ui.horizontal(|ui| {
-                            if ui.small_button("Aplicar master").clicked() {
+                            if !is_loopback && ui.small_button("Aplicar master").clicked() {
                                 if let Some(lab_id) = self.current_lab.clone() {
                                     let iface_name = iface.name.clone();
                                     let master = if chosen.is_empty() {
