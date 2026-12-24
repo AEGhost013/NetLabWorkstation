@@ -7,7 +7,8 @@ impl NativeApp {
     pub(super) fn show_bottom_drawer(&mut self, ui: &mut egui::Ui) {
         egui::Panel::bottom("bottom_drawer")
             .resizable(true)
-            .default_size(230.0)
+            .default_size(180.0)
+            .min_size(90.0)
             .frame(
                 egui::Frame::new()
                     .fill(PANEL_FILL)

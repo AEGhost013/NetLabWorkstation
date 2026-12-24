@@ -12,6 +12,7 @@ impl NativeApp {
         let mut cancel = false;
         let mut confirm = false;
         egui::Window::new(&dialog.title)
+            .movable(true)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))

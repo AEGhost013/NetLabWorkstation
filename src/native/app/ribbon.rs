@@ -140,13 +140,16 @@ impl NativeApp {
             });
         });
         ui.separator();
-        Self::ribbon_group(ui, "Lienzo", |ui| {
+        Self::ribbon_group(ui, "Cableado y cámara", |ui| {
             ui.add_enabled_ui(self.lab_ready(), |ui| {
-                if ui.button("Topología").clicked() {
+                if ui.button("Conectar puerto").clicked() {
                     self.view = View::Topology;
+                    self.port_pick = None;
                 }
-                if ui.button("Recursos").clicked() {
-                    self.view = View::Resources;
+                if ui.button("Centrar cámara").clicked() {
+                    self.topo_zoom = 1.0;
+                    self.topo_pan = egui::Vec2::ZERO;
+                    self.view = View::Topology;
                 }
             });
         });
@@ -167,15 +170,20 @@ impl NativeApp {
             });
         });
         ui.separator();
-        Self::ribbon_group(ui, "Terminal", |ui| {
+        Self::ribbon_group(ui, "Instantánea", |ui| {
             ui.add_enabled_ui(self.lab_ready(), |ui| {
-                if ui.button("Abrir terminal").clicked() {
-                    self.drawer_tab = DrawerTab::Terminal;
-                    self.bottom_drawer_visible = true;
-                    let ctx = ui.ctx().clone();
-                    self.open_lab_shell(&ctx);
+                if ui.button("Topología").clicked() {
+                    self.view = View::Settings;
+                    self.refresh_topo_snaps();
                 }
             });
+        });
+        ui.separator();
+        Self::ribbon_group(ui, "Validación", |ui| {
+            if ui.button("Validar entorno").clicked() {
+                self.refresh_preflight();
+                self.view = View::Settings;
+            }
         });
     }
 
@@ -227,11 +235,10 @@ impl NativeApp {
     }
 
     fn ribbon_group(ui: &mut egui::Ui, title: &str, add_controls: impl FnOnce(&mut egui::Ui)) {
-        ui.vertical(|ui| {
+        ui.vertical_centered(|ui| {
             ui.horizontal(|ui| add_controls(ui));
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(title).small().color(MUTED));
-            });
+            ui.add_space(2.0);
+            ui.label(egui::RichText::new(title).small().color(MUTED));
         });
     }
 
