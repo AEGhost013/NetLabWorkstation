@@ -14,6 +14,7 @@ impl NativeApp {
         let mut submit = false;
         let mut form = self.uplink_form.clone();
         egui::Window::new("Autorizar uplink")
+            .movable(true)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
@@ -70,6 +71,7 @@ impl NativeApp {
             let mut submit = false;
             let mut name = self.bridge_name.clone();
             egui::Window::new("Nuevo bridge")
+                .movable(true)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
@@ -110,6 +112,7 @@ impl NativeApp {
             let mut name = self.link_name.clone();
             let mut peer = self.link_peer.clone();
             egui::Window::new("Nuevo enlace veth")
+                .movable(true)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
@@ -166,6 +169,7 @@ impl NativeApp {
                 .map(|l| l.interfaces.iter().map(|i| i.name.clone()).collect())
                 .unwrap_or_default();
             egui::Window::new("Nueva VLAN 802.1Q")
+                .movable(true)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))

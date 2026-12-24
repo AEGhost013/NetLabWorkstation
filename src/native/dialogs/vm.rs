@@ -31,6 +31,7 @@ impl NativeApp {
         let mut form = self.vm_form.clone();
         let mut error = self.vm_form_error.clone();
         egui::Window::new("Nueva máquina virtual")
+            .movable(true)
             .collapsible(false)
             .resizable(true)
             .default_width(560.0)
@@ -267,6 +268,7 @@ impl NativeApp {
             .map(|v| v.state == "running")
             .unwrap_or(false);
         egui::Window::new(format!("Instantáneas de {vm}"))
+            .movable(true)
             .collapsible(false)
             .resizable(true)
             .default_width(460.0)
@@ -380,6 +382,7 @@ impl NativeApp {
         let mut submit = false;
         let mut value = self.iso_edit_value.clone();
         egui::Window::new(format!("ISO de arranque de {vm}"))
+            .movable(true)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))

@@ -13,6 +13,7 @@ impl NativeApp {
         let mut submit = false;
         let mut name = self.new_lab_name.clone();
         egui::Window::new("Nuevo laboratorio")
+            .movable(true)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))

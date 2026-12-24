@@ -75,9 +75,14 @@ impl NativeApp {
                                 )
                                 .clicked()
                             {
-                                self.selected_node = Some(node.id.clone());
-                                self.selected_cable = None;
-                                self.hood_selected = None;
+                                if self.selected_node.as_deref() == Some(&node.id) {
+                                    self.selected_node = None;
+                                    self.port_pick = None;
+                                } else {
+                                    self.selected_node = Some(node.id.clone());
+                                    self.selected_cable = None;
+                                    self.hood_selected = None;
+                                }
                             }
                             ui.label(
                                 egui::RichText::new(format!(
@@ -119,9 +124,14 @@ impl NativeApp {
                                 )
                                 .clicked()
                             {
-                                self.selected_cable = Some(cable.id.clone());
-                                self.selected_node = None;
-                                self.hood_selected = None;
+                                if self.selected_cable.as_deref() == Some(&cable.id) {
+                                    self.selected_cable = None;
+                                    self.port_pick = None;
+                                } else {
+                                    self.selected_cable = Some(cable.id.clone());
+                                    self.selected_node = None;
+                                    self.hood_selected = None;
+                                }
                             }
                         }
                     },

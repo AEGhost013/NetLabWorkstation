@@ -26,6 +26,7 @@ impl NativeApp {
         let mut form = self.node_form.clone();
         let mut error = self.node_form_error.clone();
         egui::Window::new("Nuevo nodo lógico")
+            .movable(true)
             .collapsible(false)
             .resizable(true)
             .default_width(540.0)
@@ -273,6 +274,7 @@ impl NativeApp {
         let mut cancel = false;
         let mut submit = false;
         egui::Window::new(format!("Configurar router · {}", form.node_ref))
+            .movable(true)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))

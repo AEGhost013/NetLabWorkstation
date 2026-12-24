@@ -16,6 +16,24 @@ impl NativeApp {
                     .inner_margin(egui::Margin::symmetric(8, 6)),
             )
             .show(ui, |ui| {
+                if self.selected_node.is_some() || self.selected_cable.is_some() {
+                    ui.horizontal(|ui| {
+                        if ui.button("← Resumen del lab").clicked() {
+                            self.selected_node = None;
+                            self.selected_cable = None;
+                            self.hood_selected = None;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("✕ Deseleccionar").clicked() {
+                                self.selected_node = None;
+                                self.selected_cable = None;
+                                self.hood_selected = None;
+                                self.port_pick = None;
+                            }
+                        });
+                    });
+                    ui.separator();
+                }
                 egui::ScrollArea::vertical()
                     .id_salt("inspector-scroll")
                     .show(ui, |ui| {
@@ -68,9 +86,14 @@ impl NativeApp {
                 )
                 .clicked()
             {
-                self.selected_node = Some(node.id.clone());
-                self.selected_cable = None;
-                self.hood_selected = None;
+                if self.selected_node.as_deref() == Some(&node.id) {
+                    self.selected_node = None;
+                    self.port_pick = None;
+                } else {
+                    self.selected_node = Some(node.id.clone());
+                    self.selected_cable = None;
+                    self.hood_selected = None;
+                }
             }
         }
         ui.separator();
@@ -88,9 +111,14 @@ impl NativeApp {
                 )
                 .clicked()
             {
-                self.selected_cable = Some(cable.id.clone());
-                self.selected_node = None;
-                self.hood_selected = None;
+                if self.selected_cable.as_deref() == Some(&cable.id) {
+                    self.selected_cable = None;
+                    self.port_pick = None;
+                } else {
+                    self.selected_cable = Some(cable.id.clone());
+                    self.selected_node = None;
+                    self.hood_selected = None;
+                }
             }
         }
     }

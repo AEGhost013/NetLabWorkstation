@@ -17,6 +17,14 @@ impl NativeApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| self.show_menu_bar(ui));
             });
+        egui::Panel::top("ribbon")
+            .frame(
+                egui::Frame::new()
+                    .fill(RIBBON_FILL)
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 43, 56)))
+                    .inner_margin(egui::Margin::symmetric(6, 4)),
+            )
+            .show(ui, |ui| self.show_ribbon(ui));
         egui::Panel::top("document-tabs")
             .frame(
                 egui::Frame::new()
@@ -27,14 +35,6 @@ impl NativeApp {
             .show(ui, |ui| {
                 self.show_document_tabs(ui);
             });
-        egui::Panel::top("ribbon")
-            .frame(
-                egui::Frame::new()
-                    .fill(RIBBON_FILL)
-                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 43, 56)))
-                    .inner_margin(egui::Margin::symmetric(6, 4)),
-            )
-            .show(ui, |ui| self.show_ribbon(ui));
 
         let workspace = self.view != View::Welcome && self.current_lab.is_some();
         egui::Panel::bottom("status-bar")
@@ -124,6 +124,7 @@ impl NativeApp {
     fn show_help_windows(&mut self, ctx: &egui::Context) {
         if self.show_shortcuts {
             egui::Window::new("Atajos de teclado")
+                .movable(true)
                 .collapsible(false)
                 .open(&mut self.show_shortcuts)
                 .show(ctx, |ui| {
@@ -151,6 +152,7 @@ impl NativeApp {
         }
         if self.show_about {
             egui::Window::new("Acerca de NetLab Workstation")
+                .movable(true)
                 .collapsible(false)
                 .resizable(false)
                 .open(&mut self.show_about)

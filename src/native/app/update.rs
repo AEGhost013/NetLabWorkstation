@@ -17,10 +17,12 @@ impl NativeApp {
     pub(in crate::native) fn select_lab(&mut self, id: String) {
         if self.current_lab.as_deref() == Some(&id) {
             self.view = View::Topology;
+            self.ribbon_tab = RibbonTab::Topology;
             return;
         }
         self.current_lab = Some(id);
         self.view = View::Topology;
+        self.ribbon_tab = RibbonTab::Topology;
         self.lab_state = None;
         self.selected_node = None;
         self.selected_cable = None;
