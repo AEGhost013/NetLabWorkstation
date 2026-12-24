@@ -251,6 +251,19 @@ Notas:
   logs ni temporales. Comprueba `git status --porcelain` antes de commitear.
 - No reescribas historia ni hagas `git push --force` salvo petición explícita.
 
+## Seguimiento de tareas (`TODO.md`)
+
+- Al empezar un trabajo, crea (si no existe) o actualiza `TODO.md` en la raíz
+  con tareas concretas y verificables en formato checklist (`- [ ]`).
+- Al completar cada tarea, marca su casilla como hecha (`- [x]`) **en el mismo
+  commit** en el que entregas el código o la documentación de esa tarea; no
+  marques una tarea sin su commit correspondiente.
+- Haz un commit atómico por tarea completada, con mensaje en español que
+  describa el cambio. No agrupes varias tareas en un solo commit salvo que
+  sean inseparables para compilar o pasar las pruebas.
+- Si una tarea se divide o aparecen nuevas, actualiza `TODO.md` en el commit
+  que corresponda para que la lista refleje siempre el estado real.
+
 ## Definición de «terminado»
 
 1. El cambio compila y los comandos de la sección de calidad pasan.
