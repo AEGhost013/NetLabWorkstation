@@ -1,11 +1,83 @@
-//! Barra de menús y comandos globales.
+//! Barra de título azul y menús «Archivo» / «Ayuda» de la cabecera Office 2013.
 
 use super::*;
 use eframe::egui;
+use egui::containers::menu::MenuButton;
 
 impl NativeApp {
-    pub(super) fn show_menu_bar(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Archivo", |ui| {
+    /// Fila superior de la cabecera: acciones rápidas, título y estado de conexión.
+    pub(super) fn show_title_bar(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(SPACE_XS);
+        if header_icon_button(ui, egui_phosphor::regular::HOUSE, "Inicio (Ctrl+H)") {
+            self.view = View::Welcome;
+        }
+        if header_icon_button(
+            ui,
+            egui_phosphor::regular::PLUS,
+            "Nuevo laboratorio (Ctrl+N)",
+        ) {
+            self.new_lab_name.clear();
+            self.show_new_lab = true;
+        }
+        if header_icon_button(
+            ui,
+            egui_phosphor::regular::ARROWS_CLOCKWISE,
+            "Refrescar laboratorios y estado",
+        ) {
+            self.refresh_labs();
+            self.refresh_state();
+        }
+        ui.add_space(SPACE_SM);
+
+        ui.label(
+            egui::RichText::new("NetLab Workstation")
+                .strong()
+                .size(14.0)
+                .color(HEADER_TEXT),
+        );
+        let active_lab = self
+            .current_lab
+            .as_ref()
+            .and_then(|id| self.labs.iter().find(|lab| &lab.id == id))
+            .map(|lab| lab.name.clone());
+        if let Some(name) = active_lab {
+            ui.label(
+                egui::RichText::new(format!("— {}", shorten_label(&name, 36)))
+                    .size(13.0)
+                    .color(HEADER_MUTED),
+            );
+        }
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(SPACE_SM);
+            let (text, color) = if self.api_connected {
+                ("Conectado", RUNNING_COLOR)
+            } else if self.connection_error.is_some() || !self.labs_inflight {
+                ("Sin conexión", ERR_COLOR)
+            } else {
+                ("Conectando…", WARN_COLOR)
+            };
+            ui.label(egui::RichText::new(text).small().color(HEADER_MUTED));
+            ui.label(
+                egui::RichText::new(egui_phosphor::regular::PLUG)
+                    .small()
+                    .color(color),
+            );
+        });
+    }
+
+    /// Pestaña «Archivo» (estilo backstage simplificado) en la fila de pestañas.
+    pub(super) fn show_file_menu(&mut self, ui: &mut egui::Ui) {
+        let button = egui::Button::new(
+            egui::RichText::new("Archivo")
+                .strong()
+                .size(13.0)
+                .color(HEADER_TEXT),
+        )
+        .fill(HEADER_DARK)
+        .stroke(egui::Stroke::NONE)
+        .corner_radius(egui::CornerRadius::same(RADIUS_SM));
+        MenuButton::from_button(button).ui(ui, |ui| {
             if ui.button("Inicio\tCtrl+H").clicked() {
                 self.view = View::Welcome;
                 ui.close();
@@ -24,9 +96,15 @@ impl NativeApp {
                     self.current_lab.is_some(),
                     egui::Button::new("Exportar laboratorio…"),
                 )
+                .on_disabled_hover_text("Abre un laboratorio para poder exportarlo")
                 .clicked()
             {
                 self.view = View::Resources;
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("Preferencias / Ajustes…\tCtrl+,").clicked() {
+                self.view = View::Settings;
                 ui.close();
             }
             ui.separator();
@@ -35,91 +113,25 @@ impl NativeApp {
                 ui.close();
             }
         });
-        ui.menu_button("Edición", |ui| {
-            if ui.button("Preferencias / Ajustes…\tCtrl+,").clicked() {
-                self.view = View::Settings;
-                ui.close();
-            }
-        });
-        ui.menu_button("Ver", |ui| {
-            ui.checkbox(
-                &mut self.explorer_visible,
-                "Explorador del laboratorio\tCtrl+B",
-            );
-            ui.checkbox(&mut self.inspector_visible, "Inspector\tCtrl+I");
-            ui.checkbox(&mut self.bottom_drawer_visible, "Cajón inferior\tCtrl+J");
-            let mut collapsed = self.ribbon_collapsed;
-            if ui
-                .checkbox(&mut collapsed, "Colapsar ribbon\tCtrl+F1")
-                .changed()
-            {
-                self.ribbon_collapsed = collapsed;
-            }
-        });
-        ui.menu_button("Laboratorio", |ui| {
-            ui.add_enabled_ui(self.current_lab.is_some(), |ui| {
-                if ui.button("Iniciar todas las VMs\tF5").clicked() {
-                    self.run_all_vms("start");
-                    ui.close();
-                }
-                if ui.button("Detener todas las VMs\tShift+F5").clicked() {
-                    self.run_all_vms("stop");
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Refrescar estado").clicked() {
-                    self.refresh_labs();
-                    self.refresh_state();
-                    ui.close();
-                }
-                if ui.button("Validar entorno").clicked() {
-                    self.refresh_preflight();
-                    ui.close();
-                }
-            });
-        });
-        ui.menu_button("Herramientas", |ui| {
-            ui.add_enabled_ui(self.current_lab.is_some(), |ui| {
-                if ui.button("Terminal").clicked() {
-                    self.drawer_tab = DrawerTab::Terminal;
-                    self.bottom_drawer_visible = true;
-                    ui.close();
-                }
-                if ui.button("Auditoría").clicked() {
-                    self.drawer_tab = DrawerTab::Audit;
-                    self.bottom_drawer_visible = true;
-                    ui.close();
-                }
-                if ui.button("Bajo el capó").clicked() {
-                    self.drawer_tab = DrawerTab::Hood;
-                    self.bottom_drawer_visible = true;
-                    ui.close();
-                }
-            });
-            if ui.button("Gestor de plugins…").clicked() {
-                self.view = View::Plugins;
-                ui.close();
-            }
-        });
-        ui.menu_button("Ayuda", |ui| {
+    }
+
+    /// Menú «Ayuda» alineado a la derecha de las pestañas del ribbon.
+    pub(super) fn show_help_menu(&mut self, ui: &mut egui::Ui) {
+        let button = egui::Button::new(
+            egui::RichText::new(format!("{}  Ayuda", egui_phosphor::regular::QUESTION))
+                .size(12.0)
+                .color(HEADER_TEXT),
+        )
+        .frame(false);
+        MenuButton::from_button(button).ui(ui, |ui| {
             if ui.button("Atajos de teclado").clicked() {
                 self.show_shortcuts = true;
                 ui.close();
             }
-            if ui.button("Acerca de").clicked() {
+            if ui.button("Acerca de NetLab Workstation").clicked() {
                 self.show_about = true;
                 ui.close();
             }
-        });
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let active = self
-                .current_lab
-                .as_ref()
-                .and_then(|id| self.labs.iter().find(|lab| &lab.id == id))
-                .map(|lab| lab.name.as_str())
-                .unwrap_or("Sin laboratorio activo");
-            ui.label(egui::RichText::new(active).small().color(MUTED));
         });
     }
 }

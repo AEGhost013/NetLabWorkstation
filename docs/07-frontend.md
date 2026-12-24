@@ -187,7 +187,7 @@ netlab-workstation gui --connect-only --port 8787
   labs, VMs, snapshots, red, nodos/cables, router, layout, plugins, ajustes, preflight,
   export/import y `ws_url`.
 - `app/`:
-  - `mod.rs`: reexporta los tipos y helpers de estado/formato.
+  - `mod.rs`: reexporta los tipos y helpers de estado, formato y tema.
   - `state.rs`: `NativeApp`, `View` (Inicio, documentos, Recursos y destinos temporales),
     pestañas de ribbon/cajón, visibilidad de paneles, `Msg`, formularios, confirmaciones
     y sesión de terminal/VNC; canal `mpsc` para resultados de tareas en hilos.
@@ -196,14 +196,19 @@ netlab-workstation gui --connect-only --port 8787
     sobre VMs con las operaciones existentes.
   - `update.rs`: manejo de mensajes, selección explícita de laboratorio, toasts,
     confirmaciones y ejecución de acciones destructivas.
-  - `format.rs`: etiquetas de estado/tipo/backend, tamaños, rutas, horas y colores.
+  - `format.rs`: etiquetas de estado/tipo/backend, tamaños, rutas, horas y recorte de
+    etiquetas largas.
+  - `theme.rs`: paleta Office 2013 Dark, tokens de espaciado/medidas, instalación de
+    `Visuals`/tipografía y helpers de botones de cabecera, ribbon, primario y peligro.
   - `ui.rs`: bucle `eframe::App`, toasts y apertura de formularios.
-  - `shell.rs`: composición del menú, pestañas de documento, ribbon, paneles, vista
-    central y atajos globales.
-  - `menu_bar.rs`, `ribbon.rs`, `welcome.rs`, `explorer.rs`, `inspector.rs`,
-    `bottom_drawer.rs` y `status_bar.rs`: módulos de presentación de cada zona de la
-    shell; Inicio consume la lista real y el preflight, y el Workspace solo inventaría
-    el laboratorio seleccionado.
+  - `shell.rs`: composición de la cabecera azul (título + pestañas), cuerpo del ribbon,
+    pestañas de documento, paneles, vista central y atajos globales.
+  - `menu_bar.rs`: barra de título con acciones rápidas/estado y menús «Archivo» y «Ayuda».
+  - `ribbon.rs`: pestañas del ribbon (Archivo, Inicio, Topología, Simulación, Diagnóstico,
+    Vista), cuerpo contextual con grupos e iconos grandes, y pestañas de documento.
+  - `welcome.rs`, `explorer.rs`, `inspector.rs`, `bottom_drawer.rs` y `status_bar.rs`:
+    módulos de presentación de cada zona de la shell; Inicio consume la lista real y el
+    preflight, y el Workspace solo inventaría el laboratorio seleccionado.
 - `topology.rs`: lienzo lógico interactivo con `egui::Painter` (nodos, puertos, cables,
   zoom con rueda, paneo con botón central), arrastre de nodos con persistencia vía
   `POST /layout` (`view: "logical"`), clic en dos puertos para cablear y cables curvos
@@ -219,13 +224,15 @@ netlab-workstation gui --connect-only --port 8787
   de disco qcow2, borrado con confirmación y opción de conservar disco), `network.rs`
   (bridges, veth, VLAN, master L2, uplink autorizado), `terminal.rs` (shell del lab/host
   con casilla de confirmación, routers, serial de VMs y pantalla VNC), `audit.rs`,
-  `plugins.rs` (objetivos, acciones, ejecuciones y cancelar) y `settings.rs` (preflight,
-  ISO dir con subida en streaming, export/import a archivo, instantáneas de topología y
-  zona peligrosa).
+  `plugins.rs` (objetivos, acciones, ejecuciones y cancelar), `settings.rs` (preflight,
+  ISO dir con subida en streaming y export/import a archivo) y `views/mod.rs` (helper de
+  estado de carga compartido).
 - `dialogs/`: `lab.rs` (alta de laboratorio), `vm.rs` (VM, instantáneas e ISO),
   `node.rs` (nodo lógico y router netns), `network.rs` (uplink y primitivas L2),
-  `confirm.rs` (confirmación de acciones destructivas) y `forms.rs` (builders puros de
-  `VmSpec`/`NodeCreateRequest` con tests unitarios).
+  `topology.rs` (instantáneas de topología: guardar y restaurar como lab nuevo),
+  `confirm.rs` (`egui::Modal` de confirmación de acciones destructivas), helpers comunes
+  en `mod.rs` (`Escape` uniforme y pie de acciones primario/secundario) y `forms.rs`
+  (builders puros de `VmSpec`/`NodeCreateRequest` con tests unitarios).
 - `terminal.rs`: WebSocket cliente con `tungstenite`, tiempo de lectura corto y hilo
   dedicado; alimenta bytes (UTF-8 troceado incluido) a `term_emu.rs`, que mantiene
   rejilla, cursor visible, pantalla alternativa, región de scroll, SGR 16/256/true color

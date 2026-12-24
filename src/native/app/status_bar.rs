@@ -14,9 +14,9 @@ impl NativeApp {
             let connected = self.api_connected;
             ui.label(
                 egui::RichText::new(egui_phosphor::regular::PLUG).color(if connected {
-                    OK_COLOR
+                    egui::Color32::from_rgb(125, 211, 252)
                 } else if self.connection_error.is_some() {
-                    ERR_COLOR
+                    egui::Color32::from_rgb(254, 202, 202)
                 } else {
                     WARN_COLOR
                 }),
@@ -29,41 +29,55 @@ impl NativeApp {
                 } else {
                     "Conectando…"
                 })
-                .color(egui::Color32::WHITE),
+                .color(HEADER_TEXT),
             );
             if let Some(lab) = &self.lab_state {
                 let running = lab.vms.iter().filter(|vm| vm.state == "running").count();
                 ui.separator();
-                ui.label(format!("VMs: {running}/{}", lab.vms.len()));
+                ui.label(
+                    egui::RichText::new(format!("VMs: {running}/{}", lab.vms.len()))
+                        .monospace()
+                        .color(HEADER_TEXT),
+                );
                 ui.separator();
-                ui.label(format!("Bridges: {}", lab.bridges.len()));
+                ui.label(
+                    egui::RichText::new(format!("Bridges: {}", lab.bridges.len()))
+                        .monospace()
+                        .color(HEADER_TEXT),
+                );
                 ui.separator();
-                ui.label(format!(
-                    "Interfaces veth: {}",
-                    lab.interfaces
-                        .iter()
-                        .filter(|iface| iface.kind == "veth")
-                        .count()
-                ));
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Interfaces veth: {}",
+                        lab.interfaces
+                            .iter()
+                            .filter(|iface| iface.kind == "veth")
+                            .count()
+                    ))
+                    .monospace()
+                    .color(HEADER_TEXT),
+                );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
                         .small()
-                        .color(egui::Color32::WHITE),
+                        .color(HEADER_MUTED),
                 );
                 ui.separator();
                 ui.label(
-                    egui::RichText::new(format!("Zoom: {:.0}%", zoom * 100.0))
-                        .small()
-                        .color(egui::Color32::WHITE),
+                    egui::RichText::new(format!("Zoom: {:>3.0}%", zoom * 100.0))
+                        .monospace()
+                        .color(HEADER_TEXT),
                 );
                 ui.separator();
+                let home_text = self.home.display().to_string();
                 ui.label(
-                    egui::RichText::new(self.home.display().to_string())
+                    egui::RichText::new(shorten_label(&home_text, 42))
                         .small()
-                        .color(egui::Color32::WHITE),
-                );
+                        .color(HEADER_MUTED),
+                )
+                .on_hover_text(home_text);
             });
         });
     }

@@ -193,6 +193,10 @@ fn node_geom(node: &LogicalNode, world: Pos2, rect: Rect, pan: Vec2, zoom: f32) 
 impl NativeApp {
     pub(super) fn view_topology(&mut self, ui: &mut egui::Ui) {
         let Some(lab) = self.lab_state.clone() else {
+            ui.add_space(SPACE_LG);
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new("Cargando laboratorio…").color(MUTED));
+            });
             return;
         };
 
@@ -549,6 +553,7 @@ impl NativeApp {
                         }
                         if ui
                             .add_enabled(running, egui::Button::new("Abrir terminal"))
+                            .on_disabled_hover_text("Inicia la VM para abrir su consola serial")
                             .clicked()
                         {
                             let ctx = ui.ctx().clone();

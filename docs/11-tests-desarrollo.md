@@ -44,8 +44,9 @@ Están en `#[cfg(test)]` dentro de los módulos. Cubren, entre otros:
 - **frontend nativo** (`src/native/`): emulador VT/ANSI (`term_emu.rs`), teclado
   del terminal (`terminal.rs`), cliente RFB/VNC con handshake y framebuffer `Raw`
   (`vnc.rs`), disposición automática de «Bajo el capó» (`views/hood.rs`),
-  formateadores de estado/tamaños/rutas (`app/format.rs`) y builders puros de
-  formularios (`dialogs/forms.rs`).
+  formateadores de estado/tamaños/rutas (`app/format.rs`), paleta/tokens del tema
+  (`app/theme.rs`), pestañas y verbos de confirmación (`app/state.rs`) y builders
+  puros de formularios (`dialogs/forms.rs`).
 
 ## Tests de integración (`tests/`)
 

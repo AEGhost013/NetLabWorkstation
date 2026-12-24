@@ -150,6 +150,7 @@ struct Hit {
 impl NativeApp {
     pub(in crate::native) fn view_hood(&mut self, ui: &mut egui::Ui) {
         let Some(lab) = self.lab_state.clone() else {
+            super::loading_lab(ui);
             return;
         };
         ui.horizontal(|ui| {
@@ -817,12 +818,18 @@ impl NativeApp {
             let ctx = ui.ctx().clone();
             if ui
                 .add_enabled(running, egui::Button::new("Consola serial"))
+                .on_disabled_hover_text("Inicia la VM para abrir su consola serial")
                 .clicked()
             {
                 self.open_vm_serial_ws(&ctx, &vm.name);
             }
             if ui
                 .add_enabled(running && vm.vnc, egui::Button::new("Pantalla VNC"))
+                .on_disabled_hover_text(if vm.vnc {
+                    "Inicia la VM para abrir su pantalla VNC"
+                } else {
+                    "Esta VM no tiene salida VNC configurada"
+                })
                 .clicked()
             {
                 self.open_vnc(&ctx, &vm.name);
@@ -832,6 +839,7 @@ impl NativeApp {
             }
             if ui
                 .add_enabled(!running, egui::Button::new("Cambiar ISO"))
+                .on_disabled_hover_text("Detén la VM para cambiar su ISO de arranque")
                 .clicked()
             {
                 self.open_iso_editor(&vm.name, vm.iso.as_deref());
@@ -893,6 +901,7 @@ impl NativeApp {
                         });
                     if ui
                         .add_enabled(!chosen.is_empty(), egui::Button::new("Mover NIC"))
+                        .on_disabled_hover_text("Elige un bridge destino para la NIC")
                         .clicked()
                     {
                         if let Some(lab_id) = self.current_lab.clone() {

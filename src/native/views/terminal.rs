@@ -16,6 +16,7 @@ const CELL_H: f32 = 17.0;
 impl NativeApp {
     pub(in crate::native) fn view_terminal(&mut self, ui: &mut egui::Ui) {
         let Some(lab) = self.lab_state.clone() else {
+            super::loading_lab(ui);
             return;
         };
         let ctx = ui.ctx().clone();

@@ -7,30 +7,46 @@ impl NativeApp {
     pub(super) fn show_shell(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.handle_shortcuts(ctx);
 
-        egui::Panel::top("menu-bar")
+        // Cabecera azul tipo Office 2013: barra de título + pestañas del ribbon.
+        egui::Panel::top("office-header")
             .frame(
                 egui::Frame::new()
-                    .fill(MENU_FILL)
-                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 43, 56)))
-                    .inner_margin(egui::Margin::symmetric(4, 2)),
+                    .fill(HEADER_FILL)
+                    .stroke(egui::Stroke::new(1.0, HEADER_DARK))
+                    .inner_margin(egui::Margin::ZERO),
             )
             .show(ui, |ui| {
-                ui.horizontal(|ui| self.show_menu_bar(ui));
+                ui.add_space(SPACE_XS);
+                ui.horizontal(|ui| {
+                    ui.set_min_height(TITLE_BAR_HEIGHT);
+                    self.show_title_bar(ui);
+                });
+                ui.add_space(SPACE_XS);
+                ui.horizontal(|ui| {
+                    ui.set_min_height(TAB_HEIGHT);
+                    self.show_ribbon_tabs(ui);
+                });
             });
-        egui::Panel::top("ribbon")
-            .frame(
-                egui::Frame::new()
-                    .fill(RIBBON_FILL)
-                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 43, 56)))
-                    .inner_margin(egui::Margin::symmetric(6, 4)),
-            )
-            .show(ui, |ui| self.show_ribbon(ui));
+
+        // Cuerpo del ribbon (se oculta al contraerlo con Ctrl+F1 o el botón).
+        if !self.ribbon_collapsed {
+            egui::Panel::top("ribbon")
+                .frame(
+                    egui::Frame::new()
+                        .fill(RIBBON_FILL)
+                        .stroke(egui::Stroke::new(1.0, BORDER))
+                        .inner_margin(egui::Margin::symmetric(8, 6)),
+                )
+                .show(ui, |ui| self.show_ribbon_body(ui));
+        }
+
+        // Pestañas de documento: Lógica, Máquinas, Red y Recursos del lab.
         egui::Panel::top("document-tabs")
             .frame(
                 egui::Frame::new()
                     .fill(MENU_FILL)
-                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 43, 56)))
-                    .inner_margin(egui::Margin::symmetric(4, 2)),
+                    .stroke(egui::Stroke::new(1.0, BORDER))
+                    .inner_margin(egui::Margin::symmetric(6, 3)),
             )
             .show(ui, |ui| {
                 self.show_document_tabs(ui);
@@ -42,7 +58,7 @@ impl NativeApp {
                 egui::Frame::new()
                     .fill(STATUS_FILL)
                     .stroke(egui::Stroke::new(1.0, STATUS_FILL))
-                    .inner_margin(egui::Margin::symmetric(6, 3)),
+                    .inner_margin(egui::Margin::symmetric(8, 4)),
             )
             .show(ui, |ui| self.show_status_bar(ui));
         if workspace && self.bottom_drawer_visible {
@@ -59,7 +75,7 @@ impl NativeApp {
             .frame(
                 egui::Frame::new()
                     .fill(CANVAS_FILL)
-                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 43, 56)))
+                    .stroke(egui::Stroke::new(1.0, BORDER))
                     .inner_margin(egui::Margin::ZERO),
             )
             .show(ui, |ui| match self.view {

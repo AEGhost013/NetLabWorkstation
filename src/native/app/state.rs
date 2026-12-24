@@ -261,6 +261,22 @@ pub(in crate::native) struct ConfirmDialog {
     pub(in crate::native) ask_keep_disk: bool,
 }
 
+impl ConfirmDialog {
+    /// Verbo concreto de la acción para el botón primario (no un «Confirmar» genérico).
+    pub(in crate::native) fn action_label(&self) -> &'static str {
+        match self.action {
+            ConfirmAction::DeleteLab { .. } => "Eliminar laboratorio",
+            ConfirmAction::DeleteVm { .. } => "Eliminar VM",
+            ConfirmAction::DeleteNode { .. } => "Eliminar nodo",
+            ConfirmAction::DeleteBridge { .. } => "Eliminar bridge",
+            ConfirmAction::DeleteLink { .. } => "Eliminar veth",
+            ConfirmAction::DisconnectCable { .. } => "Desconectar cable",
+            ConfirmAction::RestoreSnapshot { .. } => "Restaurar instantánea",
+            ConfirmAction::DeleteSnapshot { .. } => "Borrar instantánea",
+        }
+    }
+}
+
 pub(in crate::native) enum TermCmd {
     Data(String),
     Close,
@@ -335,8 +351,8 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) export_path: String,
     pub(in crate::native) import_path: String,
     pub(in crate::native) import_name: String,
-    #[allow(dead_code)]
     pub(in crate::native) topo_snap_name: String,
+    pub(in crate::native) show_topo_snaps: bool,
     pub(in crate::native) host_confirm: bool,
     pub(in crate::native) vm_attach_bridge: HashMap<String, String>,
     pub(in crate::native) master_edit: HashMap<String, String>,
@@ -377,10 +393,8 @@ impl NativeApp {
         client: ApiClient,
         home: PathBuf,
     ) -> Self {
-        let mut fonts = egui::FontDefinitions::default();
-        egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-        cc.egui_ctx.set_fonts(fonts);
-        super::ui::install_style(&cc.egui_ctx);
+        super::theme::install_fonts(&cc.egui_ctx);
+        super::theme::install_style(&cc.egui_ctx);
         let (tx, rx) = channel();
         let mut app = Self {
             client,
@@ -442,6 +456,7 @@ impl NativeApp {
             import_path: String::new(),
             import_name: String::new(),
             topo_snap_name: String::new(),
+            show_topo_snaps: false,
             host_confirm: false,
             vm_attach_bridge: HashMap::new(),
             master_edit: HashMap::new(),
@@ -495,6 +510,43 @@ mod tests {
         );
         assert!(!View::DOCUMENTS.contains(&View::Plugins));
         assert!(!View::DOCUMENTS.contains(&View::Settings));
+    }
+
+    #[test]
+    fn las_confirmaciones_usan_verbos_concretos() {
+        use super::{ConfirmAction, ConfirmDialog};
+        let dialog = |action| ConfirmDialog {
+            title: String::new(),
+            text: String::new(),
+            action,
+            keep_disk: false,
+            ask_keep_disk: false,
+        };
+        assert_eq!(
+            dialog(ConfirmAction::DeleteVm {
+                lab: "l".into(),
+                name: "v".into()
+            })
+            .action_label(),
+            "Eliminar VM"
+        );
+        assert_eq!(
+            dialog(ConfirmAction::RestoreSnapshot {
+                lab: "l".into(),
+                vm: "v".into(),
+                snap: "s".into()
+            })
+            .action_label(),
+            "Restaurar instantánea"
+        );
+        assert_eq!(
+            dialog(ConfirmAction::DisconnectCable {
+                lab: "l".into(),
+                cable: "c".into()
+            })
+            .action_label(),
+            "Desconectar cable"
+        );
     }
 
     #[test]

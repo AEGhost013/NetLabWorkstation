@@ -9,212 +9,299 @@ impl NativeApp {
         self.refresh_welcome_summaries();
         egui::ScrollArea::vertical()
             .id_salt("welcome-scroll")
+            .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(12.0);
-                    ui.heading("Bienvenido a NetLab Workstation");
-                    ui.label(
-                        egui::RichText::new("Crea y administra laboratorios de red aislados.")
-                            .color(MUTED),
-                    );
-                    ui.add_space(18.0);
-                });
-
-                let width = ui.available_width().min(1000.0);
-                let height = ui.available_height();
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(width * 0.62, height),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.heading("Empezar");
-                            ui.horizontal_wrapped(|ui| {
-                                if ui.button("+ Nuevo laboratorio").clicked() {
-                                    self.new_lab_name.clear();
-                                    self.show_new_lab = true;
-                                }
-                                if ui.button("Importar laboratorio JSON").clicked() {
-                                    self.view = View::Resources;
-                                }
-                            });
+                let width = (ui.available_width() - SPACE_LG * 2.0)
+                    .clamp(320.0, 1040.0);
+                let pad = ((ui.available_width() - width) * 0.5).max(SPACE_SM);
+                ui.horizontal(|ui| {
+                    ui.add_space(pad);
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        ui.add_space(SPACE_MD);
+                        ui.vertical_centered(|ui| {
+                            ui.heading("Bienvenido a NetLab Workstation");
                             ui.label(
                                 egui::RichText::new(
-                                    "La importación y exportación de archivos está disponible en Recursos.",
+                                    "Crea y administra laboratorios de red aislados con namespaces y QEMU/KVM.",
                                 )
-                                .small()
                                 .color(MUTED),
                             );
-                            if let Some(lab_id) = self.current_lab.clone() {
-                                ui.separator();
-                                ui.heading("Zona peligrosa");
-                                if ui.button("Eliminar laboratorio activo…").clicked() {
-                                    self.confirm_action(ConfirmAction::DeleteLab { id: lab_id });
-                                }
-                            }
-                            ui.add_space(16.0);
-                            ui.horizontal(|ui| {
-                                ui.heading("Tus laboratorios");
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.add(
-                                            egui::TextEdit::singleline(&mut self.welcome_filter)
-                                                .desired_width(220.0)
-                                                .hint_text("Buscar laboratorio"),
-                                        );
-                                    },
+                        });
+                        ui.add_space(SPACE_LG);
+
+                        let stacked = width < 760.0;
+                        if stacked {
+                            self.show_start_column(ui, width);
+                            ui.add_space(SPACE_LG);
+                            self.show_environment_health(ui, width);
+                        } else {
+                            let left_width = width * 0.62;
+                            let right_width = (width * 0.34).max(280.0);
+                            let height = ui.available_height().max(240.0);
+                            ui.horizontal_top(|ui| {
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(left_width, height),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| self.show_start_column(ui, left_width),
+                                );
+                                ui.add_space(width * 0.04);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(right_width, height),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| self.show_environment_health(ui, right_width),
                                 );
                             });
-                            ui.separator();
-
-                            let query = self.welcome_filter.trim().to_lowercase();
-                            let labs: Vec<LabSummary> = self
-                                .labs
-                                .iter()
-                                .filter(|lab| {
-                                    query.is_empty()
-                                        || lab.name.to_lowercase().contains(&query)
-                                        || lab.id.to_lowercase().contains(&query)
-                                })
-                                .cloned()
-                                .collect();
-                            egui::ScrollArea::vertical()
-                                .id_salt("welcome-labs")
-                                .max_height(360.0)
-                                .show(ui, |ui| {
-                                    if labs.is_empty() {
-                                        ui.label(if self.labs.is_empty() {
-                                            "Todavía no hay laboratorios."
-                                        } else {
-                                            "No hay laboratorios que coincidan con la búsqueda."
-                                        });
-                                    }
-                                    for lab in labs {
-                                        let active = self.current_lab.as_deref() == Some(&lab.id);
-                                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                let color = if lab.alive { OK_COLOR } else { MUTED };
-                                                ui.label(
-                                                    egui::RichText::new(if lab.alive {
-                                                        egui_phosphor::regular::CHECK_CIRCLE
-                                                    } else {
-                                                        egui_phosphor::regular::CIRCLE
-                                                    })
-                                                    .color(color),
-                                                );
-                                                ui.vertical(|ui| {
-                                                    ui.strong(&lab.name);
-                                                    ui.label(
-                                                        egui::RichText::new(format!(
-                                                        "Creado {} · {}{}",
-                                                            fmt_time(lab.created_at),
-                                                            if lab.alive {
-                                                            "en ejecución"
-                                                            } else {
-                                                                "detenido"
-                                                        },
-                                                        if active { " · abierto" } else { "" }
-                                                    ))
-                                                        .small()
-                                                        .color(MUTED),
-                                                    );
-                                                    if let Some((vms, bridges)) =
-                                                        self.lab_card_summaries.get(&lab.id)
-                                                    {
-                                                        ui.label(format!(
-                                                            "{vms} VM(s) · {bridges} bridge(s)"
-                                                        ));
-                                                    } else if let Some(error) =
-                                                        self.lab_card_errors.get(&lab.id)
-                                                    {
-                                                        ui.label(
-                                                            egui::RichText::new(format!(
-                                                                "Resumen no disponible: {error}"
-                                                            ))
-                                                            .small()
-                                                            .color(WARN_COLOR),
-                                                        );
-                                                        if ui.small_button("Reintentar").clicked() {
-                                                            self.lab_card_errors.remove(&lab.id);
-                                                            self.refresh_welcome_summaries();
-                                                        }
-                                                    } else if lab.alive {
-                                                        ui.label(
-                                                            egui::RichText::new(
-                                                                "Cargando inventario…",
-                                                            )
-                                                            .small()
-                                                            .color(MUTED),
-                                                        );
-                                                    } else {
-                                                        ui.label(
-                                                            egui::RichText::new(
-                                                                "Abre el laboratorio para cargar su inventario.",
-                                                            )
-                                                            .small()
-                                                            .color(MUTED),
-                                                        );
-                                                    }
-                                                });
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(egui::Align::Center),
-                                                    |ui| {
-                                                        if ui.button("Abrir").clicked() {
-                                                            self.select_lab(lab.id.clone());
-                                                        }
-                                                        if ui
-                                                            .small_button("Eliminar")
-                                                            .on_hover_text(
-                                                                "Eliminar este laboratorio",
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            self.confirm_action(
-                                                                ConfirmAction::DeleteLab {
-                                                                    id: lab.id.clone(),
-                                                                },
-                                                            );
-                                                        }
-                                                    },
-                                                );
-                                            });
-                                        });
-                                    }
-                                });
-                        },
-                    );
-                    ui.add_space(width * 0.02);
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(width * 0.36, height),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| self.show_environment_health(ui),
-                    );
+                        }
+                    });
                 });
             });
     }
 
-    fn show_environment_health(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Salud del entorno");
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (label, color) = if let Some(error) = &self.connection_error {
-                    ui.label(
-                        egui::RichText::new(error)
+    fn show_start_column(&mut self, ui: &mut egui::Ui, column_width: f32) {
+        ui.heading("Empezar");
+        ui.horizontal_wrapped(|ui| {
+            if primary_button(
+                ui,
+                &format!("{}  Nuevo laboratorio", egui_phosphor::regular::PLUS),
+            )
+            .on_hover_text("Crear un laboratorio aislado nuevo (Ctrl+N)")
+            .clicked()
+            {
+                self.new_lab_name.clear();
+                self.show_new_lab = true;
+            }
+            if ui
+                .button(format!(
+                    "{}  Importar laboratorio JSON",
+                    egui_phosphor::regular::FOLDER_OPEN
+                ))
+                .on_hover_text("Importar un laboratorio exportado previamente")
+                .clicked()
+            {
+                self.view = View::Resources;
+            }
+        });
+        ui.label(
+            egui::RichText::new(
+                "La importación y exportación de archivos está disponible en Recursos.",
+            )
+            .small()
+            .color(MUTED),
+        );
+        if let Some(lab_id) = self.current_lab.clone() {
+            ui.add_space(SPACE_SM);
+            ui.separator();
+            ui.heading("Zona peligrosa");
+            ui.label(
+                egui::RichText::new("Se detendrán las VMs y se borrarán discos e instantáneas.")
+                    .small()
+                    .color(MUTED),
+            );
+            if danger_button(ui, "Eliminar laboratorio activo…").clicked() {
+                self.confirm_action(ConfirmAction::DeleteLab { id: lab_id });
+            }
+        }
+        ui.add_space(SPACE_LG);
+
+        ui.horizontal(|ui| {
+            ui.heading("Tus laboratorios");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.welcome_filter)
+                        .desired_width(220.0)
+                        .hint_text("Buscar laboratorio"),
+                );
+            });
+        });
+        ui.separator();
+
+        let query = self.welcome_filter.trim().to_lowercase();
+        let labs: Vec<LabSummary> = self
+            .labs
+            .iter()
+            .filter(|lab| {
+                query.is_empty()
+                    || lab.name.to_lowercase().contains(&query)
+                    || lab.id.to_lowercase().contains(&query)
+            })
+            .cloned()
+            .collect();
+        egui::ScrollArea::vertical()
+            .id_salt("welcome-labs")
+            .auto_shrink([false, false])
+            .max_height(360.0)
+            .show(ui, |ui| {
+                if labs.is_empty() {
+                    let has_any_lab = !self.labs.is_empty();
+                    ui.add_space(SPACE_LG);
+                    ui.vertical_centered(|ui| {
+                        let icon = if has_any_lab {
+                            egui_phosphor::regular::MAGNIFYING_GLASS
+                        } else {
+                            egui_phosphor::regular::FOLDER_OPEN
+                        };
+                        ui.label(egui::RichText::new(icon).size(28.0).color(MUTED));
+                        ui.strong(if has_any_lab {
+                            "Ningún laboratorio coincide con la búsqueda"
+                        } else {
+                            "Todavía no hay laboratorios"
+                        });
+                        ui.label(
+                            egui::RichText::new(if has_any_lab {
+                                "Prueba con otro nombre o limpia el filtro."
+                            } else {
+                                "Crea tu primer laboratorio aislado para empezar."
+                            })
                             .small()
-                            .color(egui::Color32::from_rgb(248, 113, 113)),
+                            .color(MUTED),
+                        );
+                        if !has_any_lab {
+                            ui.add_space(SPACE_SM);
+                            if primary_button(
+                                ui,
+                                &format!(
+                                    "{}  Crear primer laboratorio",
+                                    egui_phosphor::regular::PLUS
+                                ),
+                            )
+                            .clicked()
+                            {
+                                self.new_lab_name.clear();
+                                self.show_new_lab = true;
+                            }
+                        }
+                    });
+                    ui.add_space(SPACE_LG);
+                }
+                for lab in labs {
+                    ui.push_id(("welcome-lab", &lab.id), |ui| {
+                        self.show_lab_card(ui, &lab, column_width);
+                    });
+                }
+            });
+    }
+
+    fn show_lab_card(&mut self, ui: &mut egui::Ui, lab: &LabSummary, column_width: f32) {
+        let active = self.current_lab.as_deref() == Some(&lab.id);
+        egui::Frame::new()
+            .fill(PANEL_FILL)
+            .stroke(egui::Stroke::new(1.0, BORDER))
+            .corner_radius(egui::CornerRadius::same(RADIUS_SM))
+            .inner_margin(egui::Margin::same(SPACE_SM as i8))
+            .show(ui, |ui| {
+                ui.set_min_width((column_width - SPACE_LG).max(200.0));
+                ui.horizontal(|ui| {
+                    let color = if lab.alive { RUNNING_COLOR } else { MUTED };
+                    ui.label(
+                        egui::RichText::new(if lab.alive {
+                            egui_phosphor::regular::CHECK_CIRCLE
+                        } else {
+                            egui_phosphor::regular::CIRCLE
+                        })
+                        .color(color),
                     );
-                    ("Sin conexión", egui::Color32::from_rgb(248, 113, 113))
+                    ui.vertical(|ui| {
+                        ui.strong(&lab.name);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Creado {} · {}{}",
+                                fmt_time(lab.created_at),
+                                if lab.alive {
+                                    "en ejecución"
+                                } else {
+                                    "detenido"
+                                },
+                                if active { " · abierto" } else { "" }
+                            ))
+                            .small()
+                            .color(MUTED),
+                        );
+                        if let Some((vms, bridges)) = self.lab_card_summaries.get(&lab.id) {
+                            ui.label(
+                                egui::RichText::new(format!("{vms} VM(s) · {bridges} bridge(s)"))
+                                    .small(),
+                            );
+                        } else if let Some(error) = self.lab_card_errors.get(&lab.id) {
+                            ui.label(
+                                egui::RichText::new(format!("Resumen no disponible: {error}"))
+                                    .small()
+                                    .color(WARN_COLOR),
+                            );
+                            if ui.small_button("Reintentar").clicked() {
+                                self.lab_card_errors.remove(&lab.id);
+                                self.refresh_welcome_summaries();
+                            }
+                        } else if lab.alive {
+                            ui.label(
+                                egui::RichText::new("Cargando inventario…")
+                                    .small()
+                                    .color(MUTED),
+                            );
+                        } else {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Abre el laboratorio para cargar su inventario.",
+                                )
+                                .small()
+                                .color(MUTED),
+                            );
+                        }
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button(format!("{} Eliminar", egui_phosphor::regular::TRASH))
+                            .on_hover_text("Eliminar este laboratorio")
+                            .clicked()
+                        {
+                            self.confirm_action(ConfirmAction::DeleteLab { id: lab.id.clone() });
+                        }
+                        if ui
+                            .button(format!("{} Abrir", egui_phosphor::regular::ARROW_RIGHT))
+                            .on_hover_text(if active {
+                                "Ir a la topología de este laboratorio"
+                            } else {
+                                "Abrir este laboratorio"
+                            })
+                            .clicked()
+                        {
+                            self.select_lab(lab.id.clone());
+                        }
+                    });
+                });
+            });
+        ui.add_space(SPACE_SM);
+    }
+
+    fn show_environment_health(&mut self, ui: &mut egui::Ui, column_width: f32) {
+        ui.heading("Salud del entorno");
+        let status_frame = egui::Frame::new()
+            .fill(PANEL_FILL)
+            .stroke(egui::Stroke::new(1.0, BORDER))
+            .corner_radius(egui::CornerRadius::same(RADIUS_SM))
+            .inner_margin(egui::Margin::same(SPACE_SM as i8));
+        status_frame.show(ui, |ui| {
+            ui.set_min_width((column_width - SPACE_LG).max(220.0));
+            ui.horizontal(|ui| {
+                let (label, color, icon) = if self.connection_error.is_some() {
+                    ("Sin conexión", ERR_COLOR, egui_phosphor::regular::X_CIRCLE)
                 } else if !self.api_connected && self.labs_inflight {
-                    ("Conectando…", WARN_COLOR)
+                    ("Conectando…", WARN_COLOR, egui_phosphor::regular::CIRCLE)
                 } else if !self.api_connected {
-                    ("Sin conexión", egui::Color32::from_rgb(248, 113, 113))
+                    ("Sin conexión", ERR_COLOR, egui_phosphor::regular::X_CIRCLE)
                 } else {
-                    ("Conectado", OK_COLOR)
+                    (
+                        "Conectado",
+                        RUNNING_COLOR,
+                        egui_phosphor::regular::CHECK_CIRCLE,
+                    )
                 };
-                ui.label(egui::RichText::new("●").color(color));
+                ui.label(egui::RichText::new(icon).color(color));
                 ui.strong(label);
             });
-            if self.api_connected {
+            if let Some(error) = &self.connection_error {
+                ui.label(egui::RichText::new(error).small().color(ERR_COLOR));
+            } else if self.api_connected {
                 ui.label(
                     egui::RichText::new("Servicio local disponible")
                         .small()
@@ -224,29 +311,40 @@ impl NativeApp {
         });
 
         if let Some(preflight) = &self.preflight {
+            ui.add_space(SPACE_SM);
+            let col_width = ((column_width - SPACE_SM * 3.0) / 2.0).max(120.0);
             egui::Grid::new("welcome-health-grid")
                 .num_columns(2)
-                .spacing(egui::vec2(8.0, 6.0))
+                .spacing(egui::vec2(SPACE_SM, SPACE_SM))
                 .show(ui, |ui| {
                     for (index, check) in preflight.checks.iter().enumerate() {
-                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width().max(180.0));
-                            ui.horizontal(|ui| {
-                                let (badge, color) = if check.ok {
-                                    ("OK", OK_COLOR)
-                                } else if check.required {
-                                    ("FALLO", ERR_COLOR)
-                                } else {
-                                    ("WARN", WARN_COLOR)
-                                };
-                                ui.label(egui::RichText::new(badge).small().strong().color(color));
-                                ui.vertical(|ui| {
-                                    ui.strong(&check.name);
-                                    ui.label(
-                                        egui::RichText::new(&check.detail).small().color(MUTED),
-                                    );
+                        ui.push_id(("welcome-health", index), |ui| {
+                            let (icon, color) = if check.ok {
+                                (egui_phosphor::regular::CHECK_CIRCLE, RUNNING_COLOR)
+                            } else if check.required {
+                                (egui_phosphor::regular::X_CIRCLE, ERR_COLOR)
+                            } else {
+                                (egui_phosphor::regular::WARNING, WARN_COLOR)
+                            };
+                            egui::Frame::new()
+                                .fill(PANEL_FILL)
+                                .stroke(egui::Stroke::new(1.0, BORDER))
+                                .corner_radius(egui::CornerRadius::same(RADIUS_SM))
+                                .inner_margin(egui::Margin::same(6))
+                                .show(ui, |ui| {
+                                    ui.set_width(col_width);
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new(icon).color(color));
+                                        ui.vertical(|ui| {
+                                            ui.strong(egui::RichText::new(&check.name).small());
+                                            ui.label(
+                                                egui::RichText::new(&check.detail)
+                                                    .small()
+                                                    .color(MUTED),
+                                            );
+                                        });
+                                    });
                                 });
-                            });
                         });
                         if index % 2 == 1 {
                             ui.end_row();
@@ -257,14 +355,32 @@ impl NativeApp {
                     }
                 });
         } else {
+            ui.add_space(SPACE_SM);
             ui.label(egui::RichText::new("Comprobando requisitos…").color(MUTED));
         }
-        ui.add_space(8.0);
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.strong("Workspace");
-            ui.label(self.home.display().to_string());
-        });
-        if ui.small_button("Actualizar comprobaciones").clicked() {
+        ui.add_space(SPACE_SM);
+        egui::Frame::new()
+            .fill(PANEL_FILL)
+            .stroke(egui::Stroke::new(1.0, BORDER))
+            .corner_radius(egui::CornerRadius::same(RADIUS_SM))
+            .inner_margin(egui::Margin::same(SPACE_SM as i8))
+            .show(ui, |ui| {
+                ui.set_min_width((column_width - SPACE_LG).max(220.0));
+                ui.strong("Workspace");
+                ui.label(
+                    egui::RichText::new(self.home.display().to_string())
+                        .small()
+                        .color(MUTED),
+                );
+            });
+        ui.add_space(SPACE_SM);
+        if ui
+            .button(format!(
+                "{}  Actualizar comprobaciones",
+                egui_phosphor::regular::ARROWS_CLOCKWISE
+            ))
+            .clicked()
+        {
             self.refresh_preflight();
         }
     }

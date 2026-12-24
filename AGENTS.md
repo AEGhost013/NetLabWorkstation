@@ -52,14 +52,16 @@ Estructura del frontend nativo (`src/native/`):
 - `api.rs`: **solo** reexporta `crate::client` y helpers tipados; no dupliques aquí HTTP, token ni validaciones.
 - `app/`: `mod.rs` (reexportaciones), `state.rs` (`NativeApp`, navegación, paneles, formularios y sesión),
   `tasks.rs` (hilos, polling y acciones masivas existentes), `update.rs` (mensajes y selección de lab),
-  `format.rs` (etiquetas/tamaños/rutas/colores), `ui.rs` (bucle eframe y diálogos) y
-  `shell.rs` (composición de paneles y atajos). La presentación se divide en
-  `menu_bar.rs`, `ribbon.rs`, `welcome.rs`, `explorer.rs`, `inspector.rs`,
-  `bottom_drawer.rs` y `status_bar.rs`.
+  `format.rs` (etiquetas/tamaños/rutas), `theme.rs` (paleta, tokens de espaciado,
+  estilos y botones Office 2013), `ui.rs` (bucle eframe y toasts) y
+  `shell.rs` (composición de la cabecera azul, paneles y atajos). La presentación se divide en
+  `menu_bar.rs` (barra de título y menús Archivo/Ayuda), `ribbon.rs` (pestañas del
+  ribbon, cuerpo de grupos y pestañas de documento), `welcome.rs`, `explorer.rs`,
+  `inspector.rs`, `bottom_drawer.rs` y `status_bar.rs`.
 - `views/`: un archivo por vista registrado en `mod.rs` — `hood.rs` («Bajo el capó»),
   `machines.rs`, `network.rs`, `terminal.rs`, `audit.rs`, `plugins.rs` y `settings.rs`.
 - `dialogs/`: un archivo por familia (`lab.rs`, `vm.rs`, `node.rs`, `network.rs`,
-  `confirm.rs`) y `forms.rs` con builders puros y sus tests.
+  `topology.rs`, `confirm.rs`) y `forms.rs` con builders puros y sus tests.
 - `topology.rs`: lienzo lógico interactivo; `terminal.rs`: WebSocket/PTY y teclado;
   `term_emu.rs`: emulador VT/ANSI mínimo; `vnc.rs`: cliente RFB/VNC nativo.
 

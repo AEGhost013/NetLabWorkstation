@@ -7,9 +7,9 @@
 //! confirmación.
 //!
 //! El módulo se divide por áreas: `state` (tipos y navegación), `tasks` (hilos y
-//! polling), `update` (mensajes), `format` (etiquetas y formatos), `shell`
-//! (composición y atajos), módulos de presentación de cada panel, y `ui`
-//! (bucle eframe, toasts y apertura de formularios).
+//! polling), `update` (mensajes), `format` (etiquetas y formatos), `theme`
+//! (tokens y estilos), `shell` (composición y atajos), módulos de presentación
+//! de cada panel, y `ui` (bucle eframe, toasts y apertura de formularios).
 
 mod bottom_drawer;
 mod explorer;
@@ -21,9 +21,11 @@ mod shell;
 mod state;
 mod status_bar;
 mod tasks;
+mod theme;
 mod ui;
 mod update;
 mod welcome;
 
 pub(super) use format::*;
 pub(super) use state::*;
+pub(super) use theme::*;

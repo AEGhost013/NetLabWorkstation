@@ -207,18 +207,16 @@ impl NativeApp {
                                 ui.end_row();
                             });
                         }
-                        if let Some(err) = &error {
-                            ui.label(egui::RichText::new(err).color(ERR_COLOR));
+                        if escape_pressed(ui) {
+                            cancel = true;
                         }
-                        ui.horizontal(|ui| {
-                            if ui.button("Cancelar").clicked() {
-                                cancel = true;
-                            }
-                            if ui.button("Crear VM").clicked() {
-                                submit = true;
-                            }
-                        });
                     });
+                if let Some(err) = &error {
+                    ui.label(egui::RichText::new(err).color(ERR_COLOR));
+                }
+                let (footer_cancel, footer_submit) = dialog_actions(ui, "Crear VM");
+                cancel |= footer_cancel;
+                submit |= footer_submit;
             });
         self.vm_form = form.clone();
         if submit {
@@ -243,7 +241,7 @@ impl NativeApp {
                     }
                 }
             }
-        } else if !open {
+        } else if !open || cancel {
             self.show_vm_form = false;
         }
     }
@@ -257,6 +255,7 @@ impl NativeApp {
             return;
         };
         let mut open = true;
+        let mut cancel = false;
         let mut create = false;
         let mut refresh = false;
         let mut new_name = self.snapshot_new.clone();
@@ -286,15 +285,19 @@ impl NativeApp {
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut new_name)
+                            .id(egui::Id::unique("snapshot-name"))
                             .desired_width(240.0)
                             .hint_text("nombre de la instantánea"),
                     );
-                    if ui
-                        .add_enabled(
-                            !new_name.trim().is_empty(),
-                            egui::Button::new("Crear instantánea"),
-                        )
-                        .clicked()
+                    let can_create = !new_name.trim().is_empty();
+                    if primary_button_enabled(
+                        ui,
+                        "Crear instantánea",
+                        can_create,
+                        "Escribe un nombre para la instantánea",
+                    )
+                    .clicked()
+                        && can_create
                     {
                         create = true;
                     }
@@ -302,36 +305,44 @@ impl NativeApp {
                         refresh = true;
                     }
                 });
+                if escape_pressed(ui) {
+                    cancel = true;
+                }
                 ui.separator();
                 match &list {
                     None => {
-                        ui.label("Cargando instantáneas…");
+                        ui.label(egui::RichText::new("Cargando instantáneas…").color(MUTED));
                     }
                     Some(items) if items.is_empty() => {
                         ui.label(egui::RichText::new("Sin instantáneas todavía.").color(MUTED));
                     }
                     Some(items) => {
                         for snap in items {
-                            ui.horizontal(|ui| {
-                                ui.strong(snap);
-                                if ui
-                                    .add_enabled(running, egui::Button::new("Restaurar").small())
-                                    .on_disabled_hover_text("Inicia la VM para restaurar")
-                                    .clicked()
-                                {
-                                    self.confirm_action(ConfirmAction::RestoreSnapshot {
-                                        lab: lab_id.clone(),
-                                        vm: vm.clone(),
-                                        snap: snap.clone(),
-                                    });
-                                }
-                                if ui.small_button("Borrar").clicked() {
-                                    self.confirm_action(ConfirmAction::DeleteSnapshot {
-                                        lab: lab_id.clone(),
-                                        vm: vm.clone(),
-                                        snap: snap.clone(),
-                                    });
-                                }
+                            ui.push_id(("snapshot", snap), |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.strong(snap);
+                                    if ui
+                                        .add_enabled(
+                                            running,
+                                            egui::Button::new("Restaurar").small(),
+                                        )
+                                        .on_disabled_hover_text("Inicia la VM para restaurar")
+                                        .clicked()
+                                    {
+                                        self.confirm_action(ConfirmAction::RestoreSnapshot {
+                                            lab: lab_id.clone(),
+                                            vm: vm.clone(),
+                                            snap: snap.clone(),
+                                        });
+                                    }
+                                    if ui.small_button("Borrar").clicked() {
+                                        self.confirm_action(ConfirmAction::DeleteSnapshot {
+                                            lab: lab_id.clone(),
+                                            vm: vm.clone(),
+                                            snap: snap.clone(),
+                                        });
+                                    }
+                                });
                             });
                         }
                     }
@@ -358,7 +369,7 @@ impl NativeApp {
                 Msg::Snapshots { vm: vm2, result }
             });
         }
-        if !open {
+        if !open || cancel {
             self.snapshot_vm = None;
             self.snapshot_list = None;
         }
@@ -390,7 +401,14 @@ impl NativeApp {
             .show(ctx, |ui| {
                 ui.label("Ruta de la ISO (vacío para arrancar desde el disco)");
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut value).desired_width(340.0));
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut value)
+                            .id(egui::Id::unique("iso-edit-path"))
+                            .desired_width(340.0),
+                    );
+                    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        submit = true;
+                    }
                     egui::ComboBox::from_id_salt("iso-edit-combo")
                         .selected_text("elegir…")
                         .show_ui(ui, |ui| {
@@ -400,14 +418,12 @@ impl NativeApp {
                             }
                         });
                 });
-                ui.horizontal(|ui| {
-                    if ui.button("Cancelar").clicked() {
-                        cancel = true;
-                    }
-                    if ui.button("Aplicar ISO").clicked() {
-                        submit = true;
-                    }
-                });
+                if escape_pressed(ui) {
+                    cancel = true;
+                }
+                let (footer_cancel, footer_submit) = dialog_actions(ui, "Aplicar ISO");
+                cancel |= footer_cancel;
+                submit |= footer_submit;
             });
         self.iso_edit_value = value.clone();
         if submit {

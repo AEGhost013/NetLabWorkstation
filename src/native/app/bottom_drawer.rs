@@ -12,7 +12,7 @@ impl NativeApp {
             .frame(
                 egui::Frame::new()
                     .fill(PANEL_FILL)
-                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 43, 56)))
+                    .stroke(egui::Stroke::new(1.0, BORDER))
                     .inner_margin(egui::Margin::symmetric(8, 6)),
             )
             .show(ui, |ui| {

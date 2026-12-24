@@ -1,18 +1,19 @@
 //! Etiquetas, colores y formato de valores para la interfaz nativa.
 
 use crate::protocol::{NodeBackend, NodeKind};
-use eframe::egui;
 
-pub(in crate::native) const OK_COLOR: egui::Color32 = egui::Color32::from_rgb(56, 189, 248);
-pub(in crate::native) const RUNNING_COLOR: egui::Color32 = egui::Color32::from_rgb(34, 197, 94);
-pub(in crate::native) const ERR_COLOR: egui::Color32 = egui::Color32::from_rgb(248, 113, 113);
-pub(in crate::native) const WARN_COLOR: egui::Color32 = egui::Color32::from_rgb(251, 191, 36);
-pub(in crate::native) const MUTED: egui::Color32 = egui::Color32::from_rgb(148, 163, 184);
-pub(in crate::native) const MENU_FILL: egui::Color32 = egui::Color32::from_rgb(15, 20, 29);
-pub(in crate::native) const RIBBON_FILL: egui::Color32 = egui::Color32::from_rgb(25, 33, 48);
-pub(in crate::native) const PANEL_FILL: egui::Color32 = egui::Color32::from_rgb(18, 24, 36);
-pub(in crate::native) const CANVAS_FILL: egui::Color32 = egui::Color32::from_rgb(9, 13, 20);
-pub(in crate::native) const STATUS_FILL: egui::Color32 = egui::Color32::from_rgb(14, 90, 138);
+/// Recorta una etiqueta larga (por ejemplo el nombre del laboratorio en una
+/// pestaña de documento) a `max_chars` caracteres añadiendo elipsis.
+pub(in crate::native) fn shorten_label(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars || max_chars == 0 {
+        return text.to_string();
+    }
+    let visible = max_chars.saturating_sub(1);
+    let mut short: String = text.chars().take(visible).collect();
+    short.push('…');
+    short
+}
 
 pub(in crate::native) fn state_label(raw: &str) -> &str {
     match raw.to_lowercase().as_str() {
@@ -91,8 +92,8 @@ pub(in crate::native) fn fmt_time(ts: u64) -> String {
     }
 }
 
-#[allow(dead_code)]
-pub(in crate::native) fn fmt_gps_time(ts: u64) -> String {
+/// Formatea una marca de tiempo local como `dd/mm HH:MM:SS` (o `—` si es 0).
+pub(in crate::native) fn fmt_datetime(ts: u64) -> String {
     if ts == 0 {
         return "—".into();
     }
@@ -111,6 +112,11 @@ pub(in crate::native) fn fmt_gps_time(ts: u64) -> String {
             tm.tm_sec
         )
     }
+}
+
+#[allow(dead_code)]
+pub(in crate::native) fn fmt_gps_time(ts: u64) -> String {
+    fmt_datetime(ts)
 }
 
 #[cfg(test)]
@@ -139,17 +145,19 @@ mod tests {
     }
 
     #[test]
-    fn verde_se_reserva_para_estados_activos() {
-        assert_eq!(RUNNING_COLOR, egui::Color32::from_rgb(34, 197, 94));
-        assert_ne!(OK_COLOR, RUNNING_COLOR);
+    fn marca_de_tiempo_local_es_estable() {
+        assert_eq!(fmt_datetime(0), "—");
+        assert_eq!(fmt_gps_time(0), "—");
     }
 
     #[test]
-    fn paleta_flat_office_2013_dark() {
-        assert_eq!(MENU_FILL, egui::Color32::from_rgb(15, 20, 29));
-        assert_eq!(RIBBON_FILL, egui::Color32::from_rgb(25, 33, 48));
-        assert_eq!(PANEL_FILL, egui::Color32::from_rgb(18, 24, 36));
-        assert_eq!(CANVAS_FILL, egui::Color32::from_rgb(9, 13, 20));
-        assert_eq!(STATUS_FILL, egui::Color32::from_rgb(14, 90, 138));
+    fn recorta_etiquetas_largas_sin_partir_caracteres() {
+        assert_eq!(shorten_label("Topología", 20), "Topología");
+        assert_eq!(
+            shorten_label("Laboratorio de enrutamiento", 12),
+            "Laboratorio…"
+        );
+        assert_eq!(shorten_label("ñandú", 0), "ñandú");
+        assert_eq!(shorten_label("", 4), "");
     }
 }

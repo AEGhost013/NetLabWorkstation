@@ -52,7 +52,7 @@ Backend Axum (usuario sin privilegios de red en el host)
 | `pty.rs` | PTY para shell del laboratorio y del host |
 | `protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
 | `assets.rs` | Assets embebidos con `rust-embed` |
-| `native/` | **Frontend principal** (egui/eframe): `api.rs` reexporta `client`, `app/` (estado, shell modular, menú, ribbon, bienvenida, explorador, inspector, cajón inferior, barra de estado, tareas y actualización), `views/`, `dialogs/`, `topology.rs` (lienzo lógico), `terminal.rs`, `term_emu.rs`, `vnc.rs` y `mod.rs` (arranque del backend embebido o conexión a uno existente) |
+| `native/` | **Frontend principal** (egui/eframe): `api.rs` reexporta `client`, `app/` (estado, tema, shell modular Office 2013, barra de título/menús, ribbon, bienvenida, explorador, inspector, cajón inferior, barra de estado, tareas y actualización), `views/`, `dialogs/`, `topology.rs` (lienzo lógico), `terminal.rs`, `term_emu.rs`, `vnc.rs` y `mod.rs` (arranque del backend embebido o conexión a uno existente) |
 
 ### Frontend nativo (`src/native/`)
 
@@ -67,11 +67,14 @@ subcomando `gui` puede embeber el backend Axum con `server::run_until` o conecta
 `serve` existente (`--connect-only`). Incluye paridad funcional con la UI web legacy:
 vista «Bajo el capó» con layout `hood` en servidor, VNC nativo por RFB sobre el
 WebSocket de QEMU, subida en streaming de ISOs/discos y emulador de terminal VT/ANSI
-mínimo; no depende de `assets/` ni de noVNC/xterm.js. La shell inicia en Inicio y
-ofrece pestañas de documento para topología, máquinas, red y recursos. El
-Workspace compone explorador, inspector, cajón inferior (terminal, auditoría o
-«Bajo el capó») y barra de estado; Plugins y Ajustes se abren como destinos
-temporales desde el menú, sin cambiar el cliente ni el contrato HTTP.
+mínimo; no depende de `assets/` ni de noVNC/xterm.js. La shell sigue el modelo de
+navegación por pestañas de Office 2013: cabecera azul con acciones rápidas y
+pestañas de ribbon (Archivo, Inicio, Topología, Simulación, Diagnóstico, Vista),
+cuerpo contextual con grupos e iconos, y pestañas de documento para topología,
+máquinas, red y recursos. El Workspace compone explorador, inspector, cajón
+inferior (terminal, auditoría o «Bajo el capó») y barra de estado; Plugins y
+Ajustes se abren como destinos temporales, sin cambiar el cliente ni el contrato
+HTTP. Los colores, espaciados y estilos se centralizan en `app/theme.rs`.
 
 ### Frontend web (`assets/`) — legacy congelado
 

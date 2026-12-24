@@ -228,18 +228,16 @@ impl NativeApp {
                                     });
                             }
                         }
-                        if let Some(err) = &error {
-                            ui.label(egui::RichText::new(err).color(ERR_COLOR));
+                        if escape_pressed(ui) {
+                            cancel = true;
                         }
-                        ui.horizontal(|ui| {
-                            if ui.button("Cancelar").clicked() {
-                                cancel = true;
-                            }
-                            if ui.button("Crear nodo").clicked() {
-                                submit = true;
-                            }
-                        });
                     });
+                if let Some(err) = &error {
+                    ui.label(egui::RichText::new(err).color(ERR_COLOR));
+                }
+                let (footer_cancel, footer_submit) = dialog_actions(ui, "Crear nodo");
+                cancel |= footer_cancel;
+                submit |= footer_submit;
             });
         self.node_form = form.clone();
         if submit {
@@ -261,7 +259,7 @@ impl NativeApp {
                     }
                 }
             }
-        } else if !open {
+        } else if !open || cancel {
             self.show_node_form = false;
         }
     }
@@ -295,19 +293,19 @@ impl NativeApp {
                 ui.separator();
                 ui.strong("IPv4 por puerto (CIDR)");
                 for (port_id, ipv4) in &mut form.ports {
-                    ui.horizontal(|ui| {
-                        ui.label(port_id.as_str());
-                        ui.text_edit_singleline(ipv4);
+                    ui.push_id(("router-port", port_id.as_str()), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(port_id.as_str());
+                            ui.text_edit_singleline(ipv4);
+                        });
                     });
                 }
-                ui.horizontal(|ui| {
-                    if ui.button("Cancelar").clicked() {
-                        cancel = true;
-                    }
-                    if ui.button("Aplicar").clicked() {
-                        submit = true;
-                    }
-                });
+                if escape_pressed(ui) {
+                    cancel = true;
+                }
+                let (footer_cancel, footer_submit) = dialog_actions(ui, "Aplicar");
+                cancel |= footer_cancel;
+                submit |= footer_submit;
             });
         if submit {
             if let Some(lab_id) = self.current_lab.clone() {
@@ -332,7 +330,7 @@ impl NativeApp {
                 });
             }
             self.router_form = None;
-        } else if open {
+        } else if open && !cancel {
             self.router_form = Some(form);
         } else {
             self.router_form = None;
