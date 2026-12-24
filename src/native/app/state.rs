@@ -2,6 +2,7 @@
 
 use crate::native::api::*;
 use crate::protocol::*;
+use crate::resources::{ResourceListing, ResourceNode};
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -72,6 +73,25 @@ impl RibbonTab {
     }
 }
 
+#[allow(dead_code)] // se usa en la vista del explorador (siguiente tarea)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::native) enum ResourceSort {
+    Name,
+    Size,
+    Modified,
+}
+
+#[allow(dead_code)]
+impl ResourceSort {
+    pub(in crate::native) fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Nombre",
+            Self::Size => "Tamaño",
+            Self::Modified => "Modificado",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::native) enum DrawerTab {
     Terminal,
@@ -117,6 +137,11 @@ pub(in crate::native) enum Msg {
     },
     Export(Result<String, String>),
     Import(Result<String, String>),
+    ResourceList {
+        path: String,
+        result: Result<ResourceListing, String>,
+    },
+    ResourceTree(Result<Vec<ResourceNode>, String>),
 }
 
 pub(in crate::native) struct Toast {
@@ -346,6 +371,22 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) iso_dir_edit: String,
     pub(in crate::native) iso_upload_path: String,
     pub(in crate::native) iso_upload_overwrite: bool,
+    // explorador de recursos
+    pub(in crate::native) resource_listing: Option<ResourceListing>,
+    pub(in crate::native) resource_tree: Vec<ResourceNode>,
+    pub(in crate::native) resource_current: String,
+    pub(in crate::native) resource_selected: Option<String>,
+    #[allow(dead_code)]
+    pub(in crate::native) resource_search: String,
+    #[allow(dead_code)]
+    pub(in crate::native) resource_sort: ResourceSort,
+    #[allow(dead_code)]
+    pub(in crate::native) resource_sort_asc: bool,
+    pub(in crate::native) resource_inflight: bool,
+    pub(in crate::native) resource_tree_inflight: bool,
+    pub(in crate::native) resource_initialized: bool,
+    pub(in crate::native) resource_error: Option<String>,
+    pub(in crate::native) resource_expanded: HashSet<String>,
     pub(in crate::native) disk_upload_paths: HashMap<String, String>,
     pub(in crate::native) disk_download_paths: HashMap<String, String>,
     pub(in crate::native) export_path: String,
@@ -450,6 +491,18 @@ impl NativeApp {
             iso_dir_edit: String::new(),
             iso_upload_path: String::new(),
             iso_upload_overwrite: false,
+            resource_listing: None,
+            resource_tree: Vec::new(),
+            resource_current: String::new(),
+            resource_selected: None,
+            resource_search: String::new(),
+            resource_sort: ResourceSort::Name,
+            resource_sort_asc: true,
+            resource_inflight: false,
+            resource_tree_inflight: false,
+            resource_initialized: false,
+            resource_error: None,
+            resource_expanded: HashSet::new(),
             disk_upload_paths: HashMap::new(),
             disk_download_paths: HashMap::new(),
             export_path: String::new(),
