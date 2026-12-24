@@ -12,13 +12,15 @@ impl NativeApp {
         };
         ui.horizontal(|ui| {
             let connected = self.api_connected;
-            ui.label(egui::RichText::new("●").color(if connected {
-                OK_COLOR
-            } else if self.connection_error.is_some() {
-                ERR_COLOR
-            } else {
-                WARN_COLOR
-            }));
+            ui.label(
+                egui::RichText::new(egui_phosphor::regular::PLUG).color(if connected {
+                    OK_COLOR
+                } else if self.connection_error.is_some() {
+                    ERR_COLOR
+                } else {
+                    WARN_COLOR
+                }),
+            );
             ui.label(
                 egui::RichText::new(if connected {
                     "Conectado"

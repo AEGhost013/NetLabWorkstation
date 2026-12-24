@@ -96,9 +96,9 @@ impl NativeApp {
                                                 let color = if lab.alive { OK_COLOR } else { MUTED };
                                                 ui.label(
                                                     egui::RichText::new(if lab.alive {
-                                                        "●"
+                                                        egui_phosphor::regular::CHECK_CIRCLE
                                                     } else {
-                                                        "○"
+                                                        egui_phosphor::regular::CIRCLE
                                                     })
                                                     .color(color),
                                                 );

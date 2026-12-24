@@ -15,6 +15,16 @@ const NODE_W: f32 = 156.0;
 const NODE_H: f32 = 68.0;
 const HALF_H: f32 = NODE_H / 2.0;
 
+fn node_icon(kind: NodeKind) -> &'static str {
+    use egui_phosphor::regular::{BRIDGE, CLOUD, DESKTOP, SHARE_NETWORK};
+    match kind {
+        NodeKind::Equipment => DESKTOP,
+        NodeKind::Router => SHARE_NETWORK,
+        NodeKind::Switch => BRIDGE,
+        NodeKind::Internet => CLOUD,
+    }
+}
+
 fn node_color(kind: NodeKind) -> Color32 {
     match kind {
         NodeKind::Equipment => Color32::from_rgb(100, 116, 139),
@@ -67,10 +77,11 @@ fn point_segment_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 fn cable_curve(a: Pos2, b: Pos2, zoom: f32) -> [Pos2; 4] {
     let tangent =
         ((b.y - a.y).abs() * 0.35 + (b.x - a.x).abs() * 0.08).clamp(24.0 * zoom, 128.0 * zoom);
+    let direction = if b.y >= a.y { 1.0 } else { -1.0 };
     [
         a,
-        a + Vec2::new(0.0, tangent),
-        b + Vec2::new(0.0, tangent),
+        a + Vec2::new(0.0, tangent * direction),
+        b + Vec2::new(0.0, tangent * direction),
         b,
     ]
 }
@@ -164,7 +175,12 @@ fn node_geom(node: &LogicalNode, world: Pos2, rect: Rect, pan: Vec2, zoom: f32) 
         .enumerate()
         .map(|(i, port)| {
             let offset = port_offset(node.ports.len(), i);
-            let pw = Pos2::new(world.x + offset, world.y + HALF_H);
+            let port_y = if node.backend == NodeBackend::Vm {
+                world.y - HALF_H
+            } else {
+                world.y + HALF_H
+            };
+            let pw = Pos2::new(world.x + offset, port_y);
             (port.id.clone(), world_to_screen(rect, pan, zoom, pw))
         })
         .collect();
@@ -606,6 +622,13 @@ impl NativeApp {
                 Pos2::new(g.rect.max.x, g.rect.min.y + 4.0 * zoom.max(0.6)),
             );
             painter.rect_filled(strip, corner, status_color);
+            painter.text(
+                Pos2::new(g.rect.min.x + 18.0 * zoom, g.rect.min.y + 24.0 * zoom),
+                egui::Align2::CENTER_CENTER,
+                node_icon(node.kind),
+                FontId::proportional((16.0 * zoom).clamp(11.0, 22.0)),
+                accent,
+            );
             let text_size = (14.0 * zoom).clamp(9.0, 20.0);
             painter.text(
                 Pos2::new(g.rect.center().x, g.rect.min.y + 24.0 * zoom),
@@ -705,17 +728,33 @@ impl NativeApp {
         // Leyenda.
         let legend_pos = rect.left_bottom() + Vec2::new(12.0, -20.0);
         let legend = [
-            ("• Equipo", node_color(NodeKind::Equipment)),
-            ("• Switch/Bridge", node_color(NodeKind::Switch)),
-            ("• Router", node_color(NodeKind::Router)),
-            ("• Internet", node_color(NodeKind::Internet)),
+            (
+                node_icon(NodeKind::Equipment),
+                "Equipo",
+                node_color(NodeKind::Equipment),
+            ),
+            (
+                node_icon(NodeKind::Switch),
+                "Switch/Bridge",
+                node_color(NodeKind::Switch),
+            ),
+            (
+                node_icon(NodeKind::Router),
+                "Router",
+                node_color(NodeKind::Router),
+            ),
+            (
+                node_icon(NodeKind::Internet),
+                "Internet",
+                node_color(NodeKind::Internet),
+            ),
         ];
         let mut x = legend_pos.x;
-        for (text, color) in legend {
+        for (icon, text, color) in legend {
             painter.text(
                 Pos2::new(x, legend_pos.y),
                 egui::Align2::LEFT_CENTER,
-                text,
+                format!("{icon} {text}"),
                 FontId::proportional(11.0),
                 color,
             );
@@ -745,11 +784,17 @@ impl NativeApp {
                 };
                 ui.strong("Cable lógico");
                 ui.label(format!(
-                    "{} ↔ {}",
+                    "{} {} {}",
+                    egui_phosphor::regular::LINK_SIMPLE_HORIZONTAL,
                     name_of(&cable.a.node),
                     name_of(&cable.b.node)
                 ));
-                ui.label(format!("Puertos: {} ↔ {}", cable.a.port, cable.b.port));
+                ui.label(format!(
+                    "Puertos: {} {} {}",
+                    egui_phosphor::regular::LINK_SIMPLE_HORIZONTAL,
+                    cable.a.port,
+                    cable.b.port
+                ));
                 ui.label(format!("Tipo: {}", cable.kind));
                 if let Some(aux) = &cable.aux_bridge {
                     ui.label(format!("Bridge auxiliar: {aux}"));
@@ -978,8 +1023,12 @@ impl NativeApp {
             ui.strong("Cables");
             for cable in &lab.logical.cables {
                 let label = format!(
-                    "{} {} ↔ {} {}",
-                    cable.a.node, cable.a.port, cable.b.node, cable.b.port
+                    "{} {} {} {} {}",
+                    egui_phosphor::regular::LINK_SIMPLE_HORIZONTAL,
+                    cable.a.node,
+                    cable.a.port,
+                    cable.b.node,
+                    cable.b.port
                 );
                 if ui.button(label).clicked() {
                     self.selected_cable = Some(cable.id.clone());
@@ -1029,7 +1078,7 @@ mod tests {
             id: "n1".into(),
             name: "Nodo".into(),
             kind: NodeKind::default(),
-            backend: NodeBackend::default(),
+            backend: NodeBackend::Netns,
             subtype: String::new(),
             ref_name: String::new(),
             x: 0.0,
@@ -1061,6 +1110,40 @@ mod tests {
             .ports
             .iter()
             .all(|(_, position)| position.y == geom.rect.max.y));
+    }
+
+    #[test]
+    fn el_puerto_de_equipo_vm_usa_el_borde_superior() {
+        let mut node = LogicalNode {
+            id: "vm1".into(),
+            name: "Equipo".into(),
+            kind: NodeKind::Equipment,
+            backend: NodeBackend::Vm,
+            subtype: String::new(),
+            ref_name: String::new(),
+            x: 200.0,
+            y: 120.0,
+            ports: vec![LogicalPort {
+                id: "eth0".into(),
+                ..Default::default()
+            }],
+            router: None,
+            status: String::new(),
+            error: None,
+        };
+        node.x = 200.0;
+        node.y = 120.0;
+        let geom = node_geom(
+            &node,
+            Pos2::new(200.0, 120.0),
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)),
+            Vec2::ZERO,
+            1.0,
+        );
+        assert!(geom
+            .ports
+            .iter()
+            .all(|(_, position)| position.y == geom.rect.min.y));
     }
 
     #[test]

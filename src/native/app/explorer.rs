@@ -66,8 +66,16 @@ impl NativeApp {
                         } else {
                             MUTED
                         };
+                        let icon = match node.kind {
+                            crate::protocol::NodeKind::Equipment => egui_phosphor::regular::DESKTOP,
+                            crate::protocol::NodeKind::Router => {
+                                egui_phosphor::regular::SHARE_NETWORK
+                            }
+                            crate::protocol::NodeKind::Switch => egui_phosphor::regular::BRIDGE,
+                            crate::protocol::NodeKind::Internet => egui_phosphor::regular::CLOUD,
+                        };
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("●").color(color));
+                            ui.label(egui::RichText::new(icon).color(color));
                             if ui
                                 .selectable_label(
                                     self.selected_node.as_deref() == Some(&node.id),
@@ -113,7 +121,8 @@ impl NativeApp {
                                     .unwrap_or_else(|| format!("{node_id} · {port_id}"))
                             };
                             let label = format!(
-                                "{} ↔ {}",
+                                "{} {} {}",
+                                egui_phosphor::regular::LINK_SIMPLE_HORIZONTAL,
                                 endpoint_name(&cable.a.node, &cable.a.port),
                                 endpoint_name(&cable.b.node, &cable.b.port)
                             );
