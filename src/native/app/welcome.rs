@@ -30,22 +30,29 @@ impl NativeApp {
                         });
                         ui.add_space(SPACE_LG);
 
-                        let left_width = width * 0.62;
-                        let right_width = (width * 0.34).max(280.0);
-                        let height = ui.available_height().max(240.0);
-                        ui.horizontal_top(|ui| {
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(left_width, height),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| self.show_start_column(ui, left_width),
-                            );
-                            ui.add_space(width * 0.04);
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(right_width, height),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| self.show_environment_health(ui, right_width),
-                            );
-                        });
+                        let stacked = width < 760.0;
+                        if stacked {
+                            self.show_start_column(ui, width);
+                            ui.add_space(SPACE_LG);
+                            self.show_environment_health(ui, width);
+                        } else {
+                            let left_width = width * 0.62;
+                            let right_width = (width * 0.34).max(280.0);
+                            let height = ui.available_height().max(240.0);
+                            ui.horizontal_top(|ui| {
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(left_width, height),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| self.show_start_column(ui, left_width),
+                                );
+                                ui.add_space(width * 0.04);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(right_width, height),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| self.show_environment_health(ui, right_width),
+                                );
+                            });
+                        }
                     });
                 });
             });

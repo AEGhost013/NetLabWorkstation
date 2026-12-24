@@ -4,6 +4,7 @@ use super::*;
 use eframe::egui;
 
 impl NativeApp {
+    /// Zona superior del diálogo nuevo laboratorio: foco inicial y Escape.
     pub(super) fn dialog_new_lab(&mut self, ctx: &egui::Context) {
         if !self.show_new_lab {
             return;
@@ -12,6 +13,7 @@ impl NativeApp {
         let mut cancel = false;
         let mut submit = false;
         let mut name = self.new_lab_name.clone();
+        let name_id = egui::Id::unique("new-lab-name");
         egui::Window::new("Nuevo laboratorio")
             .movable(true)
             .collapsible(false)
@@ -22,28 +24,36 @@ impl NativeApp {
                 ui.label("Nombre del laboratorio");
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut name)
+                        .id(name_id)
                         .desired_width(320.0)
                         .hint_text("Prácticas de enrutamiento"),
                 );
+                if !response.has_focus() && ui.memory(|m| m.focused().is_none()) {
+                    response.request_focus();
+                }
                 if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     submit = true;
                 }
-                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if escape_pressed(ui) {
                     cancel = true;
                 }
                 ui.add_space(SPACE_SM);
                 let can_create = !name.trim().is_empty();
-                ui.horizontal(|ui| {
-                    let create = ui
-                        .add_enabled(can_create, egui::Button::new("Crear").fill(PRIMARY_BUTTON))
-                        .on_disabled_hover_text("Escribe un nombre para el laboratorio");
-                    if create.clicked() {
-                        submit = true;
-                    }
-                    if ui.button("Cancelar").clicked() {
-                        cancel = true;
-                    }
-                });
+                if !can_create {
+                    ui.label(
+                        egui::RichText::new("Escribe un nombre para poder crear el laboratorio.")
+                            .small()
+                            .color(MUTED),
+                    );
+                }
+                let (footer_cancel, footer_submit) = dialog_actions_enabled(
+                    ui,
+                    "Crear",
+                    can_create,
+                    "Escribe un nombre para el laboratorio",
+                );
+                cancel |= footer_cancel;
+                submit |= footer_submit;
             });
         self.new_lab_name = name.clone();
         if submit && !name.trim().is_empty() {

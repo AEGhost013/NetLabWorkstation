@@ -71,11 +71,13 @@ impl NativeApp {
                         .color(HEADER_TEXT),
                 );
                 ui.separator();
+                let home_text = self.home.display().to_string();
                 ui.label(
-                    egui::RichText::new(self.home.display().to_string())
+                    egui::RichText::new(shorten_label(&home_text, 42))
                         .small()
                         .color(HEADER_MUTED),
-                );
+                )
+                .on_hover_text(home_text);
             });
         });
     }

@@ -33,18 +33,24 @@ impl NativeApp {
                     &mut form.l2,
                     "Modo L2 (sin IP ni ruta en el netns; cable al nodo Internet)",
                 );
-                ui.checkbox(&mut form.nat, "NAT (solo modo L3)");
-                ui.horizontal(|ui| {
-                    if ui.button("Cancelar").clicked() {
-                        cancel = true;
+                // En modo L2 no se aplica NAT en el netns: se deshabilita con
+                // explicación para evitar configuraciones contradictorias.
+                ui.add_enabled_ui(!form.l2, |ui| {
+                    if form.l2 {
+                        form.nat = false;
                     }
-                    if ui.button("Autorizar uplink").clicked() {
-                        submit = true;
-                    }
+                    ui.checkbox(&mut form.nat, "NAT (solo modo L3)")
+                        .on_disabled_hover_text("El modo L2 no usa NAT; desactívalo para NAT");
                 });
+                if escape_pressed(ui) {
+                    cancel = true;
+                }
+                let (footer_cancel, footer_submit) = dialog_actions(ui, "Autorizar uplink");
+                cancel |= footer_cancel;
+                submit |= footer_submit;
             });
         self.uplink_form = form.clone();
-        if submit {
+        if submit && !cancel {
             if let Some(lab_id) = self.current_lab.clone() {
                 let host_if = non_empty(&form.host_if);
                 let nat = form.nat;
@@ -59,7 +65,7 @@ impl NativeApp {
                 });
             }
             self.show_uplink = false;
-        } else if !open {
+        } else if !open || cancel {
             self.show_uplink = false;
         }
     }
@@ -78,21 +84,28 @@ impl NativeApp {
                 .open(&mut open)
                 .show(ctx, |ui| {
                     ui.label("Nombre del bridge");
-                    ui.text_edit_singleline(&mut name);
-                    ui.horizontal(|ui| {
-                        if ui.button("Cancelar").clicked() {
-                            cancel = true;
-                        }
-                        if ui
-                            .add_enabled(!name.trim().is_empty(), egui::Button::new("Crear"))
-                            .clicked()
-                        {
-                            submit = true;
-                        }
-                    });
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut name)
+                            .id(egui::Id::unique("new-bridge-name")),
+                    );
+                    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        submit = true;
+                    }
+                    if escape_pressed(ui) {
+                        cancel = true;
+                    }
+                    let can_create = !name.trim().is_empty();
+                    let (footer_cancel, footer_submit) = dialog_actions_enabled(
+                        ui,
+                        "Crear",
+                        can_create,
+                        "Escribe un nombre para el bridge",
+                    );
+                    cancel |= footer_cancel;
+                    submit |= footer_submit;
                 });
             self.bridge_name = name.clone();
-            if submit && !name.trim().is_empty() {
+            if submit && !name.trim().is_empty() && !cancel {
                 if let Some(lab_id) = self.current_lab.clone() {
                     let n = name.trim().to_string();
                     self.spawn_action("Crear bridge", move |c| {
@@ -101,7 +114,7 @@ impl NativeApp {
                     });
                 }
                 self.show_new_bridge = false;
-            } else if !open {
+            } else if !open || cancel {
                 self.show_new_bridge = false;
             }
         }
@@ -126,24 +139,22 @@ impl NativeApp {
                         ui.text_edit_singleline(&mut peer);
                         ui.end_row();
                     });
-                    ui.horizontal(|ui| {
-                        if ui.button("Cancelar").clicked() {
-                            cancel = true;
-                        }
-                        if ui
-                            .add_enabled(
-                                !name.trim().is_empty() && !peer.trim().is_empty(),
-                                egui::Button::new("Crear"),
-                            )
-                            .clicked()
-                        {
-                            submit = true;
-                        }
-                    });
+                    if escape_pressed(ui) {
+                        cancel = true;
+                    }
+                    let can_create = !name.trim().is_empty() && !peer.trim().is_empty();
+                    let (footer_cancel, footer_submit) = dialog_actions_enabled(
+                        ui,
+                        "Crear",
+                        can_create,
+                        "Rellena los dos extremos del enlace",
+                    );
+                    cancel |= footer_cancel;
+                    submit |= footer_submit;
                 });
             self.link_name = name.clone();
             self.link_peer = peer.clone();
-            if submit && !name.trim().is_empty() && !peer.trim().is_empty() {
+            if submit && !name.trim().is_empty() && !peer.trim().is_empty() && !cancel {
                 if let Some(lab_id) = self.current_lab.clone() {
                     let n = name.trim().to_string();
                     let p = peer.trim().to_string();
@@ -156,7 +167,7 @@ impl NativeApp {
                     });
                 }
                 self.show_new_link = false;
-            } else if !open {
+            } else if !open || cancel {
                 self.show_new_link = false;
             }
         }
@@ -196,21 +207,21 @@ impl NativeApp {
                         ui.label("VLAN ID");
                         ui.add(egui::DragValue::new(&mut id).range(1..=4094));
                     });
-                    ui.horizontal(|ui| {
-                        if ui.button("Cancelar").clicked() {
-                            cancel = true;
-                        }
-                        if ui
-                            .add_enabled(!parent.is_empty(), egui::Button::new("Crear"))
-                            .clicked()
-                        {
-                            submit = true;
-                        }
-                    });
+                    if escape_pressed(ui) {
+                        cancel = true;
+                    }
+                    let (footer_cancel, footer_submit) = dialog_actions_enabled(
+                        ui,
+                        "Crear",
+                        !parent.is_empty(),
+                        "Selecciona la interfaz padre",
+                    );
+                    cancel |= footer_cancel;
+                    submit |= footer_submit;
                 });
             self.vlan_parent = parent.clone();
             self.vlan_id = id;
-            if submit && !parent.is_empty() {
+            if submit && !parent.is_empty() && !cancel {
                 if let Some(lab_id) = self.current_lab.clone() {
                     let p = parent.clone();
                     self.spawn_action("Crear VLAN", move |c| {
@@ -219,7 +230,7 @@ impl NativeApp {
                     });
                 }
                 self.show_new_vlan = false;
-            } else if !open {
+            } else if !open || cancel {
                 self.show_new_vlan = false;
             }
         }

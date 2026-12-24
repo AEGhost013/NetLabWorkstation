@@ -74,6 +74,8 @@ impl NativeApp {
                             ui.end_row();
                         }
                     });
+            } else {
+                ui.label(egui::RichText::new("Cargando archivos…").color(MUTED));
             }
 
             ui.collapsing("Subir ISO", |ui| {
@@ -91,6 +93,7 @@ impl NativeApp {
                 let trimmed = path.trim().to_string();
                 if ui
                     .add_enabled(!trimmed.is_empty(), egui::Button::new("Subir ISO"))
+                    .on_disabled_hover_text("Indica la ruta local del archivo ISO")
                     .clicked()
                 {
                     let src = trimmed;
@@ -125,6 +128,7 @@ impl NativeApp {
                         current_lab.is_some() && !self.export_path.trim().is_empty(),
                         egui::Button::new("Exportar JSON"),
                     )
+                    .on_disabled_hover_text("Abre un laboratorio e indica una ruta de destino")
                     .clicked()
                 {
                     if let Some(lab_id) = current_lab.clone() {

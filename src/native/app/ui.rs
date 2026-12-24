@@ -63,17 +63,25 @@ impl NativeApp {
         if toasts.is_empty() {
             return;
         }
-        egui::Area::new(egui::Id::unique("toasts"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
+        egui::Area::new(egui::Id::unique("toast-stack"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -48.0))
             .show(ctx, |ui| {
                 for (text, error) in toasts {
-                    let color = if error { ERR_COLOR } else { OK_COLOR };
+                    let (color, icon) = if error {
+                        (ERR_COLOR, egui_phosphor::regular::X_CIRCLE)
+                    } else {
+                        (OK_COLOR, egui_phosphor::regular::CHECK_CIRCLE)
+                    };
                     let frame = egui::Frame::group(ui.style())
                         .stroke(egui::Stroke::new(1.0, color))
                         .fill(PANEL_FILL)
                         .corner_radius(egui::CornerRadius::same(RADIUS_SM));
                     frame.show(ui, |ui| {
-                        ui.label(egui::RichText::new(text).color(color));
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(icon).color(color));
+                            ui.label(egui::RichText::new(text).color(TEXT_COLOR));
+                        });
                     });
                 }
             });

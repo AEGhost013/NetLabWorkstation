@@ -6,6 +6,7 @@ use eframe::egui;
 impl NativeApp {
     pub(in crate::native) fn view_network(&mut self, ui: &mut egui::Ui) {
         let Some(lab) = self.lab_state.clone() else {
+            super::loading_lab(ui);
             return;
         };
         ui.horizontal(|ui| {
@@ -46,38 +47,40 @@ impl NativeApp {
                 ui.label(egui::RichText::new("Sin bridges en el laboratorio.").color(MUTED));
             }
             for bridge in &lab.bridges {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{} {}",
-                            egui_phosphor::regular::BRIDGE,
-                            bridge.name
-                        ))
-                        .strong(),
-                    );
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{} · puertos: {}",
-                            state_label(&bridge.state),
-                            if bridge.ports.is_empty() {
-                                "—".to_string()
-                            } else {
-                                bridge.ports.join(", ")
-                            }
-                        ))
-                        .color(MUTED),
-                    );
-                    if bridge.internal {
-                        ui.label(egui::RichText::new("auxiliar").small().color(WARN_COLOR));
-                    }
-                    if ui.small_button("Eliminar").clicked() {
-                        if let Some(lab_id) = self.current_lab.clone() {
-                            self.confirm_action(ConfirmAction::DeleteBridge {
-                                lab: lab_id,
-                                name: bridge.name.clone(),
-                            });
+                ui.push_id(("bridge-row", &bridge.name), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} {}",
+                                egui_phosphor::regular::BRIDGE,
+                                bridge.name
+                            ))
+                            .strong(),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} · puertos: {}",
+                                state_label(&bridge.state),
+                                if bridge.ports.is_empty() {
+                                    "—".to_string()
+                                } else {
+                                    bridge.ports.join(", ")
+                                }
+                            ))
+                            .color(MUTED),
+                        );
+                        if bridge.internal {
+                            ui.label(egui::RichText::new("auxiliar").small().color(WARN_COLOR));
                         }
-                    }
+                        if ui.small_button("Eliminar").clicked() {
+                            if let Some(lab_id) = self.current_lab.clone() {
+                                self.confirm_action(ConfirmAction::DeleteBridge {
+                                    lab: lab_id,
+                                    name: bridge.name.clone(),
+                                });
+                            }
+                        }
+                    });
                 });
             }
             ui.separator();
@@ -95,66 +98,68 @@ impl NativeApp {
                     ui.strong("Acciones");
                     ui.end_row();
                     for iface in &lab.interfaces {
-                        ui.label(&iface.name);
-                        ui.label(&iface.kind);
-                        ui.label(state_label(&iface.state));
-                        ui.label(if iface.addresses.is_empty() {
-                            "—".to_string()
-                        } else {
-                            iface.addresses.join(", ")
-                        });
-                        ui.label(egui::RichText::new(&iface.mac).size(14.0));
-                        let is_loopback = iface.name == "lo";
-                        let current = self
-                            .master_edit
-                            .get(&iface.name)
-                            .cloned()
-                            .unwrap_or_else(|| iface.master.clone().unwrap_or_default());
-                        let mut chosen = current;
-                        if is_loopback {
-                            ui.label("—");
-                        } else {
-                            egui::ComboBox::from_id_salt(("master", &iface.name))
-                                .selected_text(if chosen.is_empty() { "—" } else { &chosen })
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut chosen, String::new(), "—");
-                                    for bridge in &lab.bridges {
-                                        ui.selectable_value(
-                                            &mut chosen,
-                                            bridge.name.clone(),
-                                            &bridge.name,
-                                        );
+                        ui.push_id(("iface-row", &iface.name), |ui| {
+                            ui.label(&iface.name);
+                            ui.label(&iface.kind);
+                            ui.label(state_label(&iface.state));
+                            ui.label(if iface.addresses.is_empty() {
+                                "—".to_string()
+                            } else {
+                                iface.addresses.join(", ")
+                            });
+                            ui.label(egui::RichText::new(&iface.mac).size(14.0));
+                            let is_loopback = iface.name == "lo";
+                            let current = self
+                                .master_edit
+                                .get(&iface.name)
+                                .cloned()
+                                .unwrap_or_else(|| iface.master.clone().unwrap_or_default());
+                            let mut chosen = current;
+                            if is_loopback {
+                                ui.label("—");
+                            } else {
+                                egui::ComboBox::from_id_salt(("master", &iface.name))
+                                    .selected_text(if chosen.is_empty() { "—" } else { &chosen })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut chosen, String::new(), "—");
+                                        for bridge in &lab.bridges {
+                                            ui.selectable_value(
+                                                &mut chosen,
+                                                bridge.name.clone(),
+                                                &bridge.name,
+                                            );
+                                        }
+                                    });
+                            }
+                            self.master_edit.insert(iface.name.clone(), chosen.clone());
+                            ui.horizontal(|ui| {
+                                if !is_loopback && ui.small_button("Aplicar master").clicked() {
+                                    if let Some(lab_id) = self.current_lab.clone() {
+                                        let iface_name = iface.name.clone();
+                                        let master = if chosen.is_empty() {
+                                            None
+                                        } else {
+                                            Some(chosen.clone())
+                                        };
+                                        self.spawn_action("Cambiar master", move |c| {
+                                            c.set_master(&lab_id, &iface_name, master.as_deref())?;
+                                            Ok(format!("{} -> {}", iface_name, chosen))
+                                        });
                                     }
-                                });
-                        }
-                        self.master_edit.insert(iface.name.clone(), chosen.clone());
-                        ui.horizontal(|ui| {
-                            if !is_loopback && ui.small_button("Aplicar master").clicked() {
-                                if let Some(lab_id) = self.current_lab.clone() {
-                                    let iface_name = iface.name.clone();
-                                    let master = if chosen.is_empty() {
-                                        None
-                                    } else {
-                                        Some(chosen.clone())
-                                    };
-                                    self.spawn_action("Cambiar master", move |c| {
-                                        c.set_master(&lab_id, &iface_name, master.as_deref())?;
-                                        Ok(format!("{} -> {}", iface_name, chosen))
-                                    });
                                 }
-                            }
-                            if matches!(iface.kind.as_str(), "veth" | "vlan")
-                                && ui.small_button("Eliminar").clicked()
-                            {
-                                if let Some(lab_id) = self.current_lab.clone() {
-                                    self.confirm_action(ConfirmAction::DeleteLink {
-                                        lab: lab_id,
-                                        name: iface.name.clone(),
-                                    });
+                                if matches!(iface.kind.as_str(), "veth" | "vlan")
+                                    && ui.small_button("Eliminar").clicked()
+                                {
+                                    if let Some(lab_id) = self.current_lab.clone() {
+                                        self.confirm_action(ConfirmAction::DeleteLink {
+                                            lab: lab_id,
+                                            name: iface.name.clone(),
+                                        });
+                                    }
                                 }
-                            }
+                            });
+                            ui.end_row();
                         });
-                        ui.end_row();
                     }
                 });
             ui.separator();

@@ -92,8 +92,8 @@ pub(in crate::native) fn fmt_time(ts: u64) -> String {
     }
 }
 
-#[allow(dead_code)]
-pub(in crate::native) fn fmt_gps_time(ts: u64) -> String {
+/// Formatea una marca de tiempo local como `dd/mm HH:MM:SS` (o `—` si es 0).
+pub(in crate::native) fn fmt_datetime(ts: u64) -> String {
     if ts == 0 {
         return "—".into();
     }
@@ -112,6 +112,11 @@ pub(in crate::native) fn fmt_gps_time(ts: u64) -> String {
             tm.tm_sec
         )
     }
+}
+
+#[allow(dead_code)]
+pub(in crate::native) fn fmt_gps_time(ts: u64) -> String {
+    fmt_datetime(ts)
 }
 
 #[cfg(test)]
@@ -137,6 +142,12 @@ mod tests {
         assert_eq!(kind_label(NodeKind::Router), "Router");
         assert_eq!(backend_label(NodeBackend::Netns), "Netns Linux");
         assert_eq!(backend_label(NodeBackend::Uplink), "Uplink autorizado");
+    }
+
+    #[test]
+    fn marca_de_tiempo_local_es_estable() {
+        assert_eq!(fmt_datetime(0), "—");
+        assert_eq!(fmt_gps_time(0), "—");
     }
 
     #[test]

@@ -144,7 +144,8 @@ impl NativeApp {
                     if self.view == View::Plugins {
                         self.refresh_jobs();
                     }
-                    if matches!(self.view, View::Settings | View::Resources) {
+                    if matches!(self.view, View::Settings | View::Resources) || self.show_topo_snaps
+                    {
                         self.refresh_topo_snaps();
                         self.spawn_task(|c| Msg::Isos(c.isos()));
                     }

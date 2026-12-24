@@ -9,3 +9,14 @@ mod network;
 mod plugins;
 mod settings;
 mod terminal;
+
+use crate::native::app::*;
+use eframe::egui;
+
+/// Estado de carga uniforme cuando todavía no ha llegado el `LabState`.
+pub(super) fn loading_lab(ui: &mut egui::Ui) {
+    ui.add_space(SPACE_LG);
+    ui.vertical_centered(|ui| {
+        ui.label(egui::RichText::new("Cargando laboratorio…").color(MUTED));
+    });
+}

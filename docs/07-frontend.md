@@ -224,13 +224,15 @@ netlab-workstation gui --connect-only --port 8787
   de disco qcow2, borrado con confirmación y opción de conservar disco), `network.rs`
   (bridges, veth, VLAN, master L2, uplink autorizado), `terminal.rs` (shell del lab/host
   con casilla de confirmación, routers, serial de VMs y pantalla VNC), `audit.rs`,
-  `plugins.rs` (objetivos, acciones, ejecuciones y cancelar) y `settings.rs` (preflight,
-  ISO dir con subida en streaming, export/import a archivo, instantáneas de topología y
-  zona peligrosa).
+  `plugins.rs` (objetivos, acciones, ejecuciones y cancelar), `settings.rs` (preflight,
+  ISO dir con subida en streaming y export/import a archivo) y `views/mod.rs` (helper de
+  estado de carga compartido).
 - `dialogs/`: `lab.rs` (alta de laboratorio), `vm.rs` (VM, instantáneas e ISO),
   `node.rs` (nodo lógico y router netns), `network.rs` (uplink y primitivas L2),
-  `confirm.rs` (confirmación de acciones destructivas) y `forms.rs` (builders puros de
-  `VmSpec`/`NodeCreateRequest` con tests unitarios).
+  `topology.rs` (instantáneas de topología: guardar y restaurar como lab nuevo),
+  `confirm.rs` (`egui::Modal` de confirmación de acciones destructivas), helpers comunes
+  en `mod.rs` (`Escape` uniforme y pie de acciones primario/secundario) y `forms.rs`
+  (builders puros de `VmSpec`/`NodeCreateRequest` con tests unitarios).
 - `terminal.rs`: WebSocket cliente con `tungstenite`, tiempo de lectura corto y hilo
   dedicado; alimenta bytes (UTF-8 troceado incluido) a `term_emu.rs`, que mantiene
   rejilla, cursor visible, pantalla alternativa, región de scroll, SGR 16/256/true color

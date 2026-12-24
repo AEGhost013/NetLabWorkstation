@@ -351,8 +351,8 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) export_path: String,
     pub(in crate::native) import_path: String,
     pub(in crate::native) import_name: String,
-    #[allow(dead_code)]
     pub(in crate::native) topo_snap_name: String,
+    pub(in crate::native) show_topo_snaps: bool,
     pub(in crate::native) host_confirm: bool,
     pub(in crate::native) vm_attach_bridge: HashMap<String, String>,
     pub(in crate::native) master_edit: HashMap<String, String>,
@@ -458,6 +458,7 @@ impl NativeApp {
             import_path: String::new(),
             import_name: String::new(),
             topo_snap_name: String::new(),
+            show_topo_snaps: false,
             host_confirm: false,
             vm_attach_bridge: HashMap::new(),
             master_edit: HashMap::new(),

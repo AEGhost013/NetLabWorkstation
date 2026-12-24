@@ -168,6 +168,7 @@ fn ribbon_button_impl(
     selected: bool,
     tooltip: &str,
 ) -> bool {
+    let enabled = enabled && ui.is_enabled();
     let font = egui::FontId::proportional(11.5);
     let text_color = if !enabled {
         DISABLED_TEXT
@@ -235,18 +236,32 @@ fn ribbon_button_impl(
 
 /// Botón primario reutilizable para acciones principales de vistas y diálogos.
 pub(in crate::native) fn primary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(
-            egui::RichText::new(text)
-                .strong()
-                .color(egui::Color32::WHITE),
-        )
-        .fill(PRIMARY_BUTTON)
-        .stroke(egui::Stroke::new(
-            1.0,
-            egui::Color32::from_rgb(48, 116, 190),
-        )),
+    primary_button_enabled(ui, text, true, "")
+}
+
+/// Variante del botón primario que puede deshabilitarse explicando el motivo.
+pub(in crate::native) fn primary_button_enabled(
+    ui: &mut egui::Ui,
+    text: &str,
+    enabled: bool,
+    disabled_hint: &str,
+) -> egui::Response {
+    let button = egui::Button::new(
+        egui::RichText::new(text)
+            .strong()
+            .color(egui::Color32::WHITE),
     )
+    .fill(PRIMARY_BUTTON)
+    .stroke(egui::Stroke::new(
+        1.0,
+        egui::Color32::from_rgb(48, 116, 190),
+    ));
+    let response = ui.add_enabled(enabled, button);
+    if enabled {
+        response
+    } else {
+        response.on_disabled_hover_text(disabled_hint)
+    }
 }
 
 /// Botón de acción destructiva con color semántico de peligro.

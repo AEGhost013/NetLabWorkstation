@@ -6,6 +6,7 @@ use eframe::egui;
 impl NativeApp {
     pub(in crate::native) fn view_audit(&mut self, ui: &mut egui::Ui) {
         let Some(lab) = self.lab_state.clone() else {
+            super::loading_lab(ui);
             return;
         };
         ui.horizontal(|ui| {
@@ -18,6 +19,25 @@ impl NativeApp {
         });
         ui.separator();
         egui::ScrollArea::vertical().show(ui, |ui| {
+            if lab.events.is_empty() {
+                ui.add_space(SPACE_LG);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        egui::RichText::new(egui_phosphor::regular::LIST_CHECKS)
+                            .size(28.0)
+                            .color(MUTED),
+                    );
+                    ui.strong("Sin eventos de auditoría todavía");
+                    ui.label(
+                        egui::RichText::new(
+                            "Las acciones sobre el laboratorio aparecerán aquí en orden cronológico.",
+                        )
+                        .small()
+                        .color(MUTED),
+                    );
+                });
+                return;
+            }
             egui::Grid::new("audit-grid")
                 .striped(true)
                 .num_columns(4)

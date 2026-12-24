@@ -449,9 +449,10 @@ impl NativeApp {
                     egui_phosphor::regular::CAMERA,
                     "Topología",
                     true,
-                    "Gestionar instantáneas de la topología",
+                    "Guardar o restaurar instantáneas de la topología",
                 ) {
-                    self.view = View::Settings;
+                    self.topo_snap_name.clear();
+                    self.show_topo_snaps = true;
                     self.refresh_topo_snaps();
                 }
             });
