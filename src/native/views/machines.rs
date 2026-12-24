@@ -134,12 +134,11 @@ impl NativeApp {
                                     let ctx = ui.ctx().clone();
                                     self.open_vnc(&ctx, &vm.name);
                                 }
-                            } else if ui
-                                .add(
-                                    egui::Button::new("▶ Iniciar")
-                                        .fill(egui::Color32::from_rgb(14, 90, 138)),
-                                )
-                                .clicked()
+                            } else if primary_button(
+                                ui,
+                                &format!("{} Iniciar", egui_phosphor::regular::PLAY),
+                            )
+                            .clicked()
                             {
                                 if let Some(lab_id) = self.current_lab.clone() {
                                     let name = vm.name.clone();

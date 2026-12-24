@@ -187,7 +187,7 @@ netlab-workstation gui --connect-only --port 8787
   labs, VMs, snapshots, red, nodos/cables, router, layout, plugins, ajustes, preflight,
   export/import y `ws_url`.
 - `app/`:
-  - `mod.rs`: reexporta los tipos y helpers de estado/formato.
+  - `mod.rs`: reexporta los tipos y helpers de estado, formato y tema.
   - `state.rs`: `NativeApp`, `View` (Inicio, documentos, Recursos y destinos temporales),
     pestañas de ribbon/cajón, visibilidad de paneles, `Msg`, formularios, confirmaciones
     y sesión de terminal/VNC; canal `mpsc` para resultados de tareas en hilos.
@@ -196,14 +196,19 @@ netlab-workstation gui --connect-only --port 8787
     sobre VMs con las operaciones existentes.
   - `update.rs`: manejo de mensajes, selección explícita de laboratorio, toasts,
     confirmaciones y ejecución de acciones destructivas.
-  - `format.rs`: etiquetas de estado/tipo/backend, tamaños, rutas, horas y colores.
+  - `format.rs`: etiquetas de estado/tipo/backend, tamaños, rutas, horas y recorte de
+    etiquetas largas.
+  - `theme.rs`: paleta Office 2013 Dark, tokens de espaciado/medidas, instalación de
+    `Visuals`/tipografía y helpers de botones de cabecera, ribbon, primario y peligro.
   - `ui.rs`: bucle `eframe::App`, toasts y apertura de formularios.
-  - `shell.rs`: composición del menú, pestañas de documento, ribbon, paneles, vista
-    central y atajos globales.
-  - `menu_bar.rs`, `ribbon.rs`, `welcome.rs`, `explorer.rs`, `inspector.rs`,
-    `bottom_drawer.rs` y `status_bar.rs`: módulos de presentación de cada zona de la
-    shell; Inicio consume la lista real y el preflight, y el Workspace solo inventaría
-    el laboratorio seleccionado.
+  - `shell.rs`: composición de la cabecera azul (título + pestañas), cuerpo del ribbon,
+    pestañas de documento, paneles, vista central y atajos globales.
+  - `menu_bar.rs`: barra de título con acciones rápidas/estado y menús «Archivo» y «Ayuda».
+  - `ribbon.rs`: pestañas del ribbon (Archivo, Inicio, Topología, Simulación, Diagnóstico,
+    Vista), cuerpo contextual con grupos e iconos grandes, y pestañas de documento.
+  - `welcome.rs`, `explorer.rs`, `inspector.rs`, `bottom_drawer.rs` y `status_bar.rs`:
+    módulos de presentación de cada zona de la shell; Inicio consume la lista real y el
+    preflight, y el Workspace solo inventaría el laboratorio seleccionado.
 - `topology.rs`: lienzo lógico interactivo con `egui::Painter` (nodos, puertos, cables,
   zoom con rueda, paneo con botón central), arrastre de nodos con persistencia vía
   `POST /layout` (`view: "logical"`), clic en dos puertos para cablear y cables curvos

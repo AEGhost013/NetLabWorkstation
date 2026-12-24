@@ -4,33 +4,6 @@ use super::*;
 use eframe::egui;
 use std::time::{Duration, Instant};
 
-pub(super) fn install_style(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = PANEL_FILL;
-    visuals.window_fill = PANEL_FILL;
-    visuals.window_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(48, 58, 74));
-    visuals.window_corner_radius = egui::CornerRadius::same(2);
-    visuals.faint_bg_color = RIBBON_FILL;
-    visuals.selection.bg_fill = egui::Color32::from_rgb(30, 64, 100);
-    visuals.selection.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(56, 189, 248));
-
-    for widget in [
-        &mut visuals.widgets.noninteractive,
-        &mut visuals.widgets.inactive,
-        &mut visuals.widgets.hovered,
-        &mut visuals.widgets.active,
-        &mut visuals.widgets.open,
-    ] {
-        widget.corner_radius = egui::CornerRadius::same(2);
-    }
-    visuals.widgets.active.bg_fill = egui::Color32::from_rgb(30, 64, 100);
-    ctx.set_visuals(visuals);
-    ctx.all_styles_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        style.spacing.button_padding = egui::vec2(8.0, 4.0);
-    });
-}
-
 impl eframe::App for NativeApp {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root_ui.ctx().clone();
@@ -97,7 +70,8 @@ impl NativeApp {
                     let color = if error { ERR_COLOR } else { OK_COLOR };
                     let frame = egui::Frame::group(ui.style())
                         .stroke(egui::Stroke::new(1.0, color))
-                        .fill(egui::Color32::from_rgb(10, 18, 32));
+                        .fill(PANEL_FILL)
+                        .corner_radius(egui::CornerRadius::same(RADIUS_SM));
                     frame.show(ui, |ui| {
                         ui.label(egui::RichText::new(text).color(color));
                     });

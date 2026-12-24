@@ -28,15 +28,20 @@ impl NativeApp {
                 if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     submit = true;
                 }
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    cancel = true;
+                }
+                ui.add_space(SPACE_SM);
+                let can_create = !name.trim().is_empty();
                 ui.horizontal(|ui| {
+                    let create = ui
+                        .add_enabled(can_create, egui::Button::new("Crear").fill(PRIMARY_BUTTON))
+                        .on_disabled_hover_text("Escribe un nombre para el laboratorio");
+                    if create.clicked() {
+                        submit = true;
+                    }
                     if ui.button("Cancelar").clicked() {
                         cancel = true;
-                    }
-                    if ui
-                        .add_enabled(!name.trim().is_empty(), egui::Button::new("Crear"))
-                        .clicked()
-                    {
-                        submit = true;
                     }
                 });
             });
@@ -50,7 +55,7 @@ impl NativeApp {
             self.refresh_labs();
             self.show_new_lab = false;
             self.new_lab_name.clear();
-        } else if !open {
+        } else if !open || cancel {
             self.show_new_lab = false;
         }
     }

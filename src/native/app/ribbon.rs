@@ -1,133 +1,331 @@
-//! Pestañas de documento y ribbon contextual.
+//! Pestañas del ribbon, cuerpo contextual y pestañas de documento Office 2013.
 
 use super::*;
 use eframe::egui;
 
 impl NativeApp {
+    /// Pestañas principales integradas en la cabecera azul.
+    pub(super) fn show_ribbon_tabs(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(SPACE_XS);
+        self.show_file_menu(ui);
+        ui.add_space(SPACE_XS);
+        for tab in RibbonTab::ALL {
+            let active = self.ribbon_tab == tab;
+            if ribbon_tab_button(ui, tab.label(), active) {
+                if active {
+                    if self.ribbon_collapsed {
+                        self.ribbon_collapsed = false;
+                    }
+                } else {
+                    self.ribbon_tab = tab;
+                    if self.ribbon_collapsed {
+                        self.ribbon_collapsed = false;
+                    }
+                }
+            }
+        }
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(SPACE_XS);
+            let (icon, tooltip) = if self.ribbon_collapsed {
+                (
+                    egui_phosphor::regular::CARET_DOWN,
+                    "Expandir ribbon (Ctrl+F1)",
+                )
+            } else {
+                (
+                    egui_phosphor::regular::CARET_UP,
+                    "Contraer ribbon (Ctrl+F1)",
+                )
+            };
+            if header_icon_button(ui, icon, tooltip) {
+                self.ribbon_collapsed = !self.ribbon_collapsed;
+            }
+            ui.add_space(SPACE_XS);
+            self.show_help_menu(ui);
+        });
+    }
+
+    /// Pestañas de documento (vistas del laboratorio) bajo el cuerpo del ribbon.
     pub(super) fn show_document_tabs(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             for view in View::DOCUMENTS {
                 let enabled =
                     matches!(view, View::Welcome | View::Resources) || self.current_lab.is_some();
-                let label = if view == View::Topology {
-                    self.current_lab
-                        .as_ref()
-                        .and_then(|id| self.labs.iter().find(|lab| &lab.id == id))
-                        .map(|lab| format!("Topología: {}", lab.name))
-                        .unwrap_or_else(|| "Topología".to_string())
-                } else {
-                    view.label().to_string()
+                let (icon, label) = match view {
+                    View::Topology => {
+                        let suffix = self
+                            .current_lab
+                            .as_ref()
+                            .and_then(|id| self.labs.iter().find(|lab| &lab.id == id))
+                            .map(|lab| format!(": {}", shorten_label(&lab.name, 22)))
+                            .unwrap_or_default();
+                        (
+                            egui_phosphor::regular::SHARE_NETWORK,
+                            format!("{}{}", view.label(), suffix),
+                        )
+                    }
+                    View::Welcome => (egui_phosphor::regular::HOUSE, view.label().to_string()),
+                    View::Machines => (egui_phosphor::regular::DESKTOP, view.label().to_string()),
+                    View::Network => (egui_phosphor::regular::BRIDGE, view.label().to_string()),
+                    View::Resources => (
+                        egui_phosphor::regular::FOLDER_OPEN,
+                        view.label().to_string(),
+                    ),
+                    _ => (egui_phosphor::regular::CIRCLE, view.label().to_string()),
                 };
-                if ui
-                    .add_enabled(enabled, egui::Button::selectable(self.view == view, label))
-                    .clicked()
-                {
+                let tooltip = if enabled {
+                    format!("Ir a {}", view.label())
+                } else {
+                    "Abre un laboratorio para ver esta vista".to_string()
+                };
+                if document_tab_button(ui, icon, &label, self.view == view, enabled, &tooltip) {
                     self.view = view;
                 }
             }
+
             if matches!(self.view, View::Plugins | View::Settings) {
                 ui.separator();
-                ui.label(
-                    egui::RichText::new(self.view.label())
-                        .color(WARN_COLOR)
-                        .small(),
-                );
-                if ui.small_button("Volver al espacio de trabajo").clicked() {
-                    self.view = if self.current_lab.is_some() {
-                        View::Topology
-                    } else {
-                        View::Welcome
-                    };
-                }
+                let (icon, label) = if self.view == View::Plugins {
+                    (egui_phosphor::regular::PLUGS, "Plugins")
+                } else {
+                    (egui_phosphor::regular::GEAR, "Ajustes")
+                };
+                document_tab_button(ui, icon, label, true, true, "Vista temporal");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button(format!(
+                            "{}  Volver al espacio de trabajo",
+                            egui_phosphor::regular::ARROW_LEFT
+                        ))
+                        .on_hover_text("Cerrar esta vista temporal y volver al laboratorio")
+                        .clicked()
+                    {
+                        self.view = if self.current_lab.is_some() {
+                            View::Topology
+                        } else {
+                            View::Welcome
+                        };
+                    }
+                });
             }
         });
     }
 
-    pub(super) fn show_ribbon(&mut self, ui: &mut egui::Ui) {
+    /// Cuerpo del ribbon: grupos de comandos de la pestaña activa.
+    pub(super) fn show_ribbon_body(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            for tab in RibbonTab::ALL {
-                if ui
-                    .selectable_label(self.ribbon_tab == tab, tab.label())
-                    .clicked()
-                {
-                    self.ribbon_tab = tab;
-                }
+            ui.add_space(SPACE_XS);
+            match self.ribbon_tab {
+                RibbonTab::Home => self.ribbon_home(ui),
+                RibbonTab::Topology => self.ribbon_topology(ui),
+                RibbonTab::Simulation => self.ribbon_simulation(ui),
+                RibbonTab::Diagnostics => self.ribbon_diagnostics(ui),
+                RibbonTab::View => self.ribbon_view(ui),
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let text = if self.ribbon_collapsed {
-                    "Expandir"
-                } else {
-                    "Contraer"
-                };
-                if ui.small_button(text).clicked() {
-                    self.ribbon_collapsed = !self.ribbon_collapsed;
-                }
-            });
-        });
-        if self.ribbon_collapsed {
-            return;
-        }
-        ui.separator();
-        ui.horizontal(|ui| match self.ribbon_tab {
-            RibbonTab::Home => self.ribbon_home(ui),
-            RibbonTab::Topology => self.ribbon_topology(ui),
-            RibbonTab::Simulation => self.ribbon_simulation(ui),
-            RibbonTab::Diagnostics => self.ribbon_diagnostics(ui),
-            RibbonTab::View => self.ribbon_view(ui),
         });
     }
 
     fn ribbon_home(&mut self, ui: &mut egui::Ui) {
         Self::ribbon_group(ui, "Laboratorio", |ui| {
-            if ui.button("Nuevo laboratorio").clicked() {
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::PLUS,
+                "Nuevo lab",
+                true,
+                "Crear un laboratorio nuevo (Ctrl+N)",
+            ) {
                 self.new_lab_name.clear();
                 self.show_new_lab = true;
             }
-            if ui.button("Importar JSON").clicked() {
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::FOLDER_OPEN,
+                "Importar",
+                true,
+                "Importar un laboratorio desde JSON",
+            ) {
+                self.view = View::Resources;
+            }
+            let has_lab = self.current_lab.is_some();
+            if ribbon_small(
+                ui,
+                egui_phosphor::regular::UPLOAD_SIMPLE,
+                "Exportar",
+                has_lab,
+                "Exportar el laboratorio activo a JSON",
+            ) {
                 self.view = View::Resources;
             }
         });
-        ui.separator();
+        Self::ribbon_separator(ui);
         Self::ribbon_group(ui, "Dispositivos y enlaces", |ui| {
             ui.add_enabled_ui(self.lab_ready(), |ui| {
-                if ui.button("Nueva VM").clicked() {
+                if ribbon_button(
+                    ui,
+                    egui_phosphor::regular::DESKTOP,
+                    "Nueva VM",
+                    true,
+                    "Crear una máquina virtual",
+                ) {
                     self.open_vm_form();
                 }
-                if ui.button("Nuevo nodo").clicked() {
+                if ribbon_button(
+                    ui,
+                    egui_phosphor::regular::SHARE_NETWORK,
+                    "Nuevo nodo",
+                    true,
+                    "Añadir un equipo, router, switch o Internet",
+                ) {
                     self.open_node_form();
                 }
+                ui.vertical(|ui| {
+                    if ribbon_small(
+                        ui,
+                        egui_phosphor::regular::BRIDGE,
+                        "Bridge",
+                        true,
+                        "Crear un bridge L2",
+                    ) {
+                        self.bridge_name.clear();
+                        self.show_new_bridge = true;
+                    }
+                    if ribbon_small(
+                        ui,
+                        egui_phosphor::regular::LINK_SIMPLE_HORIZONTAL,
+                        "veth",
+                        true,
+                        "Crear un enlace veth",
+                    ) {
+                        self.link_name.clear();
+                        self.link_peer.clear();
+                        self.show_new_link = true;
+                    }
+                    if ribbon_small(
+                        ui,
+                        egui_phosphor::regular::TAG,
+                        "VLAN",
+                        true,
+                        "Crear una VLAN 802.1Q",
+                    ) {
+                        self.vlan_parent = self
+                            .lab_state
+                            .as_ref()
+                            .and_then(|lab| lab.interfaces.first())
+                            .map(|iface| iface.name.clone())
+                            .unwrap_or_default();
+                        self.vlan_id = 10;
+                        self.show_new_vlan = true;
+                    }
+                });
             });
         });
-        ui.separator();
+        Self::ribbon_separator(ui);
         Self::ribbon_group(ui, "Espacio de trabajo", |ui| {
-            if ui.button("Inicio").clicked() {
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::HOUSE,
+                "Inicio",
+                true,
+                "Volver a la pantalla de inicio",
+            ) {
                 self.view = View::Welcome;
             }
-            if ui
-                .add_enabled(self.current_lab.is_some(), egui::Button::new("Máquinas"))
-                .clicked()
-            {
+            let has_lab = self.current_lab.is_some();
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::SHARE_NETWORK,
+                "Topología",
+                has_lab,
+                "Abrir la topología lógica del laboratorio",
+            ) {
+                self.view = View::Topology;
+            }
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::DESKTOP,
+                "Máquinas",
+                has_lab,
+                "Gestionar las máquinas virtuales",
+            ) {
                 self.view = View::Machines;
             }
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::BRIDGE,
+                "Red",
+                has_lab,
+                "Gestionar bridges, veth, VLAN y uplink",
+            ) {
+                self.view = View::Network;
+            }
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::FOLDER_OPEN,
+                "Recursos",
+                true,
+                "ISOs, imágenes qcow2 y archivos del laboratorio",
+            ) {
+                self.view = View::Resources;
+            }
+        });
+        Self::ribbon_separator(ui);
+        Self::ribbon_group(ui, "Sesión", |ui| {
+            ui.add_enabled_ui(self.lab_ready(), |ui| {
+                if ribbon_button(
+                    ui,
+                    egui_phosphor::regular::TERMINAL,
+                    "Terminal",
+                    true,
+                    "Abrir el terminal del laboratorio",
+                ) {
+                    self.drawer_tab = DrawerTab::Terminal;
+                    self.bottom_drawer_visible = true;
+                }
+            });
         });
     }
 
     fn ribbon_topology(&mut self, ui: &mut egui::Ui) {
         Self::ribbon_group(ui, "Dispositivos y enlaces", |ui| {
             ui.add_enabled_ui(self.lab_ready(), |ui| {
-                if ui.button("Nuevo nodo").clicked() {
+                if ribbon_button(
+                    ui,
+                    egui_phosphor::regular::SHARE_NETWORK,
+                    "Nuevo nodo",
+                    true,
+                    "Añadir un nodo lógico a la topología",
+                ) {
                     self.open_node_form();
                 }
-                if ui.button("Nuevo bridge").clicked() {
+                if ribbon_button(
+                    ui,
+                    egui_phosphor::regular::BRIDGE,
+                    "Nuevo bridge",
+                    true,
+                    "Crear un bridge L2",
+                ) {
                     self.bridge_name.clear();
                     self.show_new_bridge = true;
                 }
-                if ui.button("Nuevo veth").clicked() {
+                if ribbon_button(
+                    ui,
+                    egui_phosphor::regular::LINK_SIMPLE_HORIZONTAL,
+                    "Nuevo veth",
+                    true,
+                    "Crear un enlace veth",
+                ) {
                     self.link_name.clear();
                     self.link_peer.clear();
                     self.show_new_link = true;
                 }
-                if ui.button("Nueva VLAN").clicked() {
+                if ribbon_button(
+                    ui,
+                    egui_phosphor::regular::TAG,
+                    "Nueva VLAN",
+                    true,
+                    "Crear una VLAN 802.1Q",
+                ) {
                     self.vlan_parent = self
                         .lab_state
                         .as_ref()
@@ -139,48 +337,134 @@ impl NativeApp {
                 }
             });
         });
-        ui.separator();
+        Self::ribbon_separator(ui);
         Self::ribbon_group(ui, "Cableado y cámara", |ui| {
             ui.add_enabled_ui(self.lab_ready(), |ui| {
-                if ui.button("Conectar puerto").clicked() {
+                if ribbon_button(
+                    ui,
+                    egui_phosphor::regular::LINK,
+                    "Conectar puerto",
+                    true,
+                    "Selecciona dos puertos en el lienzo para cablearlos",
+                ) {
                     self.view = View::Topology;
                     self.port_pick = None;
                 }
-                if ui.button("Centrar cámara").clicked() {
+                if ribbon_button(
+                    ui,
+                    egui_phosphor::regular::CROSSHAIR,
+                    "Centrar cámara",
+                    true,
+                    "Restablecer zoom y encuadre de la topología",
+                ) {
                     self.topo_zoom = 1.0;
                     self.topo_pan = egui::Vec2::ZERO;
                     self.view = View::Topology;
+                }
+                ui.vertical(|ui| {
+                    if ribbon_small(
+                        ui,
+                        egui_phosphor::regular::MAGNIFYING_GLASS_PLUS,
+                        "Acercar",
+                        true,
+                        "Aumentar el zoom de la topología",
+                    ) {
+                        self.topo_zoom = (self.topo_zoom * 1.12).clamp(0.3, 3.0);
+                    }
+                    if ribbon_small(
+                        ui,
+                        egui_phosphor::regular::MAGNIFYING_GLASS_MINUS,
+                        "Alejar",
+                        true,
+                        "Reducir el zoom de la topología",
+                    ) {
+                        self.topo_zoom = (self.topo_zoom / 1.12).clamp(0.3, 3.0);
+                    }
+                });
+            });
+        });
+        Self::ribbon_separator(ui);
+        Self::ribbon_group(ui, "Inspección", |ui| {
+            let hood = self.bottom_drawer_visible && self.drawer_tab == DrawerTab::Hood;
+            ui.add_enabled_ui(self.lab_ready(), |ui| {
+                if ribbon_toggle(
+                    ui,
+                    egui_phosphor::regular::BUG,
+                    "Bajo el capó",
+                    hood,
+                    true,
+                    "Ver bridges, taps, veth y VLAN reales del laboratorio",
+                ) {
+                    if hood {
+                        self.bottom_drawer_visible = false;
+                    } else {
+                        self.drawer_tab = DrawerTab::Hood;
+                        self.bottom_drawer_visible = true;
+                        self.selected_node = None;
+                        self.selected_cable = None;
+                    }
                 }
             });
         });
     }
 
     fn ribbon_simulation(&mut self, ui: &mut egui::Ui) {
-        Self::ribbon_group(ui, "Simulación", |ui| {
+        Self::ribbon_group(ui, "Ejecución", |ui| {
             ui.add_enabled_ui(self.lab_ready(), |ui| {
-                if ui.button("Iniciar todas").clicked() {
+                if ribbon_button(
+                    ui,
+                    egui_phosphor::regular::PLAY,
+                    "Iniciar todas",
+                    true,
+                    "Arrancar todas las VMs (F5)",
+                ) {
                     self.run_all_vms("start");
                 }
-                if ui.button("Detener todas").clicked() {
+                if ribbon_button(
+                    ui,
+                    egui_phosphor::regular::STOP,
+                    "Detener todas",
+                    true,
+                    "Detener todas las VMs (Shift+F5)",
+                ) {
                     self.run_all_vms("stop");
                 }
-                if ui.button("Máquinas").clicked() {
-                    self.view = View::Machines;
-                }
             });
+            if ribbon_small(
+                ui,
+                egui_phosphor::regular::ARROWS_CLOCKWISE,
+                "Refrescar",
+                true,
+                "Refrescar laboratorios y estado del laboratorio",
+            ) {
+                self.refresh_labs();
+                self.refresh_state();
+            }
         });
-        ui.separator();
+        Self::ribbon_separator(ui);
         Self::ribbon_group(ui, "Instantánea", |ui| {
             ui.add_enabled_ui(self.lab_ready(), |ui| {
-                if ui.button("Topología").clicked() {
+                if ribbon_button(
+                    ui,
+                    egui_phosphor::regular::CAMERA,
+                    "Topología",
+                    true,
+                    "Gestionar instantáneas de la topología",
+                ) {
                     self.view = View::Settings;
                     self.refresh_topo_snaps();
                 }
             });
         });
-        ui.separator();
+        Self::ribbon_separator(ui);
         Self::ribbon_group(ui, "Validación", |ui| {
-            if ui.button("Validar entorno").clicked() {
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::CHECK_CIRCLE,
+                "Validar entorno",
+                true,
+                "Ejecutar el preflight del entorno",
+            ) {
                 self.refresh_preflight();
                 self.view = View::Settings;
             }
@@ -189,60 +473,319 @@ impl NativeApp {
 
     fn ribbon_diagnostics(&mut self, ui: &mut egui::Ui) {
         Self::ribbon_group(ui, "Herramientas", |ui| {
-            if ui.button("Preflight").clicked() {
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::WRENCH,
+                "Preflight",
+                true,
+                "Ver el resultado del preflight del entorno",
+            ) {
                 self.refresh_preflight();
                 self.view = View::Settings;
             }
             ui.add_enabled_ui(self.lab_ready(), |ui| {
-                if ui.button("Auditoría").clicked() {
+                if ribbon_button(
+                    ui,
+                    egui_phosphor::regular::TERMINAL,
+                    "Terminal",
+                    true,
+                    "Abrir el terminal del laboratorio",
+                ) {
+                    self.drawer_tab = DrawerTab::Terminal;
+                    self.bottom_drawer_visible = true;
+                }
+                if ribbon_button(
+                    ui,
+                    egui_phosphor::regular::LIST_CHECKS,
+                    "Auditoría",
+                    true,
+                    "Ver los eventos de auditoría del laboratorio",
+                ) {
                     self.drawer_tab = DrawerTab::Audit;
                     self.bottom_drawer_visible = true;
                 }
-                if ui.button("Bajo el capó").clicked() {
+                if ribbon_button(
+                    ui,
+                    egui_phosphor::regular::BUG,
+                    "Bajo el capó",
+                    true,
+                    "Ver bridges, taps, veth y VLAN reales del laboratorio",
+                ) {
                     self.drawer_tab = DrawerTab::Hood;
                     self.bottom_drawer_visible = true;
+                    self.selected_node = None;
+                    self.selected_cable = None;
                 }
             });
         });
-        ui.separator();
+        Self::ribbon_separator(ui);
         Self::ribbon_group(ui, "Extensiones", |ui| {
-            if ui.button("Plugins").clicked() {
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::PLUGS,
+                "Plugins",
+                true,
+                "Abrir el gestor de plugins",
+            ) {
                 self.view = View::Plugins;
+            }
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::KEYBOARD,
+                "Atajos",
+                true,
+                "Ver los atajos de teclado",
+            ) {
+                self.show_shortcuts = true;
             }
         });
     }
 
     fn ribbon_view(&mut self, ui: &mut egui::Ui) {
-        Self::ribbon_group(ui, "Espacio de trabajo", |ui| {
-            ui.checkbox(&mut self.explorer_visible, "Explorador");
-            ui.checkbox(&mut self.inspector_visible, "Inspector");
-            ui.checkbox(&mut self.bottom_drawer_visible, "Cajón inferior");
+        Self::ribbon_group(ui, "Paneles", |ui| {
+            let explorer = self.explorer_visible;
+            if ribbon_toggle(
+                ui,
+                egui_phosphor::regular::SIDEBAR,
+                "Explorador",
+                explorer,
+                true,
+                "Mostrar u ocultar el explorador del laboratorio (Ctrl+B)",
+            ) {
+                self.explorer_visible = !explorer;
+            }
+            let inspector = self.inspector_visible;
+            if ribbon_toggle(
+                ui,
+                egui_phosphor::regular::RECTANGLE,
+                "Inspector",
+                inspector,
+                true,
+                "Mostrar u ocultar el inspector contextual (Ctrl+I)",
+            ) {
+                self.inspector_visible = !inspector;
+            }
+            let drawer = self.bottom_drawer_visible;
+            if ribbon_toggle(
+                ui,
+                egui_phosphor::regular::LAYOUT,
+                "Cajón inferior",
+                drawer,
+                true,
+                "Mostrar u ocultar terminal, auditoría o Bajo el capó (Ctrl+J)",
+            ) {
+                self.bottom_drawer_visible = !drawer;
+            }
         });
-        ui.separator();
+        Self::ribbon_separator(ui);
         Self::ribbon_group(ui, "Presentación", |ui| {
-            let text = if self.ribbon_collapsed {
-                "Expandir ribbon"
+            let (icon, label, tip) = if self.ribbon_collapsed {
+                (
+                    egui_phosphor::regular::CARET_DOWN,
+                    "Expandir ribbon",
+                    "Mostrar el cuerpo del ribbon (Ctrl+F1)",
+                )
             } else {
-                "Colapsar ribbon"
+                (
+                    egui_phosphor::regular::CARET_UP,
+                    "Contraer ribbon",
+                    "Ocultar el cuerpo del ribbon y dejar solo las pestañas (Ctrl+F1)",
+                )
             };
-            if ui.button(text).clicked() {
+            if ribbon_button(ui, icon, label, true, tip) {
                 self.ribbon_collapsed = !self.ribbon_collapsed;
             }
-            if ui.button("Inicio").clicked() {
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::HOUSE,
+                "Inicio",
+                true,
+                "Volver a la pantalla de inicio",
+            ) {
                 self.view = View::Welcome;
+            }
+        });
+        Self::ribbon_separator(ui);
+        Self::ribbon_group(ui, "Configuración", |ui| {
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::GEAR,
+                "Ajustes",
+                true,
+                "Preferencias y preflight del entorno (Ctrl+,)",
+            ) {
+                self.view = View::Settings;
+            }
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::FOLDER_OPEN,
+                "Recursos",
+                true,
+                "ISOs, imágenes qcow2 y archivos del laboratorio",
+            ) {
+                self.view = View::Resources;
             }
         });
     }
 
+    /// Grupo del ribbon con etiqueta centrada exclusivamente bajo su bloque.
     fn ribbon_group(ui: &mut egui::Ui, title: &str, add_controls: impl FnOnce(&mut egui::Ui)) {
-        ui.vertical_centered(|ui| {
-            ui.horizontal(|ui| add_controls(ui));
-            ui.add_space(2.0);
-            ui.label(egui::RichText::new(title).small().color(MUTED));
+        ui.vertical(|ui| {
+            ui.set_min_height(RIBBON_GROUP_HEIGHT);
+            let controls = ui.horizontal(|ui| {
+                ui.set_min_height(60.0);
+                ui.spacing_mut().item_spacing.x = 2.0;
+                add_controls(ui);
+            });
+            let group_width = controls.response.rect.width().max(60.0);
+            ui.add_space(3.0);
+            let label_font = egui::FontId::proportional(10.5);
+            let label_width = ui
+                .painter()
+                .layout_no_wrap(title.to_string(), label_font.clone(), MUTED)
+                .size()
+                .x
+                + SPACE_SM;
+            let width = group_width.max(label_width);
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 14.0), egui::Sense::hover());
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                title,
+                label_font,
+                MUTED,
+            );
         });
+    }
+
+    fn ribbon_separator(ui: &mut egui::Ui) {
+        ui.add_space(SPACE_XS);
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(1.0, RIBBON_GROUP_HEIGHT - SPACE_SM),
+            egui::Sense::hover(),
+        );
+        ui.painter().vline(
+            rect.center().x,
+            rect.y_range(),
+            egui::Stroke::new(1.0, BORDER),
+        );
+        ui.add_space(SPACE_XS);
     }
 
     fn lab_ready(&self) -> bool {
         self.current_lab.is_some() && self.lab_state.is_some()
     }
+}
+
+fn ribbon_small(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool, tooltip: &str) -> bool {
+    let response = ui.add_enabled(
+        enabled,
+        egui::Button::new(format!("{icon}  {label}")).min_size(egui::vec2(78.0, 0.0)),
+    );
+    let response = if enabled {
+        response.on_hover_text(tooltip)
+    } else {
+        response.on_disabled_hover_text(format!("{tooltip} · Requiere un laboratorio abierto"))
+    };
+    response.clicked()
+}
+
+fn ribbon_tab_button(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
+    let font = egui::FontId::proportional(13.0);
+    let text_color = if active { HEADER_TEXT } else { HEADER_MUTED };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font, text_color);
+    let width = (galley.size().x + 26.0).max(62.0);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, TAB_HEIGHT), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
+
+    let painter = ui.painter();
+    if active {
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius {
+                nw: RADIUS_SM,
+                ne: RADIUS_SM,
+                sw: 0,
+                se: 0,
+            },
+            RIBBON_FILL,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(rect.left() + 6.0, rect.top() + 1.0),
+                egui::pos2(rect.right() - 6.0, rect.top() + 1.0),
+            ],
+            egui::Stroke::new(2.0, OK_COLOR),
+        );
+    } else if response.is_pointer_button_down_on() {
+        painter.rect_filled(rect, egui::CornerRadius::same(RADIUS_SM), HEADER_DARK);
+    } else if response.hovered() {
+        painter.rect_filled(rect, egui::CornerRadius::same(RADIUS_SM), TAB_HOVER);
+    }
+    let text_pos = egui::pos2(
+        rect.center().x - galley.size().x / 2.0,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    painter.galley(text_pos, galley, text_color);
+    response.clicked()
+}
+
+fn document_tab_button(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    active: bool,
+    enabled: bool,
+    tooltip: &str,
+) -> bool {
+    let font = egui::FontId::proportional(12.5);
+    let text = format!("{icon}  {label}");
+    let text_color = if !enabled {
+        DISABLED_TEXT
+    } else if active {
+        HEADER_TEXT
+    } else {
+        MUTED
+    };
+    let galley = ui.painter().layout_no_wrap(text, font, text_color);
+    let width = (galley.size().x + 22.0).max(78.0);
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 26.0), sense);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, active, label));
+    let painter = ui.painter();
+    if active {
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius {
+                nw: RADIUS_SM,
+                ne: RADIUS_SM,
+                sw: 0,
+                se: 0,
+            },
+            CANVAS_FILL,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(rect.left() + 4.0, rect.top() + 1.0),
+                egui::pos2(rect.right() - 4.0, rect.top() + 1.0),
+            ],
+            egui::Stroke::new(2.0, OK_COLOR),
+        );
+    } else if enabled && response.hovered() {
+        painter.rect_filled(rect, egui::CornerRadius::same(RADIUS_SM), RIBBON_HOVER);
+    }
+    let text_pos = egui::pos2(
+        rect.center().x - galley.size().x / 2.0,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    painter.galley(text_pos, galley, text_color);
+    let response = response.on_hover_text(tooltip);
+    enabled && response.clicked()
 }
