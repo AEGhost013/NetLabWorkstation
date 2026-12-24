@@ -39,11 +39,18 @@ impl NativeApp {
                             });
                             ui.label(
                                 egui::RichText::new(
-                                    "La importación de archivos está disponible en Recursos.",
+                                    "La importación y exportación de archivos está disponible en Recursos.",
                                 )
                                 .small()
                                 .color(MUTED),
                             );
+                            if let Some(lab_id) = self.current_lab.clone() {
+                                ui.separator();
+                                ui.heading("Zona peligrosa");
+                                if ui.button("Eliminar laboratorio activo…").clicked() {
+                                    self.confirm_action(ConfirmAction::DeleteLab { id: lab_id });
+                                }
+                            }
                             ui.add_space(16.0);
                             ui.horizontal(|ui| {
                                 ui.heading("Tus laboratorios");
@@ -217,23 +224,38 @@ impl NativeApp {
         });
 
         if let Some(preflight) = &self.preflight {
-            for check in &preflight.checks {
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("●").color(if check.ok {
-                            OK_COLOR
-                        } else if check.required {
-                            ERR_COLOR
-                        } else {
-                            WARN_COLOR
-                        }));
-                        ui.vertical(|ui| {
-                            ui.strong(&check.name);
-                            ui.label(egui::RichText::new(&check.detail).small().color(MUTED));
+            egui::Grid::new("welcome-health-grid")
+                .num_columns(2)
+                .spacing(egui::vec2(8.0, 6.0))
+                .show(ui, |ui| {
+                    for (index, check) in preflight.checks.iter().enumerate() {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width().max(180.0));
+                            ui.horizontal(|ui| {
+                                let (badge, color) = if check.ok {
+                                    ("OK", OK_COLOR)
+                                } else if check.required {
+                                    ("FALLO", ERR_COLOR)
+                                } else {
+                                    ("WARN", WARN_COLOR)
+                                };
+                                ui.label(egui::RichText::new(badge).small().strong().color(color));
+                                ui.vertical(|ui| {
+                                    ui.strong(&check.name);
+                                    ui.label(
+                                        egui::RichText::new(&check.detail).small().color(MUTED),
+                                    );
+                                });
+                            });
                         });
-                    });
+                        if index % 2 == 1 {
+                            ui.end_row();
+                        }
+                    }
+                    if preflight.checks.len() % 2 == 1 {
+                        ui.end_row();
+                    }
                 });
-            }
         } else {
             ui.label(egui::RichText::new("Comprobando requisitos…").color(MUTED));
         }

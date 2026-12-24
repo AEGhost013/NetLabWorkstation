@@ -325,6 +325,7 @@ impl ApiClient {
         Ok(res.snapshots)
     }
 
+    #[allow(dead_code)]
     pub fn save_topology_snapshot(&self, id: &str, name: &str) -> Result<Value, String> {
         self.post(
             &format!("/api/labs/{}/topology-snapshots", enc(id)),
@@ -332,6 +333,7 @@ impl ApiClient {
         )
     }
 
+    #[allow(dead_code)]
     pub fn restore_topology_snapshot(&self, id: &str, name: &str) -> Result<Value, String> {
         self.post(
             &format!(
