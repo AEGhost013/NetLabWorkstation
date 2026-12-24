@@ -11,6 +11,7 @@
 //! o devolver al agente.
 
 use crate::protocol::*;
+use crate::resources::{ResourceEntry, ResourceListing, ResourceNode};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -59,6 +60,13 @@ pub struct TopologySnapsResponse {
 pub struct SnapshotsResponse {
     #[serde(default)]
     pub snapshots: Vec<String>,
+}
+
+/// Respuesta de `GET /api/resources/tree`.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Deserialize)]
+struct ResourceTreeResponse {
+    tree: Vec<ResourceNode>,
 }
 
 /// Cliente clonable y seguro entre hilos para la API local.
@@ -311,7 +319,124 @@ impl ApiClient {
     pub fn isos(&self) -> Result<crate::settings::IsoListing, String> {
         self.get("/api/isos")
     }
+}
 
+// Temporal: se cablean al frontend nativo en la tarea siguiente del TODO.
+#[allow(dead_code)]
+impl ApiClient {
+    /* ---------------- biblioteca de recursos ---------------- */
+
+    /// Lista un directorio de la biblioteca (`path` relativo; `""` = raíz).
+    pub fn resource_list(&self, path: &str) -> Result<ResourceListing, String> {
+        if path.is_empty() {
+            self.get("/api/resources")
+        } else {
+            self.get(&format!("/api/resources?path={}", enc(path)))
+        }
+    }
+
+    /// Árbol de carpetas de la biblioteca para la barra lateral.
+    pub fn resource_tree(&self) -> Result<Vec<ResourceNode>, String> {
+        let res: ResourceTreeResponse = self.get("/api/resources/tree")?;
+        Ok(res.tree)
+    }
+
+    /// Crea una carpeta indicando su ruta relativa completa.
+    pub fn resource_mkdir(&self, path: &str) -> Result<ResourceEntry, String> {
+        self.post("/api/resources/mkdir", json!({ "path": path }))
+    }
+
+    /// Renombra una entrada dentro de su mismo directorio.
+    pub fn resource_rename(&self, path: &str, name: &str) -> Result<ResourceEntry, String> {
+        self.post(
+            "/api/resources/rename",
+            json!({ "path": path, "name": name }),
+        )
+    }
+
+    /// Mueve una entrada a otra carpeta de la biblioteca.
+    pub fn resource_move(&self, from: &str, to_dir: &str) -> Result<ResourceEntry, String> {
+        self.post("/api/resources/move", json!({ "from": from, "to": to_dir }))
+    }
+
+    /// Copia una entrada a otra carpeta de la biblioteca.
+    pub fn resource_copy(&self, from: &str, to_dir: &str) -> Result<ResourceEntry, String> {
+        self.post("/api/resources/copy", json!({ "from": from, "to": to_dir }))
+    }
+
+    /// Elimina un archivo o carpeta de la biblioteca.
+    pub fn resource_delete(&self, path: &str) -> Result<(), String> {
+        self.request(
+            "POST",
+            "/api/resources/delete",
+            Some(&json!({ "path": path })),
+        )
+        .map(|_| ())
+    }
+
+    /// Sube un archivo local a una carpeta de la biblioteca en streaming.
+    pub fn upload_resource_file(
+        &self,
+        dir: &str,
+        source: &Path,
+        overwrite: bool,
+    ) -> Result<ResourceEntry, String> {
+        let name = source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| format!("ruta de archivo inválida: {}", source.display()))?;
+        let path = format!(
+            "/api/resources/upload?dir={}&name={}{}",
+            enc(dir),
+            enc(name),
+            if overwrite { "&overwrite=true" } else { "" }
+        );
+        let value = self.upload_file("POST", &path, source)?;
+        serde_json::from_value(value).map_err(|e| format!("respuesta inesperada al subir: {e}"))
+    }
+
+    /// Descarga un archivo de la biblioteca a `target` de forma atómica.
+    pub fn download_resource_file(&self, path: &str, target: &Path) -> Result<u64, String> {
+        let api_path = format!("/api/resources/download?path={}", enc(path));
+        self.download_to(&api_path, target, "descargando recurso")
+    }
+
+    /// Exporta un laboratorio a un JSON dentro de la biblioteca.
+    pub fn resource_export_lab(
+        &self,
+        lab_id: &str,
+        path: &str,
+        overwrite: bool,
+    ) -> Result<ResourceEntry, String> {
+        self.post(
+            "/api/resources/export-lab",
+            json!({ "lab_id": lab_id, "path": path, "overwrite": overwrite }),
+        )
+    }
+
+    /// Importa una topología JSON de la biblioteca como laboratorio nuevo.
+    pub fn resource_import_topology(
+        &self,
+        path: &str,
+        name: Option<&str>,
+    ) -> Result<Value, String> {
+        let body = match name {
+            Some(name) => json!({ "path": path, "name": name }),
+            None => json!({ "path": path }),
+        };
+        self.post("/api/resources/import-topology", body)
+    }
+
+    /// Instala una imagen qcow2 de la biblioteca como disco de una VM detenida.
+    pub fn resource_install_disk(&self, lab: &str, vm: &str, path: &str) -> Result<Value, String> {
+        self.post(
+            "/api/resources/install-disk",
+            json!({ "lab": lab, "vm": vm, "path": path }),
+        )
+    }
+}
+
+impl ApiClient {
     pub fn preflight(&self) -> Result<PreflightResponse, String> {
         self.get("/api/preflight")
     }
@@ -612,17 +737,24 @@ impl ApiClient {
     /// Descarga el disco qcow2 de una VM a `target` (`GET .../disk?token=`).
     /// Escribe en un temporal contiguo y lo renombra atómicamente al terminar.
     pub fn download_disk_file(&self, lab: &str, vm: &str, target: &Path) -> Result<u64, String> {
+        let path = format!("/api/labs/{}/vms/{}/disk", enc(lab), enc(vm));
+        self.download_to(&path, target, "descargando disco")
+    }
+
+    /// Descarga un recurso GET autenticado a `target` en streaming, con
+    /// reintento tras 401 y renombrado atómico al terminar.
+    fn download_to(&self, api_path: &str, target: &Path, what: &str) -> Result<u64, String> {
         enum Attempt {
             Ok(Box<ureq::Response>),
             Unauthorized,
             Failed(String),
         }
         let attempt = |token: &str| -> Attempt {
+            let sep = if api_path.contains('?') { '&' } else { '?' };
             let url = format!(
-                "{}/api/labs/{}/vms/{}/disk?token={}",
+                "{}/{}{sep}token={}",
                 self.base,
-                enc(lab),
-                enc(vm),
+                api_path.trim_start_matches('/'),
                 enc(token)
             );
             match self.agent.get(&url).set("x-netlab-token", token).call() {
@@ -636,9 +768,7 @@ impl ApiClient {
                         .unwrap_or_else(|| format!("HTTP {status}"));
                     Attempt::Failed(msg)
                 }
-                Err(ureq::Error::Transport(err)) => {
-                    Attempt::Failed(format!("descargando disco: {err}"))
-                }
+                Err(ureq::Error::Transport(err)) => Attempt::Failed(format!("{what}: {err}")),
             }
         };
         let token = self.ensure_token()?;
@@ -658,7 +788,7 @@ impl ApiClient {
         let mut out =
             fs::File::create(&tmp).map_err(|e| format!("creando {}: {e}", tmp.display()))?;
         let copied = std::io::copy(&mut (*resp).into_reader(), &mut out)
-            .map_err(|e| format!("descargando disco a {}: {e}", target.display()));
+            .map_err(|e| format!("{what} a {}: {e}", target.display()));
         if let Err(err) = copied {
             let _ = fs::remove_file(&tmp);
             return Err(err);
@@ -887,6 +1017,11 @@ mod tests {
         let (base, rx) = stub_http(vec![
             (200, br#"{"ok":true}"#.to_vec()),
             (200, br#"{"restored":true}"#.to_vec()),
+            (
+                200,
+                br#"{"name":"imagen.iso","path":"isos/imagen.iso","kind":"iso","size":13,"modified":1}"#
+                    .to_vec(),
+            ),
         ]);
         let client = with_base(client, base);
         let value = client.upload_iso_file(&source, true).unwrap();
@@ -905,6 +1040,73 @@ mod tests {
         assert_eq!(line, "PUT /api/labs/lab1/vms/vm1/disk HTTP/1.1");
         assert_eq!(token, "tok-1");
         assert_eq!(body, b"contenido ISO");
+
+        let entry = client.upload_resource_file("isos", &source, false).unwrap();
+        assert_eq!(entry.path, "isos/imagen.iso");
+        assert_eq!(entry.kind, crate::resources::ResourceKind::Iso);
+        let (line, token, body) = rx.recv().unwrap();
+        assert_eq!(
+            line,
+            "POST /api/resources/upload?dir=isos&name=imagen.iso HTTP/1.1"
+        );
+        assert_eq!(token, "tok-1");
+        assert_eq!(body, b"contenido ISO");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cliente_de_recursos_lista_gestiona_y_descarga() {
+        let (client, dir) = setup_client("recursos");
+        let (base, rx) = stub_http(vec![
+            (
+                200,
+                br#"{"root":"/tmp/recursos","current":"isos/sub","absolute":"/tmp/recursos/isos/sub","parent":"isos","entries":[]}"#
+                    .to_vec(),
+            ),
+            (
+                200,
+                br#"{"tree":[{"name":"isos","path":"isos","children":[]}]}"#.to_vec(),
+            ),
+            (
+                200,
+                br#"{"name":"nueva","path":"isos/nueva","kind":"dir","size":0,"modified":1}"#
+                    .to_vec(),
+            ),
+            (200, b"datos de descarga".to_vec()),
+        ]);
+        let client = with_base(client, base);
+
+        let listing = client.resource_list("isos/sub").unwrap();
+        assert_eq!(listing.current, "isos/sub");
+        let (line, token, _) = rx.recv().unwrap();
+        assert_eq!(line, "GET /api/resources?path=isos%2Fsub HTTP/1.1");
+        assert_eq!(token, "tok-1");
+
+        let tree = client.resource_tree().unwrap();
+        assert_eq!(tree.len(), 1);
+        let (line, _, _) = rx.recv().unwrap();
+        assert_eq!(line, "GET /api/resources/tree HTTP/1.1");
+
+        let entry = client.resource_mkdir("isos/nueva").unwrap();
+        assert_eq!(entry.path, "isos/nueva");
+        assert_eq!(entry.kind, crate::resources::ResourceKind::Dir);
+        let (line, _, body) = rx.recv().unwrap();
+        assert_eq!(line, "POST /api/resources/mkdir HTTP/1.1");
+        let request: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(request["path"], "isos/nueva");
+
+        let target = dir.join("descarga.iso");
+        let bytes = client
+            .download_resource_file("isos/debian.iso", &target)
+            .unwrap();
+        assert_eq!(bytes, 17);
+        assert_eq!(fs::read(&target).unwrap(), b"datos de descarga");
+        let (line, token, _) = rx.recv().unwrap();
+        assert_eq!(
+            line,
+            "GET /api/resources/download?path=isos%2Fdebian.iso&token=tok-1 HTTP/1.1"
+        );
+        assert_eq!(token, "tok-1");
         let _ = fs::remove_dir_all(&dir);
     }
 
