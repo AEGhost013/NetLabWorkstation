@@ -134,6 +134,13 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/settings", get(get_settings).post(set_settings))
         .route("/api/isos", get(get_isos))
         .route("/api/isos/upload", iso_upload_route)
+        .route("/api/resources", get(list_resources))
+        .route("/api/resources/tree", get(resource_tree))
+        .route("/api/resources/mkdir", post(create_resource_dir))
+        .route("/api/resources/rename", post(rename_resource))
+        .route("/api/resources/move", post(move_resource))
+        .route("/api/resources/copy", post(copy_resource))
+        .route("/api/resources/delete", post(delete_resource))
         .route("/api/plugins", get(list_plugins))
         .route("/api/plugins/jobs", get(list_plugin_jobs))
         .route("/api/plugins/jobs/{job_id}", get(get_plugin_job))
@@ -534,6 +541,120 @@ async fn upload_iso(
         "path": target.to_string_lossy(),
         "size": total,
     })))
+}
+
+/* ---------------- biblioteca de recursos ---------------- */
+
+/// Ejecuta una operación bloqueante de la biblioteca en un hilo aparte.
+async fn resource_blocking<T, F>(f: F) -> ApiResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> anyhow::Result<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| anyhow::anyhow!("la tarea de recursos falló: {e}"))?
+        .map_err(ApiError::from)
+}
+
+#[derive(Deserialize)]
+struct ResourceQuery {
+    #[serde(default)]
+    path: String,
+}
+
+async fn list_resources(
+    State(app): State<Arc<AppState>>,
+    Query(query): Query<ResourceQuery>,
+) -> ApiResult<Json<Value>> {
+    let lib = app.manager.resources();
+    let path = query.path;
+    let listing = resource_blocking(move || lib.list(&path)).await?;
+    Ok(Json(serde_json::to_value(listing)?))
+}
+
+async fn resource_tree(State(app): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
+    let lib = app.manager.resources();
+    let tree = resource_blocking(move || Ok(lib.tree())).await?;
+    Ok(Json(json!({ "tree": tree })))
+}
+
+#[derive(Deserialize)]
+struct ResourcePathBody {
+    path: String,
+}
+
+async fn create_resource_dir(
+    State(app): State<Arc<AppState>>,
+    Json(body): Json<ResourcePathBody>,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    let lib = app.manager.resources();
+    let entry = resource_blocking(move || {
+        let rel = crate::resources::normalize_rel(&body.path)?;
+        if rel.is_empty() {
+            anyhow::bail!("indica la ruta de la carpeta nueva");
+        }
+        let (parent, name) = match rel.rsplit_once('/') {
+            Some((parent, name)) => (parent.to_string(), name.to_string()),
+            None => (String::new(), rel.clone()),
+        };
+        lib.create_dir(&parent, &name)
+    })
+    .await?;
+    Ok(Json(serde_json::to_value(entry)?))
+}
+
+#[derive(Deserialize)]
+struct ResourceRenameBody {
+    path: String,
+    name: String,
+}
+
+async fn rename_resource(
+    State(app): State<Arc<AppState>>,
+    Json(body): Json<ResourceRenameBody>,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    let lib = app.manager.resources();
+    let entry = resource_blocking(move || lib.rename(&body.path, &body.name)).await?;
+    Ok(Json(serde_json::to_value(entry)?))
+}
+
+#[derive(Deserialize)]
+struct ResourceTransferBody {
+    from: String,
+    to: String,
+}
+
+async fn move_resource(
+    State(app): State<Arc<AppState>>,
+    Json(body): Json<ResourceTransferBody>,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    let lib = app.manager.resources();
+    let entry = resource_blocking(move || lib.move_entry(&body.from, &body.to)).await?;
+    Ok(Json(serde_json::to_value(entry)?))
+}
+
+async fn copy_resource(
+    State(app): State<Arc<AppState>>,
+    Json(body): Json<ResourceTransferBody>,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    let lib = app.manager.resources();
+    let entry = resource_blocking(move || lib.copy_entry(&body.from, &body.to)).await?;
+    Ok(Json(serde_json::to_value(entry)?))
+}
+
+async fn delete_resource(
+    State(app): State<Arc<AppState>>,
+    Json(body): Json<ResourcePathBody>,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    let lib = app.manager.resources();
+    resource_blocking(move || lib.delete(&body.path)).await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 /* ---------------- plugins de integración ---------------- */

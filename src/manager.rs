@@ -11,6 +11,7 @@
 //! (red y VMs, con los discos existentes y las VMs detenidas).
 
 use crate::protocol::*;
+use crate::resources::ResourceLibrary;
 use crate::settings::{self, IsoListing, Settings};
 use crate::validate::{valid_id, valid_vm_name, validate_snapshot_name};
 use anyhow::{anyhow, bail, Context, Result};
@@ -31,6 +32,7 @@ pub struct LabManager {
     labs: Mutex<HashMap<String, LabEntry>>,
     settings: Mutex<Settings>,
     persist: Mutex<()>,
+    resources: ResourceLibrary,
 }
 
 /// Archivo de autoguardado dentro del directorio de cada laboratorio.
@@ -101,18 +103,25 @@ impl LabManager {
         std::fs::create_dir_all(home.join("labs"))
             .with_context(|| format!("creando {}", home.display()))?;
         std::fs::create_dir_all(home.join("topology-snapshots")).ok();
+        let resources = ResourceLibrary::new(&home)?;
         let loaded = settings::load(&home);
         Ok(Self {
             home,
             labs: Mutex::new(HashMap::new()),
             settings: Mutex::new(loaded),
             persist: Mutex::new(()),
+            resources,
         })
     }
 
     /// Directorio de estado (`<home>`), usado por plugins y ajustes.
     pub fn home_path(&self) -> &Path {
         &self.home
+    }
+
+    /// Biblioteca local de recursos (`<home>/recursos`) para el explorador.
+    pub fn resources(&self) -> ResourceLibrary {
+        self.resources.clone()
     }
 
     /* ---------------- ajustes / ISOs ---------------- */
