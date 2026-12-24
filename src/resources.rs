@@ -20,9 +20,6 @@
 //! ejecutarlos dentro de `spawn_blocking`. Los errores son mensajes en español
 //! aptos para devolver en la API (400/404 según corresponda).
 
-// Temporal: el módulo se cablea a la API REST en la tarea siguiente del TODO.
-#![allow(dead_code)]
-
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -137,14 +134,19 @@ impl ResourceLibrary {
         Ok(Self { root: canon })
     }
 
-    /// Ruta absoluta de la raíz de la biblioteca.
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
     /// Ruta por defecto del directorio de ISOs (`<home>/recursos/isos`).
     pub fn isos_dir(&self) -> PathBuf {
         self.root.join("isos")
+    }
+
+    /// Devuelve los metadatos de una entrada existente (archivo o carpeta).
+    pub fn stat(&self, rel: &str) -> Result<ResourceEntry> {
+        let rel = normalize_rel(rel)?;
+        if rel.is_empty() {
+            bail!("indica una entrada de la biblioteca");
+        }
+        let path = self.existing_checked(&rel)?;
+        entry_from_path(&path, &rel, &entry_name(&rel))
     }
 
     /// Lista el contenido de un directorio relativo (`""` para la raíz).
@@ -432,14 +434,6 @@ impl ResourceLibrary {
         Ok(path)
     }
 
-    /// Resuelve un directorio existente de la biblioteca (incluida la raíz).
-    pub fn resolve_dir(&self, rel: &str) -> Result<PathBuf> {
-        let rel = normalize_rel(rel)?;
-        let path = self.existing_checked(&rel)?;
-        require_dir(&path)?;
-        Ok(path)
-    }
-
     /// Comprueba que `name` es un nombre de archivo admitido y que el
     /// directorio `dir_rel` existe; devuelve el directorio absoluto.
     pub fn upload_target_dir(&self, dir_rel: &str) -> Result<PathBuf> {
@@ -447,14 +441,6 @@ impl ResourceLibrary {
         let dir = self.existing_checked(&dir_rel)?;
         require_dir(&dir)?;
         Ok(dir)
-    }
-
-    /// Valida la ruta relativa destino de una subida (`dir/name`) y devuelve
-    /// la ruta relativa normalizada.
-    pub fn validate_upload_rel(dir_rel: &str, name: &str) -> Result<String> {
-        let dir_rel = normalize_rel(dir_rel)?;
-        let name = validate_file_name(name)?;
-        Ok(join_rel(&dir_rel, &name))
     }
 
     /// Escribe un JSON en `rel` de forma atómica (temporal + rename).
@@ -500,13 +486,6 @@ impl ResourceLibrary {
             return Err(err).with_context(|| format!("guardando {name}"));
         }
         entry_from_path(&target, &rel, &name)
-    }
-
-    /// Devuelve la ruta absoluta de un directorio existente a partir de su ruta
-    /// relativa, sin permitir escapes.
-    pub fn absolute_of(&self, rel: &str) -> Result<PathBuf> {
-        let rel = normalize_rel(rel)?;
-        self.existing_checked(&rel)
     }
 
     /// Resuelve `rel` verificando componente a componente que ninguna parte sea

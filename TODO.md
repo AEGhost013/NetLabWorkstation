@@ -18,7 +18,7 @@
 - [x] 1. Crear rama de trabajo, `TODO.md` y regla de seguimiento en `AGENTS.md`.
 - [x] 2. Backend: módulo de biblioteca de recursos con validación/sandbox de rutas, listado, árbol de carpetas y tests unitarios.
 - [x] 3. Backend: API REST de navegación y gestión (listar, árbol, crear carpeta, renombrar, mover, copiar, eliminar) con tests E2E.
-- [ ] 4. Backend: subida/descarga en streaming, exportar/importar topologías, instalar disco qcow2 en VM y sincronización con `/api/isos` y ajustes.
+- [x] 4. Backend: subida/descarga en streaming, exportar/importar topologías, instalar disco qcow2 en VM y sincronización con `/api/isos` y ajustes.
 - [ ] 5. Cliente HTTP (`src/client.rs`) y tipos para todas las operaciones del explorador, con tests unitarios.
 - [ ] 6. Frontend nativo: estado, mensajes, tareas y refresco del explorador de recursos.
 - [ ] 7. Frontend nativo: vista «Recursos» estilo explorador (árbol, migas, búsqueda/orden, tabla, panel de detalles y estados).

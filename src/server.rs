@@ -125,6 +125,7 @@ fn router(state: Arc<AppState>) -> Router {
         .put(upload_disk)
         .layer(DefaultBodyLimit::disable());
     let iso_upload_route = post(upload_iso).layer(DefaultBodyLimit::disable());
+    let resource_upload_route = post(upload_resource).layer(DefaultBodyLimit::disable());
 
     Router::new()
         .route("/", get(index_page))
@@ -141,6 +142,14 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/resources/move", post(move_resource))
         .route("/api/resources/copy", post(copy_resource))
         .route("/api/resources/delete", post(delete_resource))
+        .route("/api/resources/download", get(download_resource))
+        .route("/api/resources/upload", resource_upload_route)
+        .route("/api/resources/export-lab", post(export_lab_resource))
+        .route(
+            "/api/resources/import-topology",
+            post(import_topology_resource),
+        )
+        .route("/api/resources/install-disk", post(install_disk_resource))
         .route("/api/plugins", get(list_plugins))
         .route("/api/plugins/jobs", get(list_plugin_jobs))
         .route("/api/plugins/jobs/{job_id}", get(get_plugin_job))
@@ -655,6 +664,331 @@ async fn delete_resource(
     let lib = app.manager.resources();
     resource_blocking(move || lib.delete(&body.path)).await?;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Límite de una topología JSON (importación/exportación en la biblioteca).
+const RESOURCE_JSON_MAX: u64 = 16 * 1024 * 1024;
+/// Límite de tamaño para instalar una imagen qcow2 como disco de VM.
+const VM_DISK_MAX: u64 = 600 * 1024 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct ResourceUploadQuery {
+    #[serde(default)]
+    dir: String,
+    name: String,
+    #[serde(default)]
+    overwrite: bool,
+}
+
+/// Sube un archivo (ISO, img, qcow2 o JSON) a la biblioteca de recursos.
+/// `POST /api/resources/upload?dir=<rel>&name=<archivo>[&overwrite=true]` con
+/// el contenido binario como cuerpo. Escribe un temporal y renombra al final;
+/// valida la firma `QFI\xfb` en qcow2 y que el JSON sea parseable.
+async fn upload_resource(
+    State(app): State<Arc<AppState>>,
+    Query(query): Query<ResourceUploadQuery>,
+    body: Body,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    let dir_rel = crate::resources::normalize_rel(&query.dir)?;
+    let name = crate::resources::validate_file_name(&query.name)?;
+    let lib = app.manager.resources();
+    let dir = resource_blocking({
+        let dir_rel = dir_rel.clone();
+        let lib = lib.clone();
+        move || lib.upload_target_dir(&dir_rel)
+    })
+    .await?;
+    let target = dir.join(&name);
+    match tokio::fs::symlink_metadata(&target).await {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(anyhow::anyhow!("no se admiten enlaces simbólicos").into());
+            }
+            if meta.is_dir() {
+                return Err(anyhow::anyhow!("ya existe una carpeta llamada «{name}»").into());
+            }
+            if !query.overwrite {
+                return Err(anyhow::anyhow!(
+                    "ya existe {name} en la carpeta de destino (marca sobrescribir para reemplazarlo)"
+                )
+                .into());
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(anyhow::anyhow!("inspeccionando {name}: {err}").into());
+        }
+    }
+    let lower = name.to_ascii_lowercase();
+    let is_qcow2 = lower.ends_with(".qcow2");
+    let is_json = lower.ends_with(".json");
+    let max: u64 = if is_json {
+        RESOURCE_JSON_MAX
+    } else {
+        ISO_UPLOAD_MAX
+    };
+    let tmp = dir.join(format!(".{name}.upload"));
+    let _ = tokio::fs::remove_file(&tmp).await;
+    let mut file = tokio::fs::File::create(&tmp)
+        .await
+        .map_err(|e| anyhow::anyhow!("creando temporal en {}: {e}", dir.display()))?;
+    let mut stream = body.into_data_stream();
+    let mut total: u64 = 0;
+    let mut header = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| anyhow::anyhow!("subiendo archivo: {e}"))?;
+        if header.len() < 4 {
+            let need = (4 - header.len()).min(chunk.len());
+            header.extend_from_slice(&chunk[..need]);
+        }
+        total += chunk.len() as u64;
+        if total > max {
+            drop(file);
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(anyhow::anyhow!(
+                "el archivo supera el máximo permitido ({} MiB)",
+                max / (1024 * 1024)
+            )
+            .into());
+        }
+        if let Err(e) = file.write_all(&chunk).await {
+            drop(file);
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(anyhow::anyhow!("escribiendo archivo: {e}").into());
+        }
+    }
+    file.flush().await.ok();
+    drop(file);
+    if is_qcow2 && header != b"QFI\xfb" {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(anyhow::anyhow!("el archivo no es una imagen qcow2 válida").into());
+    }
+    if is_json {
+        let bytes = tokio::fs::read(&tmp)
+            .await
+            .map_err(|e| anyhow::anyhow!("leyendo JSON temporal: {e}"))?;
+        if let Err(err) = serde_json::from_slice::<Value>(&bytes) {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(anyhow::anyhow!("el archivo no es un JSON válido: {err}").into());
+        }
+    }
+    if let Err(e) = tokio::fs::rename(&tmp, &target).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(anyhow::anyhow!("guardando {name}: {e}").into());
+    }
+    let rel_path = if dir_rel.is_empty() {
+        name.clone()
+    } else {
+        format!("{dir_rel}/{name}")
+    };
+    let entry = resource_blocking(move || lib.stat(&rel_path)).await?;
+    Ok(Json(serde_json::to_value(entry)?))
+}
+
+struct ResourceFileStream {
+    file: tokio::fs::File,
+    done: bool,
+}
+
+/// Descarga en streaming un archivo de la biblioteca de recursos.
+async fn download_resource(
+    State(app): State<Arc<AppState>>,
+    Query(query): Query<ResourceQuery>,
+) -> ApiResult<Response> {
+    app.auth.touch();
+    let lib = app.manager.resources();
+    let rel = query.path;
+    let path = resource_blocking(move || lib.resolve_file(&rel)).await?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("recurso")
+        .replace(['"', '\\', '\r', '\n'], "_");
+    let len = tokio::fs::metadata(&path)
+        .await
+        .map_err(|e| anyhow::anyhow!("inspeccionando {}: {e}", path.display()))?
+        .len();
+    let file = tokio::fs::File::open(&path)
+        .await
+        .map_err(|e| anyhow::anyhow!("abriendo {}: {e}", path.display()))?;
+    let stream = futures_util::stream::unfold(
+        ResourceFileStream { file, done: false },
+        |mut state| async move {
+            if state.done {
+                return None;
+            }
+            let mut buf = vec![0u8; 64 * 1024];
+            match state.file.read(&mut buf).await {
+                Ok(0) => None,
+                Ok(n) => {
+                    buf.truncate(n);
+                    Some((Ok::<Vec<u8>, std::io::Error>(buf), state))
+                }
+                Err(err) => {
+                    state.done = true;
+                    Some((Err(err), state))
+                }
+            }
+        },
+    );
+    let body = Body::from_stream(stream);
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (header::CONTENT_LENGTH, len.to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{name}\""),
+            ),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct ResourceExportLabBody {
+    lab_id: String,
+    path: String,
+    #[serde(default)]
+    overwrite: bool,
+}
+
+/// Exporta la topología de un laboratorio como JSON dentro de la biblioteca.
+async fn export_lab_resource(
+    State(app): State<Arc<AppState>>,
+    Json(body): Json<ResourceExportLabBody>,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    require_id(&body.lab_id)?;
+    let value = app.manager.export_lab(&body.lab_id).await?;
+    let lib = app.manager.resources();
+    let entry =
+        resource_blocking(move || lib.write_json(&body.path, &value, body.overwrite)).await?;
+    Ok(Json(serde_json::to_value(entry)?))
+}
+
+#[derive(Deserialize)]
+struct ResourceImportBody {
+    path: String,
+    name: Option<String>,
+}
+
+/// Importa una topología JSON de la biblioteca creando un laboratorio nuevo.
+async fn import_topology_resource(
+    State(app): State<Arc<AppState>>,
+    Json(body): Json<ResourceImportBody>,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    let lib = app.manager.resources();
+    let rel = body.path;
+    let path = resource_blocking(move || lib.resolve_file(&rel)).await?;
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|e| anyhow::anyhow!("inspeccionando topología: {e}"))?;
+    if meta.len() > RESOURCE_JSON_MAX {
+        return Err(anyhow::anyhow!("la topología supera el tamaño máximo permitido").into());
+    }
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|e| anyhow::anyhow!("leyendo topología: {e}"))?;
+    let value: Value =
+        serde_json::from_slice(&bytes).map_err(|e| anyhow::anyhow!("JSON inválido: {e}"))?;
+    let config_value = value.get("config").cloned().unwrap_or(value);
+    let config: LabConfig = serde_json::from_value(config_value)
+        .map_err(|e| anyhow::anyhow!("topología inválida: {e}"))?;
+    let name = body
+        .name
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "Laboratorio importado".to_string());
+    let (summary, warnings) = app.manager.create_from_config(name.trim(), &config).await?;
+    Ok(Json(json!({
+        "lab": summary,
+        "warnings": warnings,
+    })))
+}
+
+#[derive(Deserialize)]
+struct ResourceInstallDiskBody {
+    lab: String,
+    vm: String,
+    path: String,
+}
+
+/// Instala una imagen qcow2 de la biblioteca como disco de una VM detenida.
+async fn install_disk_resource(
+    State(app): State<Arc<AppState>>,
+    Json(body): Json<ResourceInstallDiskBody>,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    require_id(&body.lab)?;
+    if !valid_vm_name(&body.vm) {
+        return Err(anyhow::anyhow!("nombre de VM inválido").into());
+    }
+    let state = app.manager.state(&body.lab).await?;
+    match state.vms.iter().find(|v| v.name == body.vm) {
+        Some(vm) if vm.state == "running" => {
+            return Err(anyhow::anyhow!("detén la VM antes de instalar su disco").into())
+        }
+        Some(_) => {}
+        None => return Err(anyhow::anyhow!("la VM {} no existe", body.vm).into()),
+    }
+    let disk = disk_of(&app, &body.lab, &body.vm).await?;
+    let lib = app.manager.resources();
+    let rel = body.path.clone();
+    let src = resource_blocking(move || lib.resolve_file(&rel)).await?;
+    let meta = tokio::fs::metadata(&src)
+        .await
+        .map_err(|e| anyhow::anyhow!("inspeccionando disco de origen: {e}"))?;
+    if meta.len() > VM_DISK_MAX {
+        return Err(anyhow::anyhow!("el disco supera el tamaño máximo permitido").into());
+    }
+    let mut input = tokio::fs::File::open(&src)
+        .await
+        .map_err(|e| anyhow::anyhow!("abriendo disco de origen: {e}"))?;
+    let mut header = [0u8; 4];
+    input
+        .read_exact(&mut header)
+        .await
+        .map_err(|_| anyhow::anyhow!("el archivo no es un disco qcow2 válido"))?;
+    if header != *b"QFI\xfb" {
+        return Err(anyhow::anyhow!("el archivo no es un disco qcow2 válido").into());
+    }
+    let tmp = disk.with_extension("qcow2.install");
+    let _ = tokio::fs::remove_file(&tmp).await;
+    let mut out = tokio::fs::File::create(&tmp)
+        .await
+        .map_err(|e| anyhow::anyhow!("creando temporal de disco: {e}"))?;
+    if let Err(e) = out.write_all(&header).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(anyhow::anyhow!("escribiendo disco: {e}").into());
+    }
+    let copied = match tokio::io::copy(&mut input, &mut out).await {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(anyhow::anyhow!("copiando disco: {e}").into());
+        }
+    };
+    out.flush().await.ok();
+    drop(out);
+    drop(input);
+    if let Err(e) = tokio::fs::rename(&tmp, &disk).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(anyhow::anyhow!("instalando disco: {e}").into());
+    }
+    Ok(Json(json!({
+        "name": body.vm,
+        "path": body.path,
+        "bytes": copied + 4,
+        "installed": true,
+    })))
 }
 
 /* ---------------- plugins de integración ---------------- */

@@ -114,3 +114,170 @@ fn navega_y_gestiona_la_biblioteca_de_recursos() {
     assert_eq!(status, 200);
     assert!(!base.join("discos/debian-13").exists());
 }
+
+#[test]
+fn sube_descarga_y_valida_archivos_de_la_biblioteca() {
+    let server = Server::start("resources-files");
+    let base = server.home.join("recursos");
+    let token = server.token.clone();
+    let upload = |dir: &str, name: &str, overwrite: bool, body: &[u8]| {
+        let path = format!(
+            "/api/resources/upload?dir={dir}&name={name}{}",
+            if overwrite { "&overwrite=true" } else { "" }
+        );
+        let (status, _, resp) = server
+            .request(
+                "POST",
+                &path,
+                Some(&token),
+                Some(body),
+                &[("Content-Type", "application/octet-stream")],
+            )
+            .expect("subida de recurso");
+        (status, String::from_utf8_lossy(&resp).to_string())
+    };
+
+    // ISO válida en isos/.
+    let (status, body) = upload("isos", "debian.iso", false, b"ISO de prueba");
+    assert_eq!(status, 200, "subida iso: {body}");
+    assert_eq!(
+        std::fs::read(base.join("isos/debian.iso")).unwrap(),
+        b"ISO de prueba"
+    );
+
+    // qcow2: firma inválida rechazada sin dejar temporales; válida aceptada.
+    assert_eq!(upload("discos", "malo.qcow2", false, b"no es qcow2").0, 400);
+    assert!(!base.join("discos/malo.qcow2").exists());
+    assert!(!base.join("discos/.malo.qcow2.upload").exists());
+    let (status, _) = upload("discos", "base.qcow2", false, b"QFI\xfbresto");
+    assert_eq!(status, 200);
+    assert_eq!(
+        std::fs::read(base.join("discos/base.qcow2")).unwrap(),
+        b"QFI\xfbresto"
+    );
+
+    // JSON inválido rechazado; topología válida aceptada.
+    assert_eq!(upload("topologias", "rota.json", false, b"{no-json").0, 400);
+    assert!(!base.join("topologias/rota.json").exists());
+    let (status, _) = upload(
+        "topologias",
+        "valida.json",
+        false,
+        br#"{"format":"netlab-lab","config":{"vms":[],"bridges":[],"links":[],"vlans":[]}}"#,
+    );
+    assert_eq!(status, 200);
+
+    // Extensión no admitida, traversal y sobreescritura.
+    assert_eq!(upload("isos", "script.sh", false, b"x").0, 400);
+    assert_eq!(upload("../fuera", "x.iso", false, b"x").0, 400);
+    assert_eq!(upload("noexiste", "x.iso", false, b"x").0, 404);
+    assert_eq!(upload("isos", "debian.iso", false, b"otra").0, 400);
+    assert_eq!(upload("isos", "debian.iso", true, b"otra").0, 200);
+    assert_eq!(
+        std::fs::read(base.join("isos/debian.iso")).unwrap(),
+        b"otra"
+    );
+
+    // La API de ISOs existente ve las ISOs de la biblioteca.
+    let (_, listing) = server.api("GET", "/api/isos", None);
+    assert!(listing["isos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["name"] == "debian.iso"));
+    assert!(listing["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["name"] == "base.qcow2"));
+
+    // Descarga en streaming y rechazo de traversal.
+    let (status, _, bytes) = server
+        .request(
+            "GET",
+            "/api/resources/download?path=isos/debian.iso",
+            Some(&token),
+            None,
+            &[],
+        )
+        .expect("descarga");
+    assert_eq!(status, 200);
+    assert_eq!(bytes, b"otra");
+    let (status, _, _) = server
+        .request(
+            "GET",
+            "/api/resources/download?path=../session.token",
+            Some(&token),
+            None,
+            &[],
+        )
+        .unwrap();
+    assert_eq!(status, 400);
+}
+
+#[test]
+fn exporta_e_importa_topologias_desde_la_biblioteca() {
+    if !userns_available() {
+        eprintln!("omitido: unshare -Urnm no está disponible en este entorno");
+        return;
+    }
+    let server = Server::start("resources-topo");
+    let lab_id = server.create_lab("Origen");
+    let (status, err) = server.api(
+        "POST",
+        "/api/resources/export-lab",
+        Some(json!({
+            "lab_id": lab_id,
+            "path": "topologias/origen.json",
+            "overwrite": false
+        })),
+    );
+    assert_eq!(status, 200, "exportar topología: {err}");
+    assert_eq!(err["kind"], "topology");
+    assert!(server
+        .home
+        .join("recursos/topologias/origen.json")
+        .is_file());
+
+    // Sin overwrite no se pisa; con overwrite sí.
+    let (status, _) = server.api(
+        "POST",
+        "/api/resources/export-lab",
+        Some(json!({ "lab_id": lab_id, "path": "topologias/origen.json" })),
+    );
+    assert_eq!(status, 400);
+    let (status, _) = server.api(
+        "POST",
+        "/api/resources/export-lab",
+        Some(json!({
+            "lab_id": lab_id,
+            "path": "topologias/origen.json",
+            "overwrite": true
+        })),
+    );
+    assert_eq!(status, 200);
+
+    // Importar como laboratorio nuevo.
+    let (status, imported) = server.api(
+        "POST",
+        "/api/resources/import-topology",
+        Some(json!({ "path": "topologias/origen.json", "name": "Importado" })),
+    );
+    assert_eq!(status, 200, "importar topología: {imported}");
+    let new_id = imported["lab"]["id"].as_str().unwrap().to_string();
+    assert_ne!(new_id, lab_id);
+    assert_eq!(imported["lab"]["name"], "Importado");
+
+    // Ruta fuera de la biblioteca rechazada.
+    let (status, _) = server.api(
+        "POST",
+        "/api/resources/import-topology",
+        Some(json!({ "path": "../settings.json" })),
+    );
+    assert_eq!(status, 400);
+
+    let (status, _) = server.api("DELETE", &format!("/api/labs/{new_id}"), None);
+    assert_eq!(status, 200);
+    let (status, _) = server.api("DELETE", &format!("/api/labs/{lab_id}"), None);
+    assert_eq!(status, 200);
+}

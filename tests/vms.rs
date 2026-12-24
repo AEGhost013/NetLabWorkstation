@@ -422,10 +422,10 @@ fn iso_upload_endpoint() {
         (status, String::from_utf8_lossy(&resp).to_string())
     };
 
-    // Sin directorio configurado se crea <home>/isos y se guarda el ajuste.
+    // Sin directorio configurado se usa <home>/recursos/isos y se guarda el ajuste.
     let (status, body) = upload("debian.iso", b"ISO falsa de prueba");
     assert_eq!(status, 200, "subida ISO: {body}");
-    let isos_dir = server.home.join("isos");
+    let isos_dir = server.home.join("recursos/isos");
     let saved = isos_dir.join("debian.iso");
     assert_eq!(std::fs::read(&saved).unwrap(), b"ISO falsa de prueba");
     let (_, settings) = server.api("GET", "/api/settings", None);

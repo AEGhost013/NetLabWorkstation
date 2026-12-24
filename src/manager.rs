@@ -104,7 +104,15 @@ impl LabManager {
             .with_context(|| format!("creando {}", home.display()))?;
         std::fs::create_dir_all(home.join("topology-snapshots")).ok();
         let resources = ResourceLibrary::new(&home)?;
-        let loaded = settings::load(&home);
+        let mut loaded = settings::load(&home);
+        let library_isos = resources
+            .isos_dir()
+            .canonicalize()
+            .unwrap_or_else(|_| resources.isos_dir());
+        if loaded.iso_dir.is_none() {
+            loaded.iso_dir = Some(library_isos.to_string_lossy().to_string());
+            let _ = settings::save(&home, &loaded);
+        }
         Ok(Self {
             home,
             labs: Mutex::new(HashMap::new()),
@@ -148,10 +156,26 @@ impl LabManager {
         Ok(next)
     }
 
-    /// Listado de ISOs del directorio configurado y de las recientes.
+    /// Listado de ISOs del directorio configurado, las recientes y los
+    /// recursos de la biblioteca (`isos/` y `discos/`) para los desplegables.
     pub async fn iso_listing(&self) -> IsoListing {
         let guard = self.settings.lock().await;
-        settings::listing(&guard)
+        let mut listing = settings::listing(&guard);
+        let library_isos = self.resources.isos_dir();
+        for entry in settings::scan_dir(&library_isos) {
+            if !listing.isos.iter().any(|e| e.path == entry.path) {
+                listing.isos.push(entry);
+            }
+        }
+        let library_discos = library_isos.with_file_name("discos");
+        for entry in settings::scan_images_dir(&library_discos) {
+            if !listing.images.iter().any(|e| e.path == entry.path) {
+                listing.images.push(entry);
+            }
+        }
+        listing.isos.sort_by_key(|e| e.name.to_lowercase());
+        listing.images.sort_by_key(|e| e.name.to_lowercase());
+        listing
     }
 
     /// Devuelve el directorio de ISOs configurado; si no hay ninguno, crea
@@ -165,7 +189,7 @@ impl LabManager {
                 return settings::validate_iso_dir(dir);
             }
         }
-        let dir = self.home.join("isos");
+        let dir = self.resources.isos_dir();
         std::fs::create_dir_all(&dir).with_context(|| format!("creando {}", dir.display()))?;
         let canon = dir
             .canonicalize()
