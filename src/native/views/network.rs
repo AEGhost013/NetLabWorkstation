@@ -47,7 +47,14 @@ impl NativeApp {
             }
             for bridge in &lab.bridges {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("■ {}", bridge.name)).strong());
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} {}",
+                            egui_phosphor::regular::BRIDGE,
+                            bridge.name
+                        ))
+                        .strong(),
+                    );
                     ui.label(
                         egui::RichText::new(format!(
                             "{} · puertos: {}",

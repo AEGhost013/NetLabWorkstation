@@ -99,7 +99,12 @@ impl NativeApp {
         ui.separator();
         ui.strong("Enlaces");
         for cable in &lab.logical.cables {
-            let label = format!("{} ↔ {}", cable.a.node, cable.b.node);
+            let label = format!(
+                "{} {} {}",
+                egui_phosphor::regular::LINK_SIMPLE_HORIZONTAL,
+                cable.a.node,
+                cable.b.node
+            );
             let width = ui.available_width();
             if ui
                 .add_sized(

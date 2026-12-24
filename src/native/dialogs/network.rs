@@ -149,7 +149,10 @@ impl NativeApp {
                     let p = peer.trim().to_string();
                     self.spawn_action("Crear veth", move |c| {
                         c.add_link(&lab_id, &n, &p)?;
-                        Ok(format!("{n} ↔ {p}"))
+                        Ok(format!(
+                            "{n} {} {p}",
+                            egui_phosphor::regular::LINK_SIMPLE_HORIZONTAL
+                        ))
                     });
                 }
                 self.show_new_link = false;
