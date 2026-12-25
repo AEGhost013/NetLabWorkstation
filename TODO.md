@@ -29,3 +29,20 @@
 - [x] 12. Layout de «Recursos»: ocultar paneles laterales del laboratorio, llevar navegación/búsqueda/orden/acciones al ribbon contextual y sustituir la lista por cuadrícula de tarjetas.
 - [x] 13. Sincronizar documentación y verificar la nueva vista.
 - [x] 14. Backend: al subir un recurso desde una carpeta que no corresponde a su categoría, ubicarlo automáticamente en la raíz de su categoría (`isos/`, `discos/` o `topologias/`) con tests y documentación.
+
+## Ventanas flotantes de consola serial y VNC
+
+> Decisiones acordadas con el usuario:
+> - Las consolas serial y las pantallas VNC de todas las VMs (incluidos routers y
+>   switches virtualizados) se abren como ventanas emergentes, no en el cajón.
+> - Modo configurable: ventanas flotantes integradas en la app o ventanas nativas
+>   del sistema (viewport de egui), persistente entre sesiones.
+> - Menú «Ventanas» en la cabecera (junto a Archivo) y grupo en el ribbon Vista.
+> - Plantillas de disposición (mosaico, columnas, filas, cascada) más guardar,
+>   aplicar y persistir una disposición personalizada.
+
+- [x] 1. Layout de ventanas: geometrías, plantillas, persistencia en `<home>/native-windows.json`, carga/guardado y tests unitarios.
+- [ ] 2. Desacoplar el dibujo de sesiones de terminal y VNC para reutilizarlo en ventanas múltiples sin afectar al cajón de shells.
+- [ ] 3. Ventanas flotantes integradas y nativas para serial/VNC de todas las VMs, con apertura, foco, cierre y limpieza al cambiar de laboratorio.
+- [ ] 4. Menú «Ventanas» en cabecera y ribbon Vista: abrir consolas/pantallas, disposición, guardar/aplicar layout y modo de ventana; retirar serial/VNC del cajón Terminal.
+- [ ] 5. Documentación sincronizada (`docs/07-frontend.md`, `docs/01-arquitectura.md`, `AGENTS.md`) y verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`).
