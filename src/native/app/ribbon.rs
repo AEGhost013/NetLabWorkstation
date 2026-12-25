@@ -143,7 +143,7 @@ impl NativeApp {
                 egui_phosphor::regular::FOLDER_OPEN,
                 "Importar",
                 true,
-                "Importar un laboratorio desde JSON",
+                "Abrir Recursos para importar una topología JSON o subir archivos",
             ) {
                 self.view = View::Resources;
             }
@@ -153,9 +153,9 @@ impl NativeApp {
                 egui_phosphor::regular::UPLOAD_SIMPLE,
                 "Exportar",
                 has_lab,
-                "Exportar el laboratorio activo a JSON",
+                "Exportar la topología del laboratorio activo a la biblioteca",
             ) {
-                self.view = View::Resources;
+                self.open_resource_export_dialog();
             }
         });
         Self::ribbon_separator(ui);
@@ -221,6 +221,36 @@ impl NativeApp {
             });
         });
         Self::ribbon_separator(ui);
+        Self::ribbon_group(ui, "Biblioteca", |ui| {
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::FOLDER_PLUS,
+                "Nueva carpeta",
+                true,
+                "Crear una carpeta en la biblioteca de recursos",
+            ) {
+                self.view = View::Resources;
+                self.resource_new_folder = Some(ResourceNewFolderDialog {
+                    parent: self.resource_current.clone(),
+                    name: String::new(),
+                });
+            }
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::UPLOAD_SIMPLE,
+                "Subir archivo",
+                true,
+                "Subir una ISO, disco qcow2, imagen o topología JSON a la biblioteca",
+            ) {
+                self.view = View::Resources;
+                self.resource_upload = Some(ResourceUploadDialog {
+                    dir: self.resource_current.clone(),
+                    path: String::new(),
+                    overwrite: false,
+                });
+            }
+        });
+        Self::ribbon_separator(ui);
         Self::ribbon_group(ui, "Espacio de trabajo", |ui| {
             if ribbon_button(
                 ui,
@@ -264,7 +294,7 @@ impl NativeApp {
                 egui_phosphor::regular::FOLDER_OPEN,
                 "Recursos",
                 true,
-                "ISOs, imágenes qcow2 y archivos del laboratorio",
+                "Explorador de la biblioteca: ISOs, discos qcow2 y topologías JSON",
             ) {
                 self.view = View::Resources;
             }
@@ -622,7 +652,7 @@ impl NativeApp {
                 egui_phosphor::regular::FOLDER_OPEN,
                 "Recursos",
                 true,
-                "ISOs, imágenes qcow2 y archivos del laboratorio",
+                "Explorador de la biblioteca: ISOs, discos qcow2 y topologías JSON",
             ) {
                 self.view = View::Resources;
             }

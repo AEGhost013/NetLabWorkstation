@@ -17,6 +17,11 @@ alcance salvo autorización explícita de uplink.
   servidor (`lab.json`, export/import e instantáneas de topología).
 - Terminal nativo con emulador VT/ANSI, consola serial por VM y pantalla VNC/RFB; subida
   de ISOs y backup/restauración de discos qcow2.
+- **Explorador de recursos** en la biblioteca única `<home>/recursos` (`isos/`,
+  `discos/`, `topologias/`): árbol de carpetas, migas, búsqueda, orden por columnas,
+  nueva carpeta, renombrar, mover/copiar, eliminar con confirmación, subir/descargar,
+  arrastrar y soltar archivos, exportar/importar topologías JSON como laboratorios y
+  acciones de dominio sobre ISOs y discos qcow2 de las VMs.
 - Cloud-init (NoCloud), plantillas de VM, instantáneas de VM (QMP) y de topología.
 - **Plugins de integración** locales con manifiesto (`plugin.json`), ejecuciones con
   salida y cancelación, y vista propia; incluye el plugin de prueba **Wireshark**.
@@ -79,9 +84,9 @@ El frontend nativo y la UI web legacy comparten backend, token de sesión, valid
 laboratorios: se puede alternar entre ambos sin migrar estado. El nativo cubre selección
 y alta de labs, topología lógica interactiva, vista «Bajo el capó», VMs y snapshots, red
 L2, terminales WebSocket con emulador VT/ANSI (lab, host con confirmación, routers y
-serial), pantalla VNC nativa, subida de ISOs, backup/descarga de discos, auditoría,
-plugins y ajustes/preflight. Al cerrar la ventana, el backend embebido se apaga de forma
-ordenada.
+serial), pantalla VNC nativa, explorador de recursos para ISOs, discos y topologías,
+backup/descarga de discos, auditoría, plugins y ajustes/preflight. Al cerrar la ventana,
+el backend embebido se apaga de forma ordenada.
 
 El estado se guarda en `~/.netlab-workstation` (cámbialo con `--home` o
 `NETLAB_HOME`). Cada laboratorio se **autoguarda** en `<home>/labs/<id>/lab.json`
@@ -90,7 +95,8 @@ nodos lógicos, puertos, cables, configuración de routers y posiciones de ambas
 al arrancar el backend se restauran con su mismo id y nombre, la topología L2 y las VMs
 con sus discos existentes. Las VMs se restauran **detenidas** (aunque estuvieran
 arrancadas) y el uplink autorizado debe reautorizarse; los discos, ajustes, ISOs
-recordadas, instantáneas de topología y backups también quedan en disco. Los `lab.json`
+recordadas, instantáneas de topología y backups también quedan en disco, junto con la
+biblioteca de recursos en `<home>/recursos` (`isos/`, `discos/`, `topologias/`). Los `lab.json`
 de versión 1 (sin campo `logical`) se migran al arrancar sintetizando nodos y cables a
 partir de las VMs y los bridges existentes.
 
@@ -113,8 +119,14 @@ partir de las VMs y los bridges existentes.
    nodos, se hace zoom/paneo y se guarda la disposición en el servidor
    (`POST /api/labs/{id}/layout`); ⟲ restablece la disposición de la vista activa.
 7. **Red**: bridges, veth, VLAN 802.1Q y uplink autorizado L2/L3.
-8. **Ajustes**: directorio de ISOs con subida en streaming, preflight, instantáneas de
-   topología, export/import y eliminación del laboratorio.
+8. **Recursos**: explorador clásico de la biblioteca local (`Ctrl+R`). Navega con el
+   árbol y las migas, busca y ordena por columnas, crea carpetas, renombra, mueve,
+   copia, elimina con confirmación, sube archivos (o los arrastra y suelta sobre la
+   vista) y los descarga. Desde el panel de detalles abre el gestor del sistema, asigna
+   una ISO o crea una VM desde ISO/qcow2, instala un disco qcow2 en una VM detenida,
+   exporta la topología del laboratorio activo e importa una topología JSON como
+   laboratorio nuevo.
+9. **Ajustes**: preflight del entorno, rutas del workspace y conexión local.
 
 La UI web legacy es adaptable (cajón lateral en pantallas estrechas, modales con foco
 atrapado y cierre con Escape, `prefers-reduced-motion`). El detalle de vistas y
@@ -148,12 +160,17 @@ Detalle de red, nodos y persistencia: [`docs/06-supervisor-red.md`](docs/06-supe
 
 ### ISOs, cloud-init y plantillas
 
-- Cada ISO usada se recuerda en `<home>/settings.json` (`recent_isos`). En *Ajustes →
-  Directorio de ISOs* se configura una carpeta y se listan sus `*.iso` y `*.qcow2`
-  (`images` en `GET /api/isos`); si no existe `settings.json` se usa `<estado>/isos`.
-- El modal de VM permite elegir ISO o escribir una ruta absoluta, y subir archivos
-  (`POST /api/isos/upload?name=…`, `.iso`/`.img`/`.qcow2`, firma `QFI\xfb` en qcow2, sin
-  sobrescribir salvo `overwrite=true`).
+- La biblioteca única es `<home>/recursos` (`isos/`, `discos/`, `topologias/`); las
+  carpetas base no se renombran, mueven ni eliminan y todas las rutas se validan dentro
+  de esa raíz. El directorio de ISOs por defecto es `<home>/recursos/isos` y las
+  `*.iso`/`*.qcow2` se listan en `GET /api/isos`; cada ISO usada se recuerda en
+  `<home>/settings.json` (`recent_isos`).
+- El modal de VM permite elegir ISO o escribir una ruta absoluta. Los archivos se suben
+  en streaming a la biblioteca (`POST /api/resources/upload`, `.iso`/`.img`/`.qcow2`/
+  `.json`, firma `QFI\xfb` en qcow2, sin sobrescribir salvo `overwrite=true`); desde
+  *Recursos* pueden descargarse, abrirse en el gestor del sistema o usarse en VMs.
+- Las topologías se exportan a `topologias/<nombre>.json` e importan como laboratorio
+  nuevo desde *Recursos*; el JSON también se puede descargar a una ruta local.
 - **Cloud-init estándar (Debian/Ubuntu)**: seed NoCloud `cidata` con `xorriso` y
   `hashed_passwd` SHA-512; exige una imagen que incluya cloud-init (rechaza nombres
   `nocloud`). Las credenciales solo se aplican en el primer arranque.
@@ -337,9 +354,10 @@ bash -n install.sh plugins/wireshark/run
 - **Tests de integración** (`tests/`): `tests/common/mod.rs` concentra los helpers
   (`Server` con el binario real, `NETLAB_HOME` temporal, HTTP crudo y token de sesión) y
   cada dominio es una crate independiente: `auth.rs`, `topology.rs`, `vms.rs`,
-  `uplink.rs`, `plugins.rs` y `mcp.rs`. Cubren autenticación/CSRF/cabeceras, ciclo de
+  `uplink.rs`, `plugins.rs`, `mcp.rs` y `resources.rs`. Cubren autenticación/CSRF/cabeceras, ciclo de
   vida L2, autoguardado/restauración, topología lógica con routers, VM real con serial y
-  snapshots, subida de ISOs, uplink sin autorización, plugins/Wireshark y MCP. Si faltan
+  snapshots, subida de ISOs, biblioteca de recursos (sandbox, gestión, streaming,
+  export/import e instalación de discos), uplink sin autorización, plugins/Wireshark y MCP. Si faltan
   `unshare -Urnm`, QEMU/KVM o requisitos del plugin Wireshark, los casos afectados se
   omiten o avisan. `NETLAB_TEST_ISO=/ruta/iso` verifica el arranque por consola serial.
 - **Frontend nativo**: es el cliente activo y el foco de mantenimiento; sus mejoras y
@@ -409,13 +427,14 @@ src/
   mcp/           # servidor MCP por stdio (JSON-RPC) que usa la API local
     mod.rs       # protocolo, sesión, errores y helpers de herramientas
     tools/       # catálogo y despacho por dominio (labs, l2, vms, logical, plugins, system)
-  client.rs      # cliente HTTP local con token y reintento 401 (MCP y frontend nativo)
+  client.rs      # cliente HTTP local con token, subida/descarga y API de recursos (MCP y frontend nativo)
+  resources.rs   # biblioteca local <home>/recursos sandboxed (listado, árbol, gestión y JSON)
   validate.rs    # validadores compartidos de ids, nombres y rutas
   native/        # frontend principal egui/eframe (subcomando gui)
     mod.rs       # arranque del backend embebido o conexión a un serve existente
     api.rs       # reexportación fina del cliente HTTP compartido
     app/         # estado, tareas, actualización, formato y bucle eframe
-    views/       # una vista por archivo (hood, máquinas, red, terminal, auditoría, plugins, ajustes)
+    views/       # una vista por archivo (hood, máquinas, red, terminal, auditoría, plugins, recursos, ajustes)
     dialogs/     # diálogos por familia y helpers puros de formularios
     topology.rs  # vista de topología lógica interactiva
     terminal.rs  # terminal WebSocket del cliente nativo
@@ -448,7 +467,7 @@ plugins/
   wireshark/     # plugin de prueba: plugin.json + run (tcpdump en el netns → Wireshark)
 tests/
   common/mod.rs  # helpers compartidos de integración (Server, HTTP crudo, token)
-  auth.rs, topology.rs, vms.rs, uplink.rs, plugins.rs, mcp.rs  # E2E por dominio
+  auth.rs, topology.rs, vms.rs, uplink.rs, plugins.rs, mcp.rs, resources.rs  # E2E por dominio
 docs/            # documentación por subsistema (ver índice arriba)
 install.sh       # usuario netlab + systemd + sudoers del helper de uplink + plugins
 .editorconfig    # estilo de indentación/finales de línea por tipo de archivo

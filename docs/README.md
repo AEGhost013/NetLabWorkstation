@@ -42,8 +42,8 @@ cada subsistema del código y de la operación.
   autoguardado y restauración al arrancar; discos qcow2, instantáneas de
   topología, ajustes e ISOs recientes en `<home>`.
 - **Interfaz**: dos vistas sincronizadas (**Lógica** y **Bajo el capó**),
-  topología movible, terminal VT/ANSI y VNC nativos, subida de ISOs y
-  backups de discos.
+  topología movible, terminal VT/ANSI y VNC nativos, explorador clásico de la
+  biblioteca de recursos (`<home>/recursos`), subida de ISOs y backups de discos.
 - **Extensiones**: plugins locales con manifiesto y servidor MCP por stdio.
 - **Seguridad**: bind solo en `127.0.0.1`, token de sesión 0600, CSRF, CSP
   estricta, caducidad por inactividad y validación de nombres/rutas.

@@ -2,6 +2,7 @@
 
 use crate::native::api::*;
 use crate::protocol::*;
+use crate::resources::{ResourceListing, ResourceNode};
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -73,6 +74,23 @@ impl RibbonTab {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::native) enum ResourceSort {
+    Name,
+    Size,
+    Modified,
+}
+
+impl ResourceSort {
+    pub(in crate::native) fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Nombre",
+            Self::Size => "Tamaño",
+            Self::Modified => "Modificado",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::native) enum DrawerTab {
     Terminal,
     Audit,
@@ -115,8 +133,62 @@ pub(in crate::native) enum Msg {
         vm: String,
         result: Result<Vec<String>, String>,
     },
-    Export(Result<String, String>),
-    Import(Result<String, String>),
+    ResourceList {
+        path: String,
+        result: Result<ResourceListing, String>,
+    },
+    ResourceTree(Result<Vec<ResourceNode>, String>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::native) enum ResourceTransferMode {
+    Move,
+    Copy,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::native) enum ResourceVmAction {
+    AssignIso,
+    InstallDisk,
+}
+
+pub(in crate::native) struct ResourceNewFolderDialog {
+    pub(in crate::native) parent: String,
+    pub(in crate::native) name: String,
+}
+
+pub(in crate::native) struct ResourceTransferDialog {
+    pub(in crate::native) from: String,
+    pub(in crate::native) mode: ResourceTransferMode,
+    pub(in crate::native) dest: String,
+}
+
+pub(in crate::native) struct ResourceUploadDialog {
+    pub(in crate::native) dir: String,
+    pub(in crate::native) path: String,
+    pub(in crate::native) overwrite: bool,
+}
+
+pub(in crate::native) struct ResourceDownloadDialog {
+    pub(in crate::native) path: String,
+    pub(in crate::native) target: String,
+}
+
+pub(in crate::native) struct ResourceExportDialog {
+    pub(in crate::native) lab_id: String,
+    pub(in crate::native) path: String,
+    pub(in crate::native) overwrite: bool,
+}
+
+pub(in crate::native) struct ResourceImportDialog {
+    pub(in crate::native) path: String,
+    pub(in crate::native) name: String,
+}
+
+pub(in crate::native) struct ResourceVmDialog {
+    pub(in crate::native) path: String,
+    pub(in crate::native) action: ResourceVmAction,
+    pub(in crate::native) vm: String,
 }
 
 pub(in crate::native) struct Toast {
@@ -251,6 +323,11 @@ pub(in crate::native) enum ConfirmAction {
         vm: String,
         snap: String,
     },
+    DeleteResource {
+        path: String,
+        name: String,
+        is_dir: bool,
+    },
 }
 
 pub(in crate::native) struct ConfirmDialog {
@@ -273,6 +350,13 @@ impl ConfirmDialog {
             ConfirmAction::DisconnectCable { .. } => "Desconectar cable",
             ConfirmAction::RestoreSnapshot { .. } => "Restaurar instantánea",
             ConfirmAction::DeleteSnapshot { .. } => "Borrar instantánea",
+            ConfirmAction::DeleteResource { is_dir, .. } => {
+                if is_dir {
+                    "Eliminar carpeta"
+                } else {
+                    "Eliminar archivo"
+                }
+            }
         }
     }
 }
@@ -344,13 +428,29 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) jobs: Vec<crate::plugins::PluginJob>,
     pub(in crate::native) plugin_targets: HashMap<String, (String, String)>,
     pub(in crate::native) iso_dir_edit: String,
-    pub(in crate::native) iso_upload_path: String,
-    pub(in crate::native) iso_upload_overwrite: bool,
+    // explorador de recursos
+    pub(in crate::native) resource_listing: Option<ResourceListing>,
+    pub(in crate::native) resource_tree: Vec<ResourceNode>,
+    pub(in crate::native) resource_current: String,
+    pub(in crate::native) resource_selected: Option<String>,
+    pub(in crate::native) resource_search: String,
+    pub(in crate::native) resource_sort: ResourceSort,
+    pub(in crate::native) resource_sort_asc: bool,
+    pub(in crate::native) resource_inflight: bool,
+    pub(in crate::native) resource_tree_inflight: bool,
+    pub(in crate::native) resource_initialized: bool,
+    pub(in crate::native) resource_error: Option<String>,
+    pub(in crate::native) resource_expanded: HashSet<String>,
+    pub(in crate::native) resource_new_folder: Option<ResourceNewFolderDialog>,
+    pub(in crate::native) resource_rename: Option<(String, String)>,
+    pub(in crate::native) resource_transfer: Option<ResourceTransferDialog>,
+    pub(in crate::native) resource_upload: Option<ResourceUploadDialog>,
+    pub(in crate::native) resource_download: Option<ResourceDownloadDialog>,
+    pub(in crate::native) resource_export: Option<ResourceExportDialog>,
+    pub(in crate::native) resource_import: Option<ResourceImportDialog>,
+    pub(in crate::native) resource_vm: Option<ResourceVmDialog>,
     pub(in crate::native) disk_upload_paths: HashMap<String, String>,
     pub(in crate::native) disk_download_paths: HashMap<String, String>,
-    pub(in crate::native) export_path: String,
-    pub(in crate::native) import_path: String,
-    pub(in crate::native) import_name: String,
     pub(in crate::native) topo_snap_name: String,
     pub(in crate::native) show_topo_snaps: bool,
     pub(in crate::native) host_confirm: bool,
@@ -448,13 +548,28 @@ impl NativeApp {
             jobs: Vec::new(),
             plugin_targets: HashMap::new(),
             iso_dir_edit: String::new(),
-            iso_upload_path: String::new(),
-            iso_upload_overwrite: false,
+            resource_listing: None,
+            resource_tree: Vec::new(),
+            resource_current: String::new(),
+            resource_selected: None,
+            resource_search: String::new(),
+            resource_sort: ResourceSort::Name,
+            resource_sort_asc: true,
+            resource_inflight: false,
+            resource_tree_inflight: false,
+            resource_initialized: false,
+            resource_error: None,
+            resource_expanded: HashSet::new(),
+            resource_new_folder: None,
+            resource_rename: None,
+            resource_transfer: None,
+            resource_upload: None,
+            resource_download: None,
+            resource_export: None,
+            resource_import: None,
+            resource_vm: None,
             disk_upload_paths: HashMap::new(),
             disk_download_paths: HashMap::new(),
-            export_path: String::new(),
-            import_path: String::new(),
-            import_name: String::new(),
             topo_snap_name: String::new(),
             show_topo_snaps: false,
             host_confirm: false,

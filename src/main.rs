@@ -23,6 +23,7 @@ mod plugins;
 mod preflight;
 mod protocol;
 mod pty;
+mod resources;
 mod server;
 mod settings;
 mod supervisor;

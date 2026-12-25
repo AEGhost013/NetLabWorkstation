@@ -117,6 +117,60 @@ impl NativeApp {
         self.spawn_task(move |c| Msg::TopoSnaps(c.topology_snapshots(&id)));
     }
 
+    /// Refresca el directorio actual y el árbol de la biblioteca de recursos.
+    pub(in crate::native) fn refresh_resources(&mut self) {
+        self.refresh_resource_dir(self.resource_current.clone());
+        self.refresh_resource_tree();
+    }
+
+    /// Solicita el listado de un directorio relativo de la biblioteca.
+    pub(in crate::native) fn refresh_resource_dir(&mut self, path: String) {
+        let path_clean = if path.is_empty() {
+            String::new()
+        } else {
+            path.trim_matches('/').to_string()
+        };
+        self.resource_current = path_clean.clone();
+        self.resource_inflight = true;
+        self.resource_error = None;
+        self.expand_resource_path(&path_clean);
+        self.spawn_task(move |c| Msg::ResourceList {
+            result: c.resource_list(&path_clean),
+            path: path_clean,
+        });
+    }
+
+    /// Solicita el árbol de carpetas de la biblioteca para la barra lateral.
+    pub(in crate::native) fn refresh_resource_tree(&mut self) {
+        if self.resource_tree_inflight {
+            return;
+        }
+        self.resource_tree_inflight = true;
+        self.spawn_task(|c| Msg::ResourceTree(c.resource_tree()));
+    }
+
+    /// Navega a un directorio de la biblioteca limpiando búsqueda y selección.
+    pub(in crate::native) fn open_resource_dir(&mut self, path: String) {
+        self.resource_selected = None;
+        self.resource_search.clear();
+        self.refresh_resource_dir(path);
+    }
+
+    /// Marca como expandidas las carpetas antecesoras de `path` en el árbol.
+    pub(in crate::native) fn expand_resource_path(&mut self, path: &str) {
+        if path.is_empty() {
+            return;
+        }
+        let mut prefix = String::new();
+        for part in path.split('/') {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            self.resource_expanded.insert(prefix.clone());
+        }
+    }
+
     pub(in crate::native) fn run_all_vms(&mut self, action: &'static str) {
         let (Some(lab_id), Some(lab)) = (self.current_lab.clone(), self.lab_state.as_ref()) else {
             return;

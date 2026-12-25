@@ -210,6 +210,51 @@ Dentro de `<home>/labs/<id>/`:
   - `vnc.sock` (VNC sobre Unix)
   - `cloud-init/{user-data,meta-data,seed.iso}`
 
+## Biblioteca de recursos (`<home>/recursos`)
+
+Biblioteca local única y confinada a `<home>/recursos` (constante
+`LIBRARY_DIR`). Al abrirla se crean si faltan las carpetas de categoría
+protegidas `isos/`, `discos/` y `topologias/`.
+
+### Tipos
+
+- `ResourceKind`: `dir`, `iso`, `qcow2`, `img`, `topology` u `other`
+  (según extensión `.iso`, `.qcow2`, `.img` o `.json`).
+- `ResourceEntry`: `{ name, path, kind, size, modified }`; `path` es relativo a
+  la raíz de la biblioteca con separador `/` y `modified` son segundos UNIX.
+- `ResourceListing`: `{ root, current, absolute, parent?, entries[] }`.
+- `ResourceNode`: `{ name, path, children[] }` para el árbol lateral.
+
+### Sandbox y validación
+
+- Todas las rutas de entrada son relativas a la raíz y se normalizan
+  componente a componente: sin `..`, sin rutas absolutas, sin componentes
+  vacíos ni nombres ocultos/controles; máximo 512 caracteres y 16 niveles.
+- Los nombres de archivo/carpeta admiten hasta 120 caracteres; las subidas se
+  limitan a extensiones `.iso`, `.img`, `.qcow2` y `.json` (contenido JSON
+  válido, máximo 16 MiB; resto hasta el límite de subida de ISOs/disco).
+- Se rechazan enlaces simbólicos y se comprueba que la ruta resuelta quede
+  dentro de la raíz canónica.
+- Las carpetas de primer nivel (`isos`, `discos`, `topologias`) no se pueden
+  renombrar, mover ni eliminar.
+- Las operaciones de escritura fallan si el destino ya existe salvo petición
+  explícita de sobrescritura (escritura temporal + rename atómico).
+- El árbol lateral limita profundidad (6) y número de nodos (1000).
+
+### Operaciones y dominio
+
+- Listar, crear carpeta, renombrar, mover y copiar entradas (sin atravesar la
+  raíz ni categorías protegidas).
+- Subir archivos en streaming y descargarlos a una ruta local decidida por el
+  cliente; exportar la topología de un laboratorio como JSON dentro de la
+  biblioteca e importar un JSON de la biblioteca como laboratorio nuevo.
+- Instalar una imagen qcow2 de la biblioteca como disco de una VM detenida
+  (validación y reemplazo atómico como en la restauración de discos).
+- El directorio de ISOs por defecto (`iso_dir`) apunta a
+  `<home>/recursos/isos`; la subida de ISOs y el listado `/api/isos` también
+  incluyen los discos qcow2 de `discos/`. Ajustes guarda además las ISOs
+  recientes.
+
 ## Ajustes (`settings.json`)
 
 ```json
@@ -223,7 +268,8 @@ Dentro de `<home>/labs/<id>/`:
 - Máximo 8 ISOs recientes (`MAX_RECENT`), deduplicadas y normalizadas con
   `canonicalize` cuando es posible.
 - `iso_dir` se valida como ruta absoluta, existente, directorio legible y se
-  guarda canonicalizada.
+  guarda canonicalizada. Si no hay `iso_dir` configurado se usa
+  `<home>/recursos/isos`.
 - El listado de ISOs incluye `*.iso`, `*.qcow2` (como `images`) y las recientes
   marcando `exists` según el disco actual.
 

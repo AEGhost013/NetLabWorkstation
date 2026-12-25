@@ -149,6 +149,9 @@ impl NativeApp {
                         self.refresh_topo_snaps();
                         self.spawn_task(|c| Msg::Isos(c.isos()));
                     }
+                    if self.view == View::Resources {
+                        self.refresh_resources();
+                    }
                 }
                 Err(err) => {
                     let batch_vm_action = matches!(
@@ -203,13 +206,36 @@ impl NativeApp {
                     }
                 }
             }
-            Msg::Export(Ok(path)) => self.toast(format!("Laboratorio exportado en {path}"), false),
-            Msg::Export(Err(err)) => self.toast(format!("Exportar: {err}"), true),
-            Msg::Import(Ok(text)) => {
-                self.toast(text, false);
-                self.refresh_labs();
+            Msg::ResourceList { path, result } => {
+                if self.resource_current != path {
+                    return;
+                }
+                self.resource_inflight = false;
+                match result {
+                    Ok(listing) => {
+                        self.resource_error = None;
+                        if let Some(sel) = &self.resource_selected {
+                            let exists = listing.entries.iter().any(|e| &e.path == sel);
+                            if !exists {
+                                self.resource_selected = None;
+                            }
+                        }
+                        self.resource_listing = Some(listing);
+                    }
+                    Err(err) => {
+                        self.resource_error = Some(err);
+                        self.resource_listing = None;
+                    }
+                }
             }
-            Msg::Import(Err(err)) => self.toast(format!("Importar: {err}"), true),
+            Msg::ResourceTree(Ok(tree)) => {
+                self.resource_tree_inflight = false;
+                self.resource_tree = tree;
+            }
+            Msg::ResourceTree(Err(err)) => {
+                self.resource_tree_inflight = false;
+                self.toast(format!("Árbol de recursos: {err}"), true);
+            }
         }
     }
 
@@ -230,6 +256,10 @@ impl NativeApp {
                 self.refresh_topo_snaps();
             }
             _ => {}
+        }
+        if self.view == View::Resources && !self.resource_initialized {
+            self.resource_initialized = true;
+            self.refresh_resources();
         }
     }
 
@@ -275,6 +305,25 @@ impl NativeApp {
                 format!("Se borrará la instantánea «{snap}» de «{vm}»."),
                 false,
             ),
+            ConfirmAction::DeleteResource { name, is_dir, .. } => {
+                if *is_dir {
+                    (
+                        "Eliminar carpeta",
+                        format!(
+                            "Se eliminará la carpeta «{name}» y todo su contenido de la biblioteca de recursos. Esta acción no se puede deshacer."
+                        ),
+                        false,
+                    )
+                } else {
+                    (
+                        "Eliminar archivo",
+                        format!(
+                            "Se eliminará el archivo «{name}» de la biblioteca de recursos. Esta acción no se puede deshacer."
+                        ),
+                        false,
+                    )
+                }
+            }
         };
         self.confirm = Some(ConfirmDialog {
             title: title.to_string(),
@@ -347,6 +396,18 @@ impl NativeApp {
                         result: c.snapshots(&lab2, &vm3),
                     });
                 }
+            }
+            ConfirmAction::DeleteResource { path, is_dir, .. } => {
+                let label = if is_dir {
+                    "Eliminar carpeta"
+                } else {
+                    "Eliminar archivo"
+                };
+                self.spawn_action(label, move |c| {
+                    c.resource_delete(&path)?;
+                    let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+                    Ok(name)
+                });
             }
         }
     }

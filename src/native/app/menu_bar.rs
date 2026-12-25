@@ -99,6 +99,11 @@ impl NativeApp {
                 .on_disabled_hover_text("Abre un laboratorio para poder exportarlo")
                 .clicked()
             {
+                self.open_resource_export_dialog();
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("Recursos…\tCtrl+R").clicked() {
                 self.view = View::Resources;
                 ui.close();
             }
