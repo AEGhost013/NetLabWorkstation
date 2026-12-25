@@ -24,8 +24,7 @@ set -euo pipefail
 SERVICE=netlab-workstation
 USER_NAME=netlab
 HOME_DIR=/home/netlab
-STATE_DIR="$HOME_DIR/.netlab-workstation"
-BIN_SRC="${BIN_SRC:-$(cd "$(dirname "$0")" && pwd)/target/release/netlab-workstation}"
+BIN_SRC="${BIN_SRC:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/target/release/netlab-workstation}"
 ISO_SRC="${ISO_SRC:-}"
 BIN_DST=/usr/local/bin/netlab-workstation
 LAUNCHER_DST=/usr/local/bin/netlab-workstation-launch
@@ -33,9 +32,48 @@ PLUGINS_SYSTEM_DIR=/usr/local/share/netlab-workstation/plugins
 PORT="${PORT:-8787}"
 DESKTOP_FILE=/usr/share/applications/netlab-workstation.desktop
 ICON_DST=/usr/share/icons/hicolor/scalable/apps/netlab-workstation.svg
-ICON_SRC="$(cd "$(dirname "$0")" && pwd)/assets/netlab-workstation.svg"
+ICON_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/assets/netlab-workstation.svg"
 POLKIT_RULE=/etc/polkit-1/rules.d/50-netlab-workstation.rules
 SUDOERS_FILE=/etc/sudoers.d/$SERVICE
+# Marca de que el usuario del sistema lo creó este instalador (para no borrar
+# un usuario `netlab` que ya existiera antes).
+MARKER_DIR=/var/lib/netlab-workstation
+USER_MARKER="$MARKER_DIR/created-user"
+
+usage() {
+  cat <<EOF
+Instalador de NetLab Workstation.
+
+Uso:
+  sudo ./install.sh              Instala (interactivo si hay terminal)
+  sudo ./install.sh --uninstall  Desinstala y conserva los datos de laboratorios
+  ./install.sh --help            Muestra esta ayuda
+
+Variables:
+  INSTALL_MODE=binario|servicio  Modo de instalación (sin TTY: servicio)
+  SERVICE_START=arranque|menu    Inicio del servicio (sin TTY: arranque)
+  PORT=8787                      Puerto local del backend
+  BIN_SRC=ruta                   Binario a instalar (target/release/... por defecto)
+  ISO_SRC=ruta                   Copia *.iso a <estado>/isos (solo modo servicio)
+
+Opciones:
+  -h, --help                     Muestra esta ayuda
+  --uninstall                    Elimina binario, servicio y lanzadores;
+                                 conserva <home>/.netlab-workstation
+EOF
+}
+
+ACTION=instalar
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+  --uninstall) ACTION=desinstalar ;;
+  "") ;;
+  *) echo "Opción desconocida: $1 (usa --help)" >&2; exit 2 ;;
+esac
+if (( $# > 1 )); then
+  echo "Demasiados argumentos (usa --help)" >&2
+  exit 2
+fi
 
 if ! [[ "$PORT" =~ ^[0-9]+$ ]] || ((PORT < 1 || PORT > 65535)); then
   echo "PORT inválido: $PORT" >&2
@@ -47,6 +85,29 @@ if [[ ${EUID} -ne 0 ]]; then
   exit 1
 fi
 
+# Directorio de estado del usuario del servicio; si el usuario ya existe con
+# otro home se respeta el suyo en lugar de asumir /home/netlab.
+STATE_DIR="$HOME_DIR/.netlab-workstation"
+resolve_service_user() {
+  local passwd_home
+  if id "$USER_NAME" >/dev/null 2>&1; then
+    passwd_home="$(getent passwd "$USER_NAME" | cut -d: -f6)"
+    [[ -n "$passwd_home" ]] && HOME_DIR="$passwd_home"
+    STATE_DIR="$HOME_DIR/.netlab-workstation"
+  fi
+}
+
+TMP_FILES=()
+cleanup_tmp() {
+  local f
+  for f in "${TMP_FILES[@]:-}"; do
+    if [[ -n "$f" ]]; then
+      rm -f -- "$f" 2>/dev/null || true
+    fi
+  done
+}
+trap cleanup_tmp EXIT
+
 # --- Utilidades tempranas ---------------------------------------------------
 
 # `true` si algo escucha en el puerto configurado en loopback.
@@ -55,8 +116,7 @@ port_in_use() {
 }
 
 # Comprueba dependencias del entorno antes de instalar. Las obligatorias
-# abortan la instalación con un mensaje claro; iptables es necesario para el
-# NAT del uplink/router y se avisa si falta.
+# abortan la instalación con un mensaje claro; el resto solo avisa.
 check_dependencies() {
   local missing=() cmd
   for cmd in ip unshare nsenter qemu-system-x86_64 qemu-img; do
@@ -67,18 +127,32 @@ check_dependencies() {
     echo "Instálalas (iproute2, util-linux, qemu) y vuelve a ejecutar el instalador." >&2
     exit 1
   fi
+  if ! unshare -Ur true 2>/dev/null; then
+    echo "Aviso: 'unshare -Ur true' falló; los laboratorios necesitan user namespaces habilitados." >&2
+  fi
+  if [[ ! -e /dev/net/tun ]]; then
+    echo "Aviso: no existe /dev/net/tun; las VMs y bridges del laboratorio no podrán usar taps." >&2
+  fi
+  if [[ ! -e /dev/kvm ]]; then
+    echo "Aviso: no existe /dev/kvm; las VMs usarán emulación TCG (mucho más lenta)." >&2
+  fi
   if ! command -v iptables >/dev/null 2>&1; then
     echo "Aviso: no se encontró iptables; el NAT del uplink y de los routers netns no funcionará." >&2
   fi
   if ! command -v modprobe >/dev/null 2>&1; then
     echo "Aviso: no se encontró modprobe; asegúrate de tener cargados bridge, tun, veth y 8021q." >&2
   fi
+  if ! command -v xorriso >/dev/null 2>&1; then
+    echo "Aviso: no se encontró xorriso; cloud-init no podrá generar su seed ISO." >&2
+  fi
 }
 
 # Desinstalación: elimina todos los artefactos de ambos modos y conserva los
 # datos de los laboratorios.
-if [[ "${1:-}" == "--uninstall" ]]; then
-  systemctl disable --now "$SERVICE.service" 2>/dev/null || true
+if [[ "$ACTION" == desinstalar ]]; then
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl disable --now "$SERVICE.service" 2>/dev/null || true
+  fi
   rm -f "/etc/systemd/system/$SERVICE.service"
   rm -f "/etc/modules-load.d/$SERVICE.conf"
   rm -f "$SUDOERS_FILE"
@@ -87,26 +161,35 @@ if [[ "${1:-}" == "--uninstall" ]]; then
   rm -f "$DESKTOP_FILE"
   rm -f "$ICON_DST"
   rm -rf /usr/local/share/netlab-workstation
+  rm -rf /run/netlab-uplink
   if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database -q /usr/share/applications || true
   fi
   if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
   fi
-  systemctl daemon-reload
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload || true
+  fi
   rm -f "$BIN_DST"
+  resolve_service_user
   if id "$USER_NAME" >/dev/null 2>&1; then
     if [[ -d "$STATE_DIR" ]]; then
       echo "Conservando $STATE_DIR (borra manualmente si quieres eliminar los laboratorios)."
     fi
-    userdel "$USER_NAME" 2>/dev/null || true
+    if [[ -f "$USER_MARKER" ]]; then
+      userdel "$USER_NAME" 2>/dev/null || true
+    else
+      echo "Se conserva el usuario $USER_NAME porque no lo creó este instalador."
+    fi
   fi
+  rm -rf "$MARKER_DIR"
   echo "NetLab Workstation desinstalado."
   exit 0
 fi
 
-if [[ ! -x "$BIN_SRC" ]]; then
-  echo "No encuentro el binario: $BIN_SRC" >&2
+if [[ ! -f "$BIN_SRC" || ! -x "$BIN_SRC" ]]; then
+  echo "No encuentro un binario ejecutable en: $BIN_SRC" >&2
   echo "Compila primero con: cargo build --release" >&2
   exit 1
 fi
@@ -125,7 +208,7 @@ choose_install_mode() {
     echo "¿Qué quieres instalar?"
     echo "  1) Solo el binario (sin servicio; se ejecuta al abrir el acceso del menú)"
     echo "  2) Servicio del sistema (recomendado; usuario netlab + systemd + uplink)"
-    read -r -p "Opción [2]: " opt
+    read -r -p "Opción [2]: " opt || { echo; echo "Entrada cancelada." >&2; exit 1; }
     opt="${opt:-2}"
     case "$opt" in
       1|binario|binary) INSTALL_MODE=binario; return 0 ;;
@@ -142,7 +225,7 @@ choose_service_start() {
     echo "¿Cuándo debe iniciarse el servicio?"
     echo "  1) Al arrancar el sistema (se habilita systemd)"
     echo "  2) Al hacer clic en la aplicación del menú (sin habilitar al arranque)"
-    read -r -p "Opción [1]: " opt
+    read -r -p "Opción [1]: " opt || { echo; echo "Entrada cancelada." >&2; exit 1; }
     opt="${opt:-1}"
     case "$opt" in
       1|arranque|boot) SERVICE_START=arranque; return 0 ;;
@@ -179,13 +262,25 @@ else
     SERVICE_START=arranque
   fi
 fi
-if [[ "$INSTALL_MODE" == binario && -z "$SERVICE_START" ]]; then
+if [[ "$INSTALL_MODE" == binario ]]; then
+  if [[ -n "$SERVICE_START" && "$SERVICE_START" != arranque ]]; then
+    echo "Aviso: SERVICE_START no se aplica en modo binario; se ignora." >&2
+  fi
   SERVICE_START=arranque
 fi
 
 echo
 echo "Modo de instalación: $INSTALL_MODE"
 if [[ "$INSTALL_MODE" == servicio ]]; then
+  if ! command -v systemctl >/dev/null 2>&1 || [[ ! -d /run/systemd/system ]]; then
+    echo "El modo servicio necesita systemd en ejecución (systemctl no disponible)." >&2
+    echo "Usa INSTALL_MODE=binario para instalar solo el binario." >&2
+    exit 1
+  fi
+  if ! command -v useradd >/dev/null 2>&1 || ! command -v getent >/dev/null 2>&1; then
+    echo "Faltan utilidades del sistema (useradd/getent) para crear el usuario $USER_NAME." >&2
+    exit 1
+  fi
   echo "Inicio del servicio: $SERVICE_START"
   # Si el puerto está ocupado por otro proceso (p. ej. un backend de
   # desarrollo), el servicio entraría en bucle de reinicios. Si lo ocupa el
@@ -209,13 +304,29 @@ add_dumpcap_group() {
   id "$acct" >/dev/null 2>&1 || return 0
   getent group wireshark >/dev/null 2>&1 || return 0
   if ! id -nG "$acct" | tr ' ' '\n' | grep -qx wireshark; then
-    usermod -aG wireshark "$acct"
-    echo "Usuario $acct añadido al grupo wireshark (permisos de dumpcap)."
+    if usermod -aG wireshark "$acct"; then
+      echo "Usuario $acct añadido al grupo wireshark (permisos de dumpcap; requiere nuevo inicio de sesión)."
+    else
+      echo "Aviso: no se pudo añadir $acct al grupo wireshark." >&2
+    fi
   fi
+}
+
+# Copia el binario de forma atómica (temp + rename) para poder reinstalar
+# aunque el servicio o el lanzador estén ejecutando la versión anterior; copiar
+# directamente sobre el destino puede fallar con «Text file busy».
+install_binary() {
+  local tmp
+  install -d -m 0755 "$(dirname "$BIN_DST")"
+  tmp="$(mktemp "${BIN_DST}.XXXXXX")"
+  TMP_FILES+=("$tmp")
+  install -m 0755 "$BIN_SRC" "$tmp"
+  mv -f -- "$tmp" "$BIN_DST"
 }
 
 # Módulos necesarios para L2 dentro de namespaces sin privilegios.
 install_network_modules() {
+  install -d -m 0755 /etc/modules-load.d
   cat >"/etc/modules-load.d/$SERVICE.conf" <<'EOF'
 bridge
 tun
@@ -232,19 +343,23 @@ EOF
 # trabajo. Solo root instala plugins; el binario no los descarga de la red.
 # Uso: copy_plugins <dir_destino> <owner>
 copy_plugins() {
-  local dest="$1" owner="$2" pdir pname
-  local src="$(cd "$(dirname "$0")" && pwd)/plugins"
+  local dest="$1" owner="$2" group pdir pname tmp
+  local src="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/plugins"
   [[ -d "$src" ]] || return 0
-  install -d -o "$owner" -g "$owner" -m 0755 "$dest"
+  group="$(id -gn "$owner")"
+  install -d -o "$owner" -g "$group" -m 0755 "$dest"
   for pdir in "$src"/*/; do
     [[ -f "$pdir/plugin.json" ]] || continue
     pname="$(basename "$pdir")"
+    tmp="$dest/.$pname.tmp.$$"
+    rm -rf "$tmp"
+    cp -a "$pdir" "$tmp"
+    chown -R "$owner:$group" "$tmp"
+    chmod 0755 "$tmp"
+    [[ -f "$tmp/plugin.json" ]] && chmod 0644 "$tmp/plugin.json"
+    [[ -f "$tmp/run" ]] && chmod 0755 "$tmp/run"
     rm -rf "${dest:?}/$pname"
-    cp -R "$pdir" "$dest/$pname"
-    chown -R "$owner:$owner" "$dest/$pname"
-    chmod 0755 "$dest/$pname"
-    [[ -f "$dest/$pname/plugin.json" ]] && chmod 0644 "$dest/$pname/plugin.json"
-    [[ -f "$dest/$pname/run" ]] && chmod 0755 "$dest/$pname/run"
+    mv -T "$tmp" "$dest/$pname"
   done
 }
 
@@ -283,7 +398,7 @@ EOF
 
 # --- Instalación común -----------------------------------------------------
 
-install -Dm755 "$BIN_SRC" "$BIN_DST"
+install_binary
 install_network_modules
 add_dumpcap_group "${SUDO_USER:-}"
 
@@ -293,24 +408,28 @@ if [[ "$INSTALL_MODE" == binario ]]; then
   # Si había un servicio instalado de antes, lo retiramos para no dejar dos
   # servidores compitiendo por el puerto.
   if [[ -f "/etc/systemd/system/$SERVICE.service" ]]; then
-    systemctl disable --now "$SERVICE.service" 2>/dev/null || true
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl disable --now "$SERVICE.service" 2>/dev/null || true
+    fi
     rm -f "/etc/systemd/system/$SERVICE.service" "$SUDOERS_FILE" "$POLKIT_RULE"
-    systemctl daemon-reload
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl daemon-reload || true
+    fi
     echo "Servicio previo retirado; ahora se instala solo el binario."
   fi
   copy_plugins "$PLUGINS_SYSTEM_DIR" root
+  if [[ -n "$ISO_SRC" ]]; then
+    echo "Aviso: ISO_SRC solo se aplica en modo servicio; no se copió ninguna ISO." >&2
+  fi
 
-  # Lanzador de sesión: si ya hay algo en el puerto abre el navegador; si no,
-  # arranca la app en primer plano con los plugins del sistema y del usuario.
+  # Lanzador de sesión: abre el frontend nativo (egui) con backend embebido y
+  # los plugins del sistema y del usuario. Si ya hay un backend sano de este
+  # mismo home en el puerto, `gui` se conecta a él.
   cat >"$LAUNCHER_DST" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-PORT=$PORT
-if (exec 3<>/dev/tcp/127.0.0.1/\$PORT) 2>/dev/null; then
-  exec xdg-open "http://127.0.0.1:\$PORT/"
-fi
 export NETLAB_PLUGINS_DIR="$PLUGINS_SYSTEM_DIR:\${HOME}/.netlab-workstation/plugins"
-exec "$BIN_DST" serve --port "\$PORT"
+exec "$BIN_DST" gui --port "$PORT"
 EOF
   chmod 0755 "$LAUNCHER_DST"
   install_icon_and_menu "$LAUNCHER_DST"
@@ -331,16 +450,21 @@ fi
 # --- Modo 2: servicio del sistema ------------------------------------------
 
 if ! id "$USER_NAME" >/dev/null 2>&1; then
-  useradd --system --create-home --home-dir "$HOME_DIR" --shell /usr/sbin/nologin "$USER_NAME"
+  useradd --system --user-group --no-create-home --home-dir "$HOME_DIR" --shell /usr/sbin/nologin "$USER_NAME"
+  install -d -m 0755 "$MARKER_DIR"
+  : >"$USER_MARKER"
   echo "Usuario de sistema $USER_NAME creado."
 fi
+resolve_service_user
+USER_GROUP="$(id -gn "$USER_NAME")"
 add_dumpcap_group "$USER_NAME"
 
-install -d -o "$USER_NAME" -g "$USER_NAME" -m 0750 "$STATE_DIR"
-install -d -o "$USER_NAME" -g "$USER_NAME" -m 0750 "$STATE_DIR/labs"
+install -d -o "$USER_NAME" -g "$USER_GROUP" -m 0750 "$HOME_DIR"
+install -d -o "$USER_NAME" -g "$USER_GROUP" -m 0750 "$STATE_DIR"
+install -d -o "$USER_NAME" -g "$USER_GROUP" -m 0750 "$STATE_DIR/labs"
 # Directorio por defecto para ISOs del laboratorio. La app lo usa
 # automáticamente si no hay settings.json (ver src/settings.rs).
-install -d -o "$USER_NAME" -g "$USER_NAME" -m 0750 "$STATE_DIR/isos"
+install -d -o "$USER_NAME" -g "$USER_GROUP" -m 0750 "$STATE_DIR/isos"
 if [[ -n "$ISO_SRC" ]]; then
   if [[ -d "$ISO_SRC" ]]; then
     iso_files=()
@@ -357,7 +481,7 @@ if [[ -n "$ISO_SRC" ]]; then
     echo "Aviso: no se encontraron archivos *.iso en $ISO_SRC" >&2
   fi
   for f in "${iso_files[@]}"; do
-    install -o "$USER_NAME" -g "$USER_NAME" -m 0644 "$f" "$STATE_DIR/isos/"
+    install -o "$USER_NAME" -g "$USER_GROUP" -m 0644 "$f" "$STATE_DIR/isos/"
   done
 fi
 copy_plugins "$STATE_DIR/plugins" "$USER_NAME"
@@ -366,21 +490,30 @@ copy_plugins "$STATE_DIR/plugins" "$USER_NAME"
 # `uplink-helper` como root y sin contraseña. El helper valida el PID (debe ser
 # el supervisor de ese laboratorio), el id del lab y el nombre de la interfaz,
 # y se niega a ejecutarse sin root.
-cat >"$SUDOERS_FILE" <<EOF
+install -d -m 0750 /etc/sudoers.d
+SUDOERS_TMP="$(mktemp /etc/sudoers.d/.$SERVICE.XXXXXX)"
+TMP_FILES+=("$SUDOERS_TMP")
+cat >"$SUDOERS_TMP" <<EOF
 # NetLab Workstation: helper de uplink (veth host<->lab y NAT opcional).
-netlab ALL=(root) NOPASSWD: $BIN_DST uplink-helper *
+$USER_NAME ALL=(root) NOPASSWD: $BIN_DST uplink-helper *
 EOF
-chmod 0440 "$SUDOERS_FILE"
+chmod 0440 "$SUDOERS_TMP"
 if command -v visudo >/dev/null 2>&1; then
-  visudo -cf "$SUDOERS_FILE" >/dev/null || { echo "Regla sudoers inválida" >&2; rm -f "$SUDOERS_FILE"; exit 1; }
+  if ! visudo -cf "$SUDOERS_TMP" >/dev/null; then
+    echo "Regla sudoers inválida" >&2
+    exit 1
+  fi
 fi
+mv -f -- "$SUDOERS_TMP" "$SUDOERS_FILE"
 
 # Nota: NoNewPrivileges se deja desactivado a propósito porque el helper de
 # uplink se invoca con `sudo -n` (setuid root); el resto de la operación sigue
 # sin privilegios. ProtectSystem=strict y el usuario netlab limitan el daño.
 # Escribimos la unidad en un temporal y la instalamos solo si el heredoc se
 # expande sin errores: si algo falla nunca se trunca la unidad existente.
-UNIT_TMP="$(mktemp)"
+install -d -m 0755 /etc/systemd/system
+UNIT_TMP="$(mktemp "/etc/systemd/system/.$SERVICE.service.XXXXXX")"
+TMP_FILES+=("$UNIT_TMP")
 cat >"$UNIT_TMP" <<EOF
 [Unit]
 Description=NetLab Workstation (laboratorios de red aislados)
@@ -389,8 +522,9 @@ After=network.target
 [Service]
 Type=simple
 User=$USER_NAME
-Group=$USER_NAME
+Group=$USER_GROUP
 WorkingDirectory=$HOME_DIR
+Environment=HOME=$HOME_DIR
 Environment=NETLAB_HOME=$STATE_DIR
 ExecStart=$BIN_DST serve --port $PORT --no-open
 Restart=on-failure
@@ -415,7 +549,9 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# AF_PACKET es necesario para tcpdump dentro del netns (plugin Wireshark) y
+# para algunas operaciones de QEMU sobre taps; el resto de familias no.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
 # Sin tilde: es una lista de permitidos (con ~ sería de denegados). Los
 # laboratorios solo necesitan crear namespaces user, net y mnt.
 RestrictNamespaces=user net mnt
@@ -425,8 +561,8 @@ UMask=0077
 [Install]
 WantedBy=multi-user.target
 EOF
-install -m 0644 "$UNIT_TMP" "/etc/systemd/system/$SERVICE.service"
-rm -f "$UNIT_TMP"
+chmod 0644 "$UNIT_TMP"
+mv -f -- "$UNIT_TMP" "/etc/systemd/system/$SERVICE.service"
 
 if [[ "$SERVICE_START" == menu ]]; then
   # Sin habilitar al arranque: el lanzador del menú arranca el servicio a
@@ -452,22 +588,69 @@ EOF
 set -euo pipefail
 PORT=$PORT
 SERVICE=$SERVICE
-if command -v systemctl >/dev/null 2>&1 && ! systemctl is-active --quiet "\$SERVICE.service"; then
-  systemctl start "\$SERVICE.service" || true
+show_error() {
+  echo "NetLab Workstation: \$1" >&2
+  if [[ -n "\${DISPLAY:-}\${WAYLAND_DISPLAY:-}" ]] && command -v zenity >/dev/null 2>&1; then
+    zenity --error --title="NetLab Workstation" --no-markup --text="\$1" >/dev/null 2>&1 || true
+  elif command -v notify-send >/dev/null 2>&1; then
+    notify-send -u critical "NetLab Workstation" "\$1" >/dev/null 2>&1 || true
+  fi
+}
+if ! command -v systemctl >/dev/null 2>&1; then
+  show_error "No se encontró systemctl para iniciar \$SERVICE.service."
+  exit 1
 fi
-for _ in \$(seq 1 50); do
+if ! systemctl is-active --quiet "\$SERVICE.service"; then
+  if ! systemctl start "\$SERVICE.service" 2>/dev/null; then
+    show_error "No se pudo iniciar \$SERVICE.service. Revisa: journalctl -u \$SERVICE -n 30"
+    exit 1
+  fi
+fi
+for _ in \$(seq 1 75); do
   if (exec 3<>/dev/tcp/127.0.0.1/\$PORT) 2>/dev/null; then
     break
   fi
   sleep 0.2
 done
+if ! (exec 3<>/dev/tcp/127.0.0.1/\$PORT) 2>/dev/null; then
+  show_error "\$SERVICE.service no respondió en el puerto \$PORT. Revisa: journalctl -u \$SERVICE -n 30"
+  exit 1
+fi
+if ! command -v xdg-open >/dev/null 2>&1; then
+  show_error "El servicio está activo en http://127.0.0.1:\$PORT pero falta xdg-open para abrir el navegador."
+  exit 1
+fi
 exec xdg-open "http://127.0.0.1:\$PORT/"
 EOF
   chmod 0755 "$LAUNCHER_DST"
   install_icon_and_menu "$LAUNCHER_DST"
 else
   rm -f "$POLKIT_RULE"
-  install_icon_and_menu "xdg-open http://127.0.0.1:$PORT/"
+  cat >"$LAUNCHER_DST" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+PORT=$PORT
+SERVICE=$SERVICE
+show_error() {
+  echo "NetLab Workstation: \$1" >&2
+  if [[ -n "\${DISPLAY:-}\${WAYLAND_DISPLAY:-}" ]] && command -v zenity >/dev/null 2>&1; then
+    zenity --error --title="NetLab Workstation" --no-markup --text="\$1" >/dev/null 2>&1 || true
+  elif command -v notify-send >/dev/null 2>&1; then
+    notify-send -u critical "NetLab Workstation" "\$1" >/dev/null 2>&1 || true
+  fi
+}
+if ! (exec 3<>/dev/tcp/127.0.0.1/\$PORT) 2>/dev/null; then
+  show_error "\$SERVICE.service no responde en el puerto \$PORT. Inícialo con: sudo systemctl start \$SERVICE"
+  exit 1
+fi
+if ! command -v xdg-open >/dev/null 2>&1; then
+  show_error "El servicio está activo en http://127.0.0.1:\$PORT pero falta xdg-open para abrir el navegador."
+  exit 1
+fi
+exec xdg-open "http://127.0.0.1:\$PORT/"
+EOF
+  chmod 0755 "$LAUNCHER_DST"
+  install_icon_and_menu "$LAUNCHER_DST"
 fi
 
 if command -v systemd-analyze >/dev/null 2>&1; then
@@ -499,6 +682,10 @@ done
 if ! systemctl is-active --quiet "$SERVICE.service" || ! port_in_use; then
   echo "El servicio no quedó activo en el puerto $PORT." >&2
   systemctl status "$SERVICE.service" --no-pager >&2 || true
+  if command -v journalctl >/dev/null 2>&1; then
+    echo "--- Últimas líneas del journal ---" >&2
+    journalctl -u "$SERVICE.service" -n 20 --no-pager >&2 || true
+  fi
   exit 1
 fi
 

@@ -87,26 +87,42 @@ cargo build --release
 sudo ./install.sh
 ```
 
-El instalador es interactivo y debe ejecutarse como root:
+El instalador es interactivo y debe ejecutarse como root (`./install.sh --help`
+muestra la ayuda y las variables; las opciones desconocidas fallan con código 2):
 
 1. **Qué instalar**:
    - **Solo binario**: copia `/usr/local/bin/netlab-workstation`, los plugins
      en `/usr/local/share/netlab-workstation/plugins` y un lanzador en el menú
-     (`/usr/local/bin/netlab-workstation-launch`) que ejecuta la aplicación en
-     la sesión del usuario con estado en `~/.netlab-workstation`. No crea
-     usuario `netlab`, servicio systemd ni helper de uplink.
-   - **Servicio del sistema** (opción por defecto): crea el usuario `netlab`,
-     su home `/home/netlab/.netlab-workstation`, el servicio
+     (`/usr/local/bin/netlab-workstation-launch`) que abre el frontend nativo
+     (`gui`, con backend embebido) en la sesión del usuario con estado en
+     `~/.netlab-workstation`. No crea usuario `netlab`, servicio systemd ni
+     helper de uplink.
+   - **Servicio del sistema** (opción por defecto): crea el usuario `netlab`
+     (o reutiliza uno existente respetando su home), su estado
+     `/home/netlab/.netlab-workstation`, el servicio
      `netlab-workstation.service`, la regla
      `/etc/sudoers.d/netlab-workstation` (solo para `uplink-helper`), copia los
-     plugins en `<estado>/plugins` y precarga los módulos de red.
+     plugins en `<estado>/plugins` y precarga los módulos de red. Requiere
+     systemd en ejecución.
 2. **Cuándo iniciar el servicio** (solo en modo servicio):
-   - **Al arrancar el sistema** (por defecto): `systemctl enable --now`.
+   - **Al arrancar el sistema** (por defecto): se habilita con systemd; el
+     lanzador del menú comprueba que el puerto responda y abre el navegador,
+     avisando si el servicio no está activo.
    - **Al hacer clic en la aplicación del menú**: no se habilita al arranque;
-     el lanzador del menú hace `systemctl start` y abre el navegador. Se instala
-     la regla polkit `/etc/polkit-1/rules.d/50-netlab-workstation.rules`, que
-     permite a usuarios locales activos iniciar/detener únicamente
-     `netlab-workstation.service` sin contraseña.
+     el lanzador del menú hace `systemctl start`, espera a que el puerto
+     responda y abre el navegador; si falla muestra el error y sugiere revisar
+     el journal. Se instala la regla polkit
+     `/etc/polkit-1/rules.d/50-netlab-workstation.rules`, que permite a usuarios
+     locales activos iniciar/detener únicamente `netlab-workstation.service`
+     sin contraseña.
+
+En ambos casos el lanzador del menú usa `/usr/local/bin/netlab-workstation-launch`.
+
+El binario se instala de forma atómica (archivo temporal + `mv`), igual que la
+unidad systemd y la regla sudoers (validada con `visudo -cf` antes de colocarla),
+para poder reinstalar sin fallos si el servicio está en marcha y sin dejar
+archivos a medias si algo falla. Los plugins se copian de forma atómica por
+directorio.
 
 En ambos modos se añade:
 - `/usr/share/applications/netlab-workstation.desktop`
@@ -119,6 +135,11 @@ En ambos modos se añade:
 - `SERVICE_START=arranque|menu` (por defecto sin TTY: `arranque`).
 - `PORT` (por defecto `8787`).
 - `BIN_SRC` (por defecto `target/release/netlab-workstation`).
+- `ISO_SRC` (solo modo servicio: copia `*.iso` a `<estado>/isos`).
+
+Antes de instalar se comprueban las dependencias obligatorias (`ip`, `unshare`,
+`nsenter`, `qemu-system-x86_64`, `qemu-img`) y se avisa de user namespaces,
+`/dev/net/tun`, `/dev/kvm`, `iptables`, `modprobe` o `xorriso` si faltan.
 
 Ejemplo:
 
@@ -132,10 +153,12 @@ sudo PORT=8790 BIN_SRC=./netlab-workstation ./install.sh
 estado, `PrivateTmp`, `ProtectKernelTunables`, `ProtectKernelModules`,
 `ProtectKernelLogs`, `ProtectControlGroups`, `ProtectClock`,
 `ProtectHostname`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-AF_NETLINK`, `RestrictNamespaces=user net mnt`, `RestrictSUIDSGID`,
-`RestrictRealtime`, `LockPersonality`, `UMask=0077`, `NoNewPrivileges=no`
-(necesario para que `sudo -n` ejecute el helper de uplink; el resto corre sin
-privilegios).
+AF_NETLINK AF_PACKET` (`AF_PACKET` es necesario para `tcpdump` dentro del
+netns en el plugin Wireshark), `RestrictNamespaces=user net mnt`,
+`RestrictSUIDSGID`, `RestrictRealtime`, `LockPersonality`, `UMask=0077`,
+`NoNewPrivileges=no` (necesario para que `sudo -n` ejecute el helper de uplink;
+el resto corre sin privilegios). La unidad fija `HOME` y `NETLAB_HOME` al home
+del usuario del servicio.
 
 ### Grupo Wireshark
 
@@ -151,8 +174,11 @@ sudo ./install.sh --uninstall
 ```
 
 Elimina los artefactos de ambos modos (binario, lanzador, servicio, regla
-sudoers, regla polkit, plugins del sistema, lanzador del menú e icono) y
-**conserva** los datos de los laboratorios (`/home/netlab/.netlab-workstation`).
+sudoers, regla polkit, plugins del sistema, lanzador del menú, icono, módulos
+precargados y `/run/netlab-uplink`) y **conserva** los datos de los
+laboratorios (`/home/netlab/.netlab-workstation`). El usuario del sistema se
+elimina solo si lo creó el instalador (marca
+`/var/lib/netlab-workstation/created-user`); si ya existía antes, se conserva.
 
 ## Estado y rutas
 

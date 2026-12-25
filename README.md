@@ -305,22 +305,26 @@ El instalador interactivo (o con `INSTALL_MODE=binario|servicio` y
 `SERVICE_START=arranque|menu`) ofrece:
 
 - **Solo binario**: copia `/usr/local/bin/netlab-workstation`, plugins en
-  `/usr/local/share/netlab-workstation/plugins` y lanzador de menú con estado en
-  `~/.netlab-workstation`. No crea usuario `netlab`, servicio ni sudoers.
-- **Servicio del sistema** (por defecto): crea usuario `netlab`, su home
-  `/home/netlab/.netlab-workstation`, el servicio systemd, la regla sudoers limitada a
-  `uplink-helper`, plugins en `<estado>/plugins` y `<estado>/isos`, y precarga los
-  módulos de red. El arranque puede ser al inicio del sistema o al hacer clic en el
-  lanzador (regla polkit) según `SERVICE_START`.
+  `/usr/local/share/netlab-workstation/plugins` y lanzador de menú que abre el
+  frontend nativo (`gui`) con estado en `~/.netlab-workstation`. No crea usuario
+  `netlab`, servicio ni sudoers.
+- **Servicio del sistema** (por defecto): crea usuario `netlab` (o reutiliza uno
+  existente), su home `/home/netlab/.netlab-workstation`, el servicio systemd, la
+  regla sudoers limitada a `uplink-helper`, plugins en `<estado>/plugins` y
+  `<estado>/isos`, y precarga los módulos de red. El arranque puede ser al inicio del
+  sistema o al hacer clic en el lanzador (regla polkit) según `SERVICE_START`; el
+  lanzador avisa si el servicio no responde.
 
 Variables útiles: `PORT`, `BIN_SRC`, `ISO_SRC` (copia `*.iso` a `<estado>/isos`),
-`INSTALL_MODE`, `SERVICE_START`. Desinstalación conservando datos:
-`sudo ./install.sh --uninstall`.
+`INSTALL_MODE`, `SERVICE_START`; `./install.sh --help` muestra la ayuda.
+Desinstalación conservando datos: `sudo ./install.sh --uninstall` (solo borra el
+usuario `netlab` si lo creó el instalador).
 
 El servicio aplica hardening (`ProtectSystem=strict`, `ProtectHome=read-only`,
-`PrivateTmp`, `RestrictNamespaces=user net mnt`, `RestrictAddressFamilies`, `UMask=0077`,
-`NoNewPrivileges=no` solo para el `sudo -n` del helper, etc.). Detalle del flujo,
-hardening y grupo `wireshark`: [`docs/02-instalacion.md`](docs/02-instalacion.md).
+`PrivateTmp`, `RestrictNamespaces=user net mnt`, `RestrictAddressFamilies` con
+`AF_PACKET` para `tcpdump`, `UMask=0077`, `NoNewPrivileges=no` solo para el `sudo -n`
+del helper, etc.). Detalle del flujo, hardening y grupo `wireshark`:
+[`docs/02-instalacion.md`](docs/02-instalacion.md).
 
 ## Cómo funciona
 

@@ -82,3 +82,11 @@
 - [x] 2. Tests unitarios de la geometría de redimensionado y de los glifos de los botones.
 - [x] 3. Documentar la cabecera personalizada en `docs/07-frontend.md`.
 - [x] 4. Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `node --check`, `bash -n`) y limpieza.
+
+## Instalador
+
+- [x] 1. Instalación atómica del binario, plugins, unidad systemd y sudoers (temporales con limpieza y validación con `visudo`), y comprobación de `systemd` en modo servicio.
+- [x] 2. Corregir el hardening del servicio (`HOME`, `NETLAB_HOME`, grupo real del usuario, `AF_PACKET` para `tcpdump` del plugin Wireshark) y los avisos de dependencias/user namespaces.
+- [x] 3. Mejorar lanzadores y menú: frontend nativo (`gui`) en modo binario y espera/diagnóstico con error visible en el lanzador de servicio.
+- [x] 4. Desinstalación segura (marcador de usuario creado, respeto de usuario preexistente, limpieza de `/run/netlab-uplink`), opciones `--help`/error de argumento y documentación sincronizada.
+- [x] 5. Verificación (`bash -n install.sh plugins/wireshark/run`, pruebas de ayuda/argumentos, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `node --check assets/*.js`).
