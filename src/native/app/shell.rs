@@ -3,6 +3,196 @@
 use super::*;
 use eframe::egui;
 
+/// Acción ejecutable mediante un atajo global de teclado.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(in crate::native) enum ShortcutAction {
+    Home,
+    NewLab,
+    ToggleExplorer,
+    ToggleInspector,
+    ToggleDrawer,
+    ToggleRibbon,
+    Settings,
+    Resources,
+    Search,
+    PreviousDocument,
+    NextDocument,
+    Document(usize),
+    StartAll,
+    StopAll,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    Delete,
+    Cancel,
+    Rename,
+}
+
+/// Definición única de un atajo: teclas visibles, descripción y enlaces
+/// egui que lo disparan. Alimenta el manejador y el diálogo de ayuda.
+pub(in crate::native) struct ShortcutSpec {
+    pub action: ShortcutAction,
+    pub keys: &'static str,
+    pub label: &'static str,
+    pub bindings: &'static [egui::KeyboardShortcut],
+}
+
+const fn sc(modifiers: egui::Modifiers, key: egui::Key) -> egui::KeyboardShortcut {
+    egui::KeyboardShortcut::new(modifiers, key)
+}
+
+/// Orden de prioridad: los atajos con más modificadores van antes que sus
+/// variantes simples (p. ej. `Shift+F5` antes de `F5`).
+pub(in crate::native) const SHORTCUTS: &[ShortcutSpec] = &[
+    ShortcutSpec {
+        action: ShortcutAction::Home,
+        keys: "Ctrl+H",
+        label: "Pantalla de inicio",
+        bindings: &[sc(egui::Modifiers::CTRL, egui::Key::H)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::NewLab,
+        keys: "Ctrl+N",
+        label: "Nuevo laboratorio",
+        bindings: &[sc(egui::Modifiers::CTRL, egui::Key::N)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::ToggleExplorer,
+        keys: "Ctrl+B",
+        label: "Mostrar/ocultar explorador",
+        bindings: &[sc(egui::Modifiers::CTRL, egui::Key::B)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::ToggleInspector,
+        keys: "Ctrl+I",
+        label: "Mostrar/ocultar inspector",
+        bindings: &[sc(egui::Modifiers::CTRL, egui::Key::I)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::ToggleDrawer,
+        keys: "Ctrl+J",
+        label: "Mostrar/ocultar cajón inferior",
+        bindings: &[sc(egui::Modifiers::CTRL, egui::Key::J)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::ToggleRibbon,
+        keys: "Ctrl+F1",
+        label: "Colapsar/expandir ribbon",
+        bindings: &[sc(egui::Modifiers::CTRL, egui::Key::F1)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Settings,
+        keys: "Ctrl+,",
+        label: "Ajustes",
+        bindings: &[sc(egui::Modifiers::CTRL, egui::Key::Comma)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Resources,
+        keys: "Ctrl+R",
+        label: "Recursos",
+        bindings: &[sc(egui::Modifiers::CTRL, egui::Key::R)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Search,
+        keys: "Ctrl+F",
+        label: "Buscar en Recursos o Inicio",
+        bindings: &[sc(egui::Modifiers::CTRL, egui::Key::F)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::PreviousDocument,
+        keys: "Ctrl+RePág",
+        label: "Documento anterior",
+        bindings: &[sc(egui::Modifiers::CTRL, egui::Key::PageUp)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::NextDocument,
+        keys: "Ctrl+AvPág",
+        label: "Documento siguiente",
+        bindings: &[sc(egui::Modifiers::CTRL, egui::Key::PageDown)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Document(1),
+        keys: "Ctrl+1",
+        label: "Ir a Inicio",
+        bindings: &[sc(egui::Modifiers::CTRL, egui::Key::Num1)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Document(2),
+        keys: "Ctrl+2",
+        label: "Ir a Topología",
+        bindings: &[sc(egui::Modifiers::CTRL, egui::Key::Num2)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Document(3),
+        keys: "Ctrl+3",
+        label: "Ir a Máquinas",
+        bindings: &[sc(egui::Modifiers::CTRL, egui::Key::Num3)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Document(4),
+        keys: "Ctrl+4",
+        label: "Ir a Red",
+        bindings: &[sc(egui::Modifiers::CTRL, egui::Key::Num4)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Document(5),
+        keys: "Ctrl+5",
+        label: "Ir a Recursos",
+        bindings: &[sc(egui::Modifiers::CTRL, egui::Key::Num5)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::StopAll,
+        keys: "Shift+F5",
+        label: "Detener todas las VMs",
+        bindings: &[sc(egui::Modifiers::SHIFT, egui::Key::F5)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::StartAll,
+        keys: "F5",
+        label: "Iniciar todas las VMs",
+        bindings: &[sc(egui::Modifiers::NONE, egui::Key::F5)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::ZoomIn,
+        keys: "Ctrl++ / Ctrl+=",
+        label: "Acercar el lienzo activo",
+        bindings: &[
+            sc(egui::Modifiers::CTRL, egui::Key::Plus),
+            sc(egui::Modifiers::CTRL, egui::Key::Equals),
+        ],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::ZoomOut,
+        keys: "Ctrl+-",
+        label: "Alejar el lienzo activo",
+        bindings: &[sc(egui::Modifiers::CTRL, egui::Key::Minus)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::ZoomReset,
+        keys: "Ctrl+0",
+        label: "Centrar el lienzo activo",
+        bindings: &[sc(egui::Modifiers::CTRL, egui::Key::Num0)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Delete,
+        keys: "Supr",
+        label: "Eliminar la selección (con confirmación)",
+        bindings: &[sc(egui::Modifiers::NONE, egui::Key::Delete)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Rename,
+        keys: "F2",
+        label: "Renombrar recurso seleccionado",
+        bindings: &[sc(egui::Modifiers::NONE, egui::Key::F2)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Cancel,
+        keys: "Esc",
+        label: "Cancelar cableado o deseleccionar",
+        bindings: &[sc(egui::Modifiers::NONE, egui::Key::Escape)],
+    },
+];
+
 impl NativeApp {
     pub(super) fn show_shell(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.handle_shortcuts(ctx);
@@ -64,10 +254,13 @@ impl NativeApp {
         if workspace && self.bottom_drawer_visible {
             self.show_bottom_drawer(ui);
         }
-        if workspace && self.explorer_visible {
+        // El explorador de recursos ocupa todo el ancho: los paneles laterales
+        // del laboratorio (explorador e inspector) solo aplican al workspace.
+        let lab_side_panels = workspace && self.view != View::Resources;
+        if lab_side_panels && self.explorer_visible {
             self.show_explorer_panel(ui);
         }
-        if workspace && self.inspector_visible {
+        if lab_side_panels && self.inspector_visible {
             self.show_inspector_panel(ui);
         }
 
@@ -91,55 +284,285 @@ impl NativeApp {
         self.show_help_windows(ctx);
     }
 
+    /// `true` si hay un diálogo modal abierto que debe recibir las teclas.
+    fn any_modal_dialog_open(&self) -> bool {
+        self.show_new_lab
+            || self.show_vm_form
+            || self.show_node_form
+            || self.router_form.is_some()
+            || self.show_uplink
+            || self.show_new_bridge
+            || self.show_new_link
+            || self.show_new_vlan
+            || self.show_topo_snaps
+            || self.snapshot_vm.is_some()
+            || self.iso_edit_vm.is_some()
+            || self.resource_new_folder.is_some()
+            || self.resource_rename.is_some()
+            || self.resource_transfer.is_some()
+            || self.resource_upload.is_some()
+            || self.resource_download.is_some()
+            || self.resource_export.is_some()
+            || self.resource_import.is_some()
+            || self.resource_vm.is_some()
+            || self.confirm.is_some()
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() {
+        if ctx.egui_wants_keyboard_input() || self.any_modal_dialog_open() {
             return;
         }
-        let pressed = ctx.input_mut(|input| {
-            let ctrl = egui::Modifiers::CTRL;
-            [
-                input.consume_key(ctrl, egui::Key::H),
-                input.consume_key(ctrl, egui::Key::N),
-                input.consume_key(ctrl, egui::Key::B),
-                input.consume_key(ctrl, egui::Key::I),
-                input.consume_key(ctrl, egui::Key::J),
-                input.consume_key(ctrl, egui::Key::F1),
-                input.consume_key(ctrl, egui::Key::Comma),
-                input.consume_key(ctrl, egui::Key::R),
-                input.consume_key(egui::Modifiers::SHIFT, egui::Key::F5),
-                input.consume_key(egui::Modifiers::NONE, egui::Key::F5),
-            ]
+        // Con un menú contextual abierto, Escape y el resto de teclas los
+        // gestiona egui; no deben disparar acciones de fondo.
+        if ctx.any_popup_open() {
+            return;
+        }
+        let fired = ctx.input_mut(|input| {
+            let mut fired = Vec::new();
+            for spec in SHORTCUTS {
+                let mut pressed = false;
+                for binding in spec.bindings {
+                    if input.consume_shortcut(binding) {
+                        pressed = true;
+                    }
+                }
+                if pressed {
+                    fired.push(spec.action);
+                }
+            }
+            fired
         });
-        if pressed[0] {
-            self.view = View::Welcome;
+        for action in fired {
+            self.apply_shortcut(action);
         }
-        if pressed[1] {
-            self.new_lab_name.clear();
-            self.show_new_lab = true;
+    }
+
+    fn apply_shortcut(&mut self, action: ShortcutAction) {
+        let has_lab = self.current_lab.is_some();
+        match action {
+            ShortcutAction::Home => self.view = View::Welcome,
+            ShortcutAction::NewLab => {
+                self.new_lab_name.clear();
+                self.show_new_lab = true;
+            }
+            ShortcutAction::ToggleExplorer => self.explorer_visible = !self.explorer_visible,
+            ShortcutAction::ToggleInspector => self.inspector_visible = !self.inspector_visible,
+            ShortcutAction::ToggleDrawer => {
+                self.bottom_drawer_visible = !self.bottom_drawer_visible
+            }
+            ShortcutAction::ToggleRibbon => self.ribbon_collapsed = !self.ribbon_collapsed,
+            ShortcutAction::Settings => self.view = View::Settings,
+            ShortcutAction::Resources => self.view = View::Resources,
+            ShortcutAction::Search => match self.view {
+                View::Resources => self.focus_resource_search = true,
+                View::Welcome => self.focus_welcome_filter = true,
+                _ => {
+                    self.view = View::Resources;
+                    self.focus_resource_search = true;
+                }
+            },
+            ShortcutAction::PreviousDocument => {
+                if let Some(view) = View::cycle_document(self.view, has_lab, true) {
+                    self.view = view;
+                }
+            }
+            ShortcutAction::NextDocument => {
+                if let Some(view) = View::cycle_document(self.view, has_lab, false) {
+                    self.view = view;
+                }
+            }
+            ShortcutAction::Document(number) => {
+                if let Some(view) = View::from_document_number(number) {
+                    if view.is_available(has_lab) {
+                        self.view = view;
+                    }
+                }
+            }
+            ShortcutAction::StartAll => self.run_all_vms("start"),
+            ShortcutAction::StopAll => self.run_all_vms("stop"),
+            ShortcutAction::ZoomIn => self.zoom_active_canvas(1.15, false),
+            ShortcutAction::ZoomOut => self.zoom_active_canvas(0.85, false),
+            ShortcutAction::ZoomReset => self.zoom_active_canvas(1.0, true),
+            ShortcutAction::Delete => self.delete_selected(),
+            ShortcutAction::Rename => self.rename_selected_resource(),
+            ShortcutAction::Cancel => self.cancel_selection_or_help(),
         }
-        if pressed[2] {
-            self.explorer_visible = !self.explorer_visible;
+    }
+
+    /// Aplica zoom (o lo restablece con paneo a cero) al lienzo visible:
+    /// topología lógica o «Bajo el capó» cuando el cajón está en esa pestaña.
+    fn zoom_active_canvas(&mut self, factor: f32, reset: bool) {
+        let hood_active = self.bottom_drawer_visible
+            && self.drawer_tab == DrawerTab::Hood
+            && self.view != View::Resources
+            && self.current_lab.is_some();
+        if self.view == View::Topology && self.current_lab.is_some() {
+            if reset {
+                self.topo_zoom = 1.0;
+                self.topo_pan = egui::Vec2::ZERO;
+            } else {
+                self.topo_zoom = (self.topo_zoom * factor).clamp(0.4, 2.4);
+            }
+        } else if hood_active {
+            if reset {
+                self.hood_zoom = 1.0;
+                self.hood_pan = egui::Vec2::ZERO;
+            } else {
+                self.hood_zoom = (self.hood_zoom * factor).clamp(0.35, 2.4);
+            }
         }
-        if pressed[3] {
-            self.inspector_visible = !self.inspector_visible;
+    }
+
+    fn cancel_selection_or_help(&mut self) {
+        if self.show_shortcuts {
+            self.show_shortcuts = false;
+            return;
         }
-        if pressed[4] {
-            self.bottom_drawer_visible = !self.bottom_drawer_visible;
+        if self.show_about {
+            self.show_about = false;
+            return;
         }
-        if pressed[5] {
-            self.ribbon_collapsed = !self.ribbon_collapsed;
+        if self.port_pick.take().is_some() {
+            return;
         }
-        if pressed[6] {
-            self.view = View::Settings;
+        let had_selection = self.selected_node.take().is_some()
+            | self.selected_cable.take().is_some()
+            | self.hood_selected.take().is_some()
+            | self.resource_selected.take().is_some();
+        self.topology_context = None;
+        if had_selection {
+            self.drag_node = None;
+            self.hood_drag = None;
+            return;
         }
-        if pressed[7] {
-            self.view = View::Resources;
+        if matches!(self.view, View::Settings | View::Plugins) {
+            self.view = if self.current_lab.is_some() {
+                View::Topology
+            } else {
+                View::Welcome
+            };
         }
-        if pressed[8] {
-            self.run_all_vms("stop");
-        } else if pressed[9] {
-            self.run_all_vms("start");
+    }
+
+    /// Supr: elimina la selección contextual activa pidiendo confirmación
+    /// (nunca actúa mientras se escribe en un campo o terminal).
+    fn delete_selected(&mut self) {
+        if self.view == View::Resources {
+            let Some(path) = self.resource_selected.clone() else {
+                return;
+            };
+            let Some(listing) = self.resource_listing.clone() else {
+                return;
+            };
+            let Some(entry) = listing.entries.iter().find(|e| e.path == path).cloned() else {
+                return;
+            };
+            if crate::native::views::is_protected_resource_path(&entry.path) {
+                self.toast(
+                    "Las carpetas base de la biblioteca están protegidas y no se pueden eliminar",
+                    true,
+                );
+                return;
+            }
+            self.confirm_action(ConfirmAction::DeleteResource {
+                path: entry.path,
+                name: entry.name,
+                is_dir: entry.kind == crate::resources::ResourceKind::Dir,
+            });
+            return;
         }
+        if self.view == View::Topology {
+            if let Some(lab_id) = self.current_lab.clone() {
+                if let Some(node_id) = self.selected_node.clone() {
+                    if let Some(node) = self
+                        .lab_state
+                        .as_ref()
+                        .and_then(|lab| lab.logical.nodes.iter().find(|n| n.id == node_id))
+                    {
+                        let name = node.name.clone();
+                        self.confirm_action(ConfirmAction::DeleteNode {
+                            lab: lab_id,
+                            node: node_id,
+                            name,
+                        });
+                        return;
+                    }
+                }
+                if let Some(cable_id) = self.selected_cable.clone() {
+                    self.confirm_action(ConfirmAction::DisconnectCable {
+                        lab: lab_id,
+                        cable: cable_id,
+                    });
+                    return;
+                }
+            }
+        }
+        if self.bottom_drawer_visible && self.drawer_tab == DrawerTab::Hood {
+            let Some((kind, name)) = self.hood_selected.clone() else {
+                return;
+            };
+            let Some(lab_id) = self.current_lab.clone() else {
+                return;
+            };
+            let Some(lab) = self.lab_state.as_ref() else {
+                return;
+            };
+            match kind.as_str() {
+                "vm" => {
+                    if lab.vms.iter().any(|vm| vm.name == name) {
+                        self.confirm_action(ConfirmAction::DeleteVm { lab: lab_id, name });
+                    }
+                }
+                "bridge" => {
+                    if let Some(bridge) = lab.bridges.iter().find(|b| b.name == name) {
+                        if bridge.ports.is_empty() {
+                            self.confirm_action(ConfirmAction::DeleteBridge { lab: lab_id, name });
+                        } else {
+                            self.toast(
+                                "Un bridge con puertos no se puede eliminar; quita antes sus conexiones",
+                                true,
+                            );
+                        }
+                    }
+                }
+                "iface" => {
+                    if let Some(iface) = lab.interfaces.iter().find(|i| i.name == name) {
+                        if matches!(iface.kind.as_str(), "veth" | "vlan") {
+                            self.confirm_action(ConfirmAction::DeleteLink { lab: lab_id, name });
+                        } else {
+                            self.toast(
+                                "Esta interfaz no se puede eliminar desde la interfaz",
+                                true,
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn rename_selected_resource(&mut self) {
+        if self.view != View::Resources {
+            return;
+        }
+        let Some(path) = self.resource_selected.clone() else {
+            return;
+        };
+        let Some(listing) = self.resource_listing.clone() else {
+            return;
+        };
+        let Some(entry) = listing.entries.iter().find(|e| e.path == path) else {
+            return;
+        };
+        if crate::native::views::is_protected_resource_path(&entry.path) {
+            self.toast(
+                "Las carpetas base de la biblioteca están protegidas y no se pueden renombrar",
+                true,
+            );
+            return;
+        }
+        self.resource_rename = Some((entry.path.clone(), entry.name.clone()));
     }
 
     fn show_help_windows(&mut self, ctx: &egui::Context) {
@@ -153,20 +576,9 @@ impl NativeApp {
                         .num_columns(2)
                         .spacing([20.0, 6.0])
                         .show(ui, |ui| {
-                            for (key, label) in [
-                                ("Ctrl+H", "Pantalla de inicio"),
-                                ("Ctrl+N", "Nuevo laboratorio"),
-                                ("Ctrl+B", "Mostrar/ocultar explorador"),
-                                ("Ctrl+I", "Mostrar/ocultar inspector"),
-                                ("Ctrl+J", "Mostrar/ocultar cajón inferior"),
-                                ("Ctrl+F1", "Colapsar/expandir ribbon"),
-                                ("Ctrl+,", "Ajustes"),
-                                ("Ctrl+R", "Recursos"),
-                                ("F5", "Iniciar todas las VMs"),
-                                ("Shift+F5", "Detener todas las VMs"),
-                            ] {
-                                ui.monospace(key);
-                                ui.label(label);
+                            for spec in SHORTCUTS {
+                                ui.monospace(spec.keys);
+                                ui.label(spec.label);
                                 ui.end_row();
                             }
                         });
@@ -186,6 +598,79 @@ impl NativeApp {
                     ));
                     ui.label("Laboratorios de red aislados con namespaces y QEMU/KVM.");
                 });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn atajos_globales_tienen_texto_accion_y_enlaces_unicos() {
+        let mut actions = HashSet::new();
+        let mut bindings = HashSet::new();
+        for spec in SHORTCUTS {
+            assert!(!spec.keys.trim().is_empty(), "atajo sin teclas");
+            assert!(!spec.label.trim().is_empty(), "atajo sin etiqueta");
+            assert!(
+                actions.insert(spec.action),
+                "acción duplicada: {:?}",
+                spec.action
+            );
+            assert!(!spec.bindings.is_empty(), "atajo sin enlace: {}", spec.keys);
+            for binding in spec.bindings {
+                assert!(
+                    bindings.insert(*binding),
+                    "teclas duplicadas entre atajos: {:?}",
+                    binding
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn atajos_de_documento_cubren_las_cinco_pestanas() {
+        let mut numbers: Vec<usize> = SHORTCUTS
+            .iter()
+            .filter_map(|spec| match spec.action {
+                ShortcutAction::Document(number) => Some(number),
+                _ => None,
+            })
+            .collect();
+        numbers.sort_unstable();
+        assert_eq!(numbers, vec![1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn shift_f5_se_consume_antes_que_f5() {
+        let index_of = |action: ShortcutAction| {
+            SHORTCUTS
+                .iter()
+                .position(|spec| spec.action == action)
+                .expect("atajo presente")
+        };
+        assert!(index_of(ShortcutAction::StopAll) < index_of(ShortcutAction::StartAll));
+    }
+
+    #[test]
+    fn atajos_contextuales_estan_presentes() {
+        for action in [
+            ShortcutAction::Cancel,
+            ShortcutAction::Delete,
+            ShortcutAction::Rename,
+            ShortcutAction::Search,
+            ShortcutAction::PreviousDocument,
+            ShortcutAction::NextDocument,
+            ShortcutAction::ZoomIn,
+            ShortcutAction::ZoomOut,
+            ShortcutAction::ZoomReset,
+        ] {
+            assert!(
+                SHORTCUTS.iter().any(|spec| spec.action == action),
+                "falta el atajo {action:?}"
+            );
         }
     }
 }

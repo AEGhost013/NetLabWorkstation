@@ -18,10 +18,11 @@ alcance salvo autorización explícita de uplink.
 - Terminal nativo con emulador VT/ANSI, consola serial por VM y pantalla VNC/RFB; subida
   de ISOs y backup/restauración de discos qcow2.
 - **Explorador de recursos** en la biblioteca única `<home>/recursos` (`isos/`,
-  `discos/`, `topologias/`): árbol de carpetas, migas, búsqueda, orden por columnas,
-  nueva carpeta, renombrar, mover/copiar, eliminar con confirmación, subir/descargar,
-  arrastrar y soltar archivos, exportar/importar topologías JSON como laboratorios y
-  acciones de dominio sobre ISOs y discos qcow2 de las VMs.
+  `discos/`, `topologias/`): árbol de carpetas, navegación en migas, búsqueda y orden
+  en el ribbon contextual, cuadrícula responsive de tarjetas con icono grande, panel
+  de detalles, nueva carpeta, renombrar, mover/copiar, eliminar con confirmación,
+  subir/descargar, arrastrar y soltar archivos, exportar/importar topologías JSON como
+  laboratorios y acciones de dominio sobre ISOs y discos qcow2 de las VMs.
 - Cloud-init (NoCloud), plantillas de VM, instantáneas de VM (QMP) y de topología.
 - **Plugins de integración** locales con manifiesto (`plugin.json`), ejecuciones con
   salida y cancelación, y vista propia; incluye el plugin de prueba **Wireshark**.
@@ -60,12 +61,42 @@ El README es la guía rápida. El detalle de cada subsistema está en [`docs/`](
   `iptables` para el NAT opcional.
 - Opcional (plugin Wireshark): `tcpdump`, `nsenter`, `python3`, `ip` y `wireshark`.
 - Gráficos para el frontend nativo (`DISPLAY` o `WAYLAND_DISPLAY`, X11/Wayland/EGL).
+- Rust estable y Cargo (edition 2021), más un enlazador/C instalado
+  (por ejemplo `build-essential` y `pkg-config` en Debian/Ubuntu).
 
 Comprueba todo con:
 
 ```bash
 cargo run --release -- preflight
 ```
+
+## Compilación y ejecución
+
+Desde la raíz del repositorio:
+
+```bash
+# 1. Comprobar el entorno (no modifica el sistema)
+cargo run --release -- preflight
+
+# 2. Compilar el binario de release (incluye el backend, la GUI nativa y los assets embebidos)
+cargo build --release
+
+# 3. Ejecutar el frontend nativo principal con backend embebido y estado aislado
+NETLAB_HOME=/tmp/opencode/netlab-dev ./target/release/netlab-workstation gui --port 8787
+```
+
+También se puede compilar y ejecutar en un solo paso:
+
+```bash
+NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- gui --port 8787
+```
+
+> **Importante tras cambiar código:** `src/native/` (GUI), `assets/` y el backend
+> se compilan dentro del binario. Cierra cualquier instancia abierta, vuelve a
+> ejecutar `cargo build --release` (o `cargo run --release`) y lanza el binario
+> recién compilado. Si usas una instalación previa en `/usr/local/bin/netlab-workstation`,
+> esa copia no se actualiza sola: vuelve a ejecutar `sudo ./install.sh` o lanza
+> directamente `./target/release/netlab-workstation`.
 
 ## Uso rápido (desarrollo)
 
@@ -119,14 +150,24 @@ partir de las VMs y los bridges existentes.
    nodos, se hace zoom/paneo y se guarda la disposición en el servidor
    (`POST /api/labs/{id}/layout`); ⟲ restablece la disposición de la vista activa.
 7. **Red**: bridges, veth, VLAN 802.1Q y uplink autorizado L2/L3.
-8. **Recursos**: explorador clásico de la biblioteca local (`Ctrl+R`). Navega con el
-   árbol y las migas, busca y ordena por columnas, crea carpetas, renombra, mueve,
-   copia, elimina con confirmación, sube archivos (o los arrastra y suelta sobre la
-   vista) y los descarga. Desde el panel de detalles abre el gestor del sistema, asigna
-   una ISO o crea una VM desde ISO/qcow2, instala un disco qcow2 en una VM detenida,
-   exporta la topología del laboratorio activo e importa una topología JSON como
-   laboratorio nuevo.
+8. **Recursos**: explorador clásico de la biblioteca local (`Ctrl+R`). Oculta los
+   paneles laterales del laboratorio para ocupar todo el ancho, con árbol de carpetas a
+   la izquierda y detalles a la derecha; la navegación (subir, migas, actualizar),
+   búsqueda, orden (Nombre/Tamaño/Modificado) y acciones (nueva carpeta, subir archivo,
+   exportar lab) viven en la pestaña contextual **Recursos** del ribbon. El centro es
+   una cuadrícula responsive de tarjetas con icono grande y nombre; un clic selecciona,
+   doble clic abre carpetas y el panel derecho permite renombrar, mover, copiar,
+   eliminar con confirmación, descargar, abrir en el gestor del sistema y ejecutar
+   acciones de dominio sobre ISOs, discos qcow2 y topologías JSON. También admite
+   arrastrar y soltar archivos para subirlos.
 9. **Ajustes**: preflight del entorno, rutas del workspace y conexión local.
+
+El cliente nativo añade **menús contextuales con clic derecho** en Topología (nodos,
+cables y lienzo vacío), Bajo el capó, Máquinas, Red y Recursos, reutilizando las mismas
+acciones y confirmaciones que los botones. Los atajos globales (`Ctrl+F` búsqueda,
+`Ctrl+1..5` y `Ctrl+RePág/AvPág` documentos, `Ctrl++/-/0` zoom, `Supr` eliminar con
+confirmación, `F2` renombrar recurso y `Esc` cancelar/deseleccionar) se documentan en
+Ayuda → Atajos de teclado y en [`docs/07-frontend.md`](docs/07-frontend.md).
 
 La UI web legacy es adaptable (cajón lateral en pantallas estrechas, modales con foco
 atrapado y cierre con Escape, `prefers-reduced-motion`). El detalle de vistas y
@@ -167,8 +208,10 @@ Detalle de red, nodos y persistencia: [`docs/06-supervisor-red.md`](docs/06-supe
   `<home>/settings.json` (`recent_isos`).
 - El modal de VM permite elegir ISO o escribir una ruta absoluta. Los archivos se suben
   en streaming a la biblioteca (`POST /api/resources/upload`, `.iso`/`.img`/`.qcow2`/
-  `.json`, firma `QFI\xfb` en qcow2, sin sobrescribir salvo `overwrite=true`); desde
-  *Recursos* pueden descargarse, abrirse en el gestor del sistema o usarse en VMs.
+  `.json`, firma `QFI\xfb` en qcow2, sin sobrescribir salvo `overwrite=true`); si la
+  carpeta actual no corresponde a la categoría del archivo, se guarda automáticamente
+  en la raíz de su categoría (`isos/`, `discos/` o `topologias/`). Desde *Recursos*
+  pueden descargarse, abrirse en el gestor del sistema o usarse en VMs.
 - Las topologías se exportan a `topologias/<nombre>.json` e importan como laboratorio
   nuevo desde *Recursos*; el JSON también se puede descargar a una ruta local.
 - **Cloud-init estándar (Debian/Ubuntu)**: seed NoCloud `cidata` con `xorriso` y

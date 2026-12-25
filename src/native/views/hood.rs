@@ -140,11 +140,40 @@ fn base_hood_positions(lab: &LabState, extra: &[&Iface]) -> HashMap<String, Pos2
     pos
 }
 
+#[derive(Clone)]
 struct Hit {
     kind: &'static str,
     name: String,
     half_w: f32,
     half_h: f32,
+}
+
+/// Busca qué elemento del hood está bajo `ptr`, dando prioridad a los que se
+/// dibujan encima (interfaces, luego VMs y por último bridges).
+fn hit_hood_at(
+    rect: Rect,
+    pan: Vec2,
+    zoom: f32,
+    worlds: &HashMap<String, Pos2>,
+    hits: &[Hit],
+    ptr: Pos2,
+) -> Option<Hit> {
+    let world = screen_to_world(rect, pan, zoom, ptr);
+    let pad = 8.0 / zoom;
+    for hit in hits.iter().rev() {
+        let key = format!("{}:{}", hit.kind, hit.name);
+        let Some(pos) = worlds.get(&key).copied() else {
+            continue;
+        };
+        let r = Rect::from_center_size(
+            pos,
+            Vec2::new((hit.half_w + pad) * 2.0, (hit.half_h + pad) * 2.0),
+        );
+        if r.contains(world) {
+            return Some(hit.clone());
+        }
+    }
+    None
 }
 
 impl NativeApp {
@@ -174,30 +203,18 @@ impl NativeApp {
                 self.vlan_id = 10;
                 self.show_new_vlan = true;
             }
-            if ui.button("−").on_hover_text("Alejar").clicked() {
+            if ui.button("−").on_hover_text("Alejar (Ctrl+-)").clicked() {
                 self.hood_zoom = (self.hood_zoom * 0.85).max(0.35);
             }
-            if ui.button("+").on_hover_text("Acercar").clicked() {
+            if ui.button("+").on_hover_text("Acercar (Ctrl++)").clicked() {
                 self.hood_zoom = (self.hood_zoom * 1.15).min(2.4);
             }
-            if ui.button("Centrar").clicked() {
+            if ui.button("Centrar").on_hover_text("Centrar vista (Ctrl+0)").clicked() {
                 self.hood_zoom = 1.0;
                 self.hood_pan = Vec2::ZERO;
             }
             if ui.button("Restablecer disposición").clicked() {
-                self.hood_positions.clear();
-                self.hood_zoom = 1.0;
-                self.hood_pan = Vec2::ZERO;
-                if let Some(state) = &mut self.lab_state {
-                    state.logical.hood_positions.clear();
-                }
-                if let Some(lab_id) = self.current_lab.clone() {
-                    let empty: HashMap<String, Position> = HashMap::new();
-                    self.spawn_action("", move |c| {
-                        c.set_layout(&lab_id, "hood", &empty)?;
-                        Ok(String::new())
-                    });
-                }
+                self.reset_hood_layout();
             }
             ui.label(
                 egui::RichText::new(
@@ -251,7 +268,6 @@ impl NativeApp {
 
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let primary_pressed = ui.input(|i| i.pointer.primary_pressed());
-        let primary_down = ui.input(|i| i.pointer.primary_down());
         let primary_released = ui.input(|i| i.pointer.primary_released());
 
         // Lista de elementos con tamaño para hit-testing (el último dibujado
@@ -285,30 +301,10 @@ impl NativeApp {
         if primary_pressed {
             if let Some(ptr) = pointer {
                 if rect.contains(ptr) {
-                    let world = screen_to_world(rect, pan, zoom, ptr);
-                    let pad = 8.0 / zoom;
-                    let mut picked: Option<Hit> = None;
-                    for hit in hits.iter().rev() {
-                        let key = format!("{}:{}", hit.kind, hit.name);
-                        let Some(pos) = worlds.get(&key).copied() else {
-                            continue;
-                        };
-                        let r = Rect::from_center_size(
-                            pos,
-                            Vec2::new((hit.half_w + pad) * 2.0, (hit.half_h + pad) * 2.0),
-                        );
-                        if r.contains(world) {
-                            picked = Some(Hit {
-                                kind: hit.kind,
-                                name: hit.name.clone(),
-                                half_w: hit.half_w,
-                                half_h: hit.half_h,
-                            });
-                            break;
-                        }
-                    }
+                    let picked = hit_hood_at(rect, pan, zoom, &worlds, &hits, ptr);
                     if let Some(hit) = picked {
                         let key = format!("{}:{}", hit.kind, hit.name);
+                        let world = screen_to_world(rect, pan, zoom, ptr);
                         self.hood_selected = Some((hit.kind.to_string(), hit.name.clone()));
                         self.selected_node = None;
                         self.selected_cable = None;
@@ -324,18 +320,44 @@ impl NativeApp {
             }
         }
 
-        if primary_down {
-            if let (Some((key, offset)), Some(ptr)) = (self.hood_drag.clone(), pointer) {
-                if rect.contains(ptr) {
-                    let world = screen_to_world(rect, pan, zoom, ptr);
-                    let new_pos = world - offset;
-                    if let Some(old) = worlds.get(&key).copied() {
-                        if (old - new_pos).length() > 1.5 {
-                            self.hood_drag_moved = true;
-                        }
+        // Clic derecho: selecciona el elemento bajo el puntero (o limpia la
+        // selección sobre el fondo) antes de abrir el menú contextual.
+        if response.secondary_clicked() {
+            if let Some(ptr) = pointer.filter(|ptr| rect.contains(*ptr)) {
+                match hit_hood_at(rect, pan, zoom, &worlds, &hits, ptr) {
+                    Some(hit) => {
+                        self.hood_selected = Some((hit.kind.to_string(), hit.name));
+                        self.selected_node = None;
+                        self.selected_cable = None;
+                        self.hood_drag = None;
                     }
-                    worlds.insert(key, new_pos);
+                    None => {
+                        self.hood_selected = None;
+                    }
                 }
+            }
+        }
+
+        // Aplicar el arrastre también en el frame de soltar: `primary_down`
+        // ya es false pero `primary_released` es true.
+        if let (Some((key, offset)), Some(ptr)) = (self.hood_drag.clone(), pointer) {
+            let world = screen_to_world(rect, pan, zoom, ptr);
+            let new_pos = world - offset;
+            if let Some(old) = worlds.get(&key).copied() {
+                if (old - new_pos).length() > 1.5 {
+                    self.hood_drag_moved = true;
+                }
+            }
+            worlds.insert(key.clone(), new_pos);
+            // Conservar la última posición aunque el puntero se suelte fuera.
+            if self.hood_drag_moved {
+                self.hood_positions.insert(
+                    key,
+                    Position {
+                        x: new_pos.x as f64,
+                        y: new_pos.y as f64,
+                    },
+                );
             }
         }
 
@@ -381,6 +403,98 @@ impl NativeApp {
             }
         }
         self.paint_hood(ui, rect, &lab, &extra, &draw_worlds, pan, zoom);
+        response.context_menu(|ui| self.hood_context_menu(ui, &lab));
+    }
+
+    fn reset_hood_layout(&mut self) {
+        self.hood_positions.clear();
+        self.hood_zoom = 1.0;
+        self.hood_pan = Vec2::ZERO;
+        if let Some(state) = &mut self.lab_state {
+            state.logical.hood_positions.clear();
+        }
+        if let Some(lab_id) = self.current_lab.clone() {
+            let empty: HashMap<String, Position> = HashMap::new();
+            self.spawn_action("", move |c| {
+                c.set_layout(&lab_id, "hood", &empty)?;
+                Ok(String::new())
+            });
+        }
+    }
+
+    /// Menú contextual de «Bajo el capó»: VM, bridge, interfaz o fondo.
+    fn hood_context_menu(&mut self, ui: &mut egui::Ui, lab: &LabState) {
+        if let Some((kind, name)) = self.hood_selected.clone() {
+            match kind.as_str() {
+                "vm" => {
+                    if let Some(vm) = lab.vms.iter().find(|vm| vm.name == name).cloned() {
+                        self.vm_context_menu(ui, &vm, true);
+                    }
+                }
+                "bridge" => self.bridge_context_menu(ui, &name),
+                "iface" => {
+                    if let Some(iface) = lab
+                        .interfaces
+                        .iter()
+                        .find(|iface| iface.name == name)
+                        .cloned()
+                    {
+                        self.iface_context_menu(ui, &iface);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        if menu_item(
+            ui,
+            egui_phosphor::regular::BRIDGE,
+            "Nuevo bridge…",
+            None,
+            true,
+        ) {
+            self.bridge_name.clear();
+            self.show_new_bridge = true;
+            ui.close();
+        }
+        if menu_item(ui, egui_phosphor::regular::LINK, "Nuevo veth…", None, true) {
+            self.link_name.clear();
+            self.link_peer.clear();
+            self.show_new_link = true;
+            ui.close();
+        }
+        if menu_item(ui, egui_phosphor::regular::TAG, "Nueva VLAN…", None, true) {
+            self.vlan_parent = lab
+                .interfaces
+                .first()
+                .map(|iface| iface.name.clone())
+                .unwrap_or_default();
+            self.vlan_id = 10;
+            self.show_new_vlan = true;
+            ui.close();
+        }
+        ui.separator();
+        if menu_item(
+            ui,
+            egui_phosphor::regular::CROSSHAIR,
+            "Centrar vista",
+            Some("Ctrl+0"),
+            true,
+        ) {
+            self.hood_zoom = 1.0;
+            self.hood_pan = Vec2::ZERO;
+            ui.close();
+        }
+        if menu_item(
+            ui,
+            egui_phosphor::regular::ARROWS_CLOCKWISE,
+            "Restablecer disposición",
+            None,
+            true,
+        ) {
+            self.reset_hood_layout();
+            ui.close();
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

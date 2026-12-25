@@ -5,6 +5,11 @@ use eframe::egui;
 use std::time::{Duration, Instant};
 
 impl eframe::App for NativeApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.close_all_windows();
+        self.flush_window_prefs();
+    }
+
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root_ui.ctx().clone();
         while let Ok(msg) = self.rx.try_recv() {
@@ -27,8 +32,10 @@ impl eframe::App for NativeApp {
             .retain(|toast| toast.at.elapsed() < Duration::from_secs(5));
 
         self.show_shell(root_ui, &ctx);
+        self.show_terminal_windows(&ctx);
         self.show_dialogs(&ctx);
         self.show_toasts(&ctx);
+        self.save_window_prefs_if_due(now);
 
         if !self.toasts.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -50,6 +57,14 @@ impl eframe::App for NativeApp {
             if term.alive.load(std::sync::atomic::Ordering::Relaxed) {
                 ctx.request_repaint_after(Duration::from_millis(150));
             }
+        }
+        if self.windows.iter().any(|win| match &win.content {
+            WindowContent::Serial(session) => {
+                session.alive.load(std::sync::atomic::Ordering::Relaxed)
+            }
+            WindowContent::Vnc(vnc) => vnc.alive.load(std::sync::atomic::Ordering::Relaxed),
+        }) {
+            ctx.request_repaint_after(Duration::from_millis(150));
         }
     }
 }

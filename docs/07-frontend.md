@@ -189,8 +189,9 @@ netlab-workstation gui --connect-only --port 8787
 - `app/`:
   - `mod.rs`: reexporta los tipos y helpers de estado, formato y tema.
   - `state.rs`: `NativeApp`, `View` (Inicio, documentos, Recursos y destinos temporales),
-    pestañas de ribbon/cajón, visibilidad de paneles, `Msg`, formularios, confirmaciones
-    y sesión de terminal/VNC; canal `mpsc` para resultados de tareas en hilos.
+    pestañas de ribbon/cajón, visibilidad de paneles, `Msg`, formularios, confirmaciones,
+    sesión de terminal del cajón, ventanas abiertas de consola serial/VNC y preferencias
+    de ventana; canal `mpsc` para resultados de tareas en hilos.
   - `tasks.rs`: lanzamiento de tareas en segundo plano y polling del estado cada 2 s,
     labs cada 5 s, jobs de plugins cada 1,2 s en la vista Plugins, refresco de
     listado/árbol de la biblioteca de recursos y acciones masivas sobre VMs con las
@@ -199,14 +200,21 @@ netlab-workstation gui --connect-only --port 8787
     confirmaciones y ejecución de acciones destructivas.
   - `format.rs`: etiquetas de estado/tipo/backend, tamaños, rutas, horas y recorte de
     etiquetas largas.
+  - `files.rs`: botones «Examinar…» con las ventanas nativas del sistema (`rfd`,
+    backend XDG Portal) para cargar archivos existentes o elegir destino de guardado,
+    con filtros por extensión y punto de partida derivado de la ruta escrita.
   - `theme.rs`: paleta Office 2013 Dark, tokens de espaciado/medidas, instalación de
-    `Visuals`/tipografía y helpers de botones de cabecera, ribbon, primario y peligro.
+    `Visuals`/tipografía y helpers de botones de cabecera, ribbon, primario, peligro y
+    filas de menú contextual (`menu_item`/`danger_menu_item`).
   - `ui.rs`: bucle `eframe::App`, toasts y apertura de formularios.
   - `shell.rs`: composición de la cabecera azul (título + pestañas), cuerpo del ribbon,
-    pestañas de documento, paneles, vista central y atajos globales.
-  - `menu_bar.rs`: barra de título con acciones rápidas/estado y menús «Archivo» y «Ayuda».
+    pestañas de documento, paneles, vista central y mapa único `SHORTCUTS` de atajos
+    globales que alimenta tanto el manejador como el diálogo «Atajos de teclado».
+  - `menu_bar.rs`: barra de título con acciones rápidas/estado y menús «Archivo»,
+    «Ventanas» (junto a Archivo) y «Ayuda».
   - `ribbon.rs`: pestañas del ribbon (Archivo, Inicio, Topología, Simulación, Diagnóstico,
-    Vista), cuerpo contextual con grupos e iconos grandes, y pestañas de documento.
+    Vista), cuerpo contextual con grupos e iconos grandes (incluido el grupo «Ventanas»
+    de la pestaña Vista) y pestañas de documento.
   - `welcome.rs`, `explorer.rs`, `inspector.rs`, `bottom_drawer.rs` y `status_bar.rs`:
     módulos de presentación de cada zona de la shell; Inicio consume la lista real y el
     preflight, y el Workspace solo inventaría el laboratorio seleccionado.
@@ -214,58 +222,122 @@ netlab-workstation gui --connect-only --port 8787
   zoom con rueda, paneo con botón central), arrastre de nodos con persistencia vía
   `POST /layout` (`view: "logical"`), clic en dos puertos para cablear y cables curvos
   anclados a sus puertos. El inspector muestra puertos, MAC/IP/direcciones, acciones
-  de VM (iniciar/detener/serial), configuración/shell del router netns, uplink y borrado;
-  el menú contextual del nodo reutiliza esas mismas acciones. El verde `#22c55e` se
+  de VM (iniciar/detener/serial/VNC/instantáneas/ISO), configuración/shell del router
+  netns, uplink y borrado; el menú contextual del lienzo (clic derecho) distingue nodo,
+  cable o fondo vacío y reutiliza esas mismas acciones con confirmación. El verde `#22c55e` se
   reserva a VMs/nodos en ejecución y enlaces activos; los tipos usan acentos neutros y
   las VMs detenidas se atenúan con `OFF`.
 - `views/`: un archivo por vista — `hood.rs` (vista «Bajo el capó»: bridges, VMs, taps,
   veth/VLAN, disposición automática o `hood_positions` con arrastre, zoom/paneo, guardado
   `POST /layout` `view: "hood"`, inspector con acciones de VM, NIC, master L2, backup de
-  disco y borrado), `machines.rs` (VM, snapshots, ISO, adjuntar NIC, VNC, subida/descarga
-  de disco qcow2, borrado con confirmación y opción de conservar disco), `network.rs`
-  (bridges, veth, VLAN, master L2, uplink autorizado), `terminal.rs` (shell del lab/host
-  con casilla de confirmación, routers, serial de VMs y pantalla VNC), `audit.rs`,
+  disco y borrado; menú contextual sobre VM, bridge, interfaz o fondo), `machines.rs`
+  (VM, snapshots, ISO, adjuntar NIC, VNC, subida/descarga de disco qcow2, borrado con
+  confirmación, opción de conservar disco y menú contextual de tarjeta),
+  `network.rs` (bridges, veth, VLAN, master L2, uplink autorizado y menús contextuales
+  de fila), `terminal.rs` (shell del lab/host
+  con casilla de confirmación y routers netns; las consolas seriales y pantallas VNC se
+  abren como ventanas), `audit.rs`,
   `plugins.rs` (objetivos, acciones, ejecuciones y cancelar), `resources.rs`
-  (explorador clásico de la biblioteca: árbol, migas, búsqueda, orden, tabla y panel de
-  detalles/acciones), `settings.rs` (preflight y datos de ajustes) y `views/mod.rs`
+  (explorador clásico de la biblioteca: árbol lateral, cuadrícula responsive de
+  tarjetas, panel de detalles/acciones y ribbon contextual con navegación, filtrado y
+  acciones), `settings.rs` (preflight y datos de ajustes) y `views/mod.rs`
   (helper de estado de carga compartido).
-- `dialogs/`: `lab.rs` (alta de laboratorio), `vm.rs` (VM, instantáneas e ISO),
+- `dialogs/`: `lab.rs` (alta de laboratorio), `vm.rs` (VM, instantáneas e ISO; los
+  campos de ISO e imagen qcow2, la edición de ISO y la subida/descarga de discos en
+  `views/machines.rs` usan el selector nativo «Examinar…»),
   `node.rs` (nodo lógico y router netns), `network.rs` (uplink y primitivas L2),
   `topology.rs` (instantáneas de topología: guardar y restaurar como lab nuevo),
-  `resources.rs` (nueva carpeta, renombrar, mover/copiar, subir, descargar, exportar lab,
-  importar topología, asignar ISO/instalar disco en VM y abrir en gestor del sistema),
+  `resources.rs` (nueva carpeta, renombrar, mover/copiar, subir con selector nativo de
+  archivo, descargar con selector nativo de guardado, exportar lab, importar topología,
+  asignar ISO/instalar disco en VM y abrir en gestor del sistema),
   `confirm.rs` (`egui::Modal` de confirmación de acciones destructivas), helpers comunes
   en `mod.rs` (`Escape` uniforme y pie de acciones primario/secundario) y `forms.rs`
   (builders puros de `VmSpec`/`NodeCreateRequest` con tests unitarios).
 - `terminal.rs`: WebSocket cliente con `tungstenite`, tiempo de lectura corto y hilo
-  dedicado; alimenta bytes (UTF-8 troceado incluido) a `term_emu.rs`, que mantiene
-  rejilla, cursor visible, pantalla alternativa, región de scroll, SGR 16/256/true color
-  y secuencias CSI habituales. El teclado se reenvía directo al PTY (texto, flechas,
-  Tab, Enter, Backspace, Supr, Home/End, F1–F12, Ctrl+tecla y Alt) con foco al hacer clic
-  en la pantalla; botones rápidos Ctrl+C/D/L, Tab y Esc.
+  dedicado (`connect_terminal`); alimenta bytes (UTF-8 troceado incluido) a `term_emu.rs`,
+  que mantiene rejilla, cursor visible, pantalla alternativa, región de scroll, SGR
+  16/256/true color y secuencias CSI habituales. `draw_terminal_session` dibuja tanto los
+  shells del cajón inferior (lab/host/router) como las ventanas de consola serial. El
+  teclado se reenvía directo al PTY sin depender de los botones: texto, flechas, Tab,
+  Shift+Tab (backtab), Enter, Backspace, Supr, Home/End, F1–F12, Ctrl+tecla (incluidos
+  `^@`, `^[`, `^\`, `^]`, `^^`, `^_` y Ctrl+Retroceso), Alt+tecla y combinaciones con
+  Shift/Alt/Ctrl en flechas, navegación y funciones (parámetros xterm); `Copy`/`Cut`
+  del backend de ventana se traducen a Ctrl+C/Ctrl+X, Ctrl+V pega y AltGr escribe
+  caracteres. La sesión toma el foco al abrirse y al pulsar un botón rápido
+  (Ctrl+C/D/L, Tab y Esc) vuelve a enfocar la pantalla; hacer clic en ella también
+  la enfoca.
 - `vnc.rs`: cliente RFB 3.8 mínimo sobre el WebSocket `/ws/labs/{id}/vms/{name}/vnc`
-  con codificación `Raw`, formato de píxel BGRX de 32 bits y textura egui; reenvía ratón
-  (botones, rueda) y teclado (keysyms X11, modificadores y pegado). Sustituye a noVNC en
-  la ventana nativa.
+  con codificación `Raw`, formato de píxel BGRX de 32 bits y textura egui
+  (`connect_vnc`/`draw_vnc_session`); reenvía ratón (botones, rueda) y teclado (keysyms
+  X11, modificadores y pegado). Sustituye a noVNC en la ventana nativa.
+- `window_layout.rs`: cálculos puros de geometrías y plantillas de disposición
+  (mosaico/cuadrícula, columnas, filas y cascada), ajuste al espacio de trabajo y
+  persistencia atómica en `<home>/native-windows.json` (modo de ventana, últimas
+  geometrías por clave y disposición personalizada guardada), con tests unitarios.
+- `windows.rs`: apertura, foco, cierre y dibujo de las ventanas de consola serial y VNC
+  en modo flotante integrado (`egui::Window`) o nativo del SO (`show_viewport_immediate`
+  con `ViewportBuilder`/`ViewportCommand`) y acciones de plantillas/guardado/aplicación
+  de disposición usadas por el menú y el ribbon.
 - `mod.rs`: detección de backend existente, arranque embebido, bucle `eframe::run_native`
-  y registro de `term_emu`/`vnc`.
+  y registro de `term_emu`, `vnc`, `window_layout` y `windows`.
+
+#### Menús contextuales y atajos de teclado (frontend nativo)
+
+- **Clic derecho**: abre menús contextuales con las mismas acciones y confirmaciones
+  que los botones visibles. Cada acción destructiva sigue pasando por `ConfirmAction` y
+  `ConfirmDialog` (`Supr` muestra el atajo en la fila).
+  - **Topología**: nodo (inspeccionar; en VM iniciar/detener/forzar, serial, VNC,
+    instantáneas, ISO; en router netns terminal y configuración; eliminar nodo), cable
+    (desconectar con confirmación) y lienzo vacío (nuevo nodo, bridge, veth, VLAN y
+    centrar).
+  - **Bajo el capó**: VM, bridge, interfaz (aplicar/quitar master y eliminar veth/VLAN)
+    y fondo (crear bridge/veth/VLAN, centrar y restablecer disposición).
+  - **Máquinas**: tarjeta de VM (arrancar/detener/forzar, consola serial, VNC,
+    instantáneas, cambiar ISO y eliminar con confirmación).
+  - **Red**: fila de bridge (eliminar) y de interfaz (aplicar/quitar master y eliminar
+    veth/VLAN); loopback no ofrece acciones destructivas.
+  - **Recursos**: tarjetas y nodos del árbol (abrir carpeta, descargar, acciones de
+    ISO/disco/topología, abrir en el gestor, renombrar con `F2`, mover/copiar y eliminar
+    con confirmación); las carpetas base `isos/`, `discos/` y `topologias/` quedan
+    protegidas y el menú solo informa de ello.
+- **Atajos globales** (`SHORTCUTS` en `app/shell.rs`, única fuente para el manejador y
+  el diálogo «Atajos de teclado»): `Ctrl+H` Inicio, `Ctrl+N` nuevo laboratorio,
+  `Ctrl+B`/`Ctrl+I`/`Ctrl+J` explorador/inspector/cajón, `Ctrl+F1` ribbon, `Ctrl+,`
+  Ajustes, `Ctrl+R` Recursos, `Ctrl+F` enfocar búsqueda de Recursos o Inicio,
+  `Ctrl+RePág`/`Ctrl+AvPág` documento anterior/siguiente, `Ctrl+1..5` documento directo,
+  `F5`/`Shift+F5` iniciar/detener todas las VMs, `Ctrl++`/`Ctrl+-`/`Ctrl+0` zoom del
+  lienzo activo, `Supr` eliminar la selección con confirmación, `F2` renombrar recurso y
+  `Esc` cancelar cableado, cerrar un menú/diálogo o deseleccionar. Los atajos no se
+  disparan mientras se escribe en un campo, terminal o hay un diálogo/menú abierto.
 
 #### Explorador de recursos (`views/resources.rs` y `dialogs/resources.rs`)
 
 - Biblioteca única `<home>/recursos` con tres carpetas base protegidas:
   `isos/`, `discos/` y `topologias/`. Todas las peticiones pasan por
   `client.rs`; ninguna vista hace HTTP ni E/S bloqueante.
-- Barra lateral con árbol de carpetas expandible y raíz «Biblioteca»; barra
-  superior con ruta en migas, botón de subir carpeta, búsqueda por nombre/ruta,
-  selector de orden (Nombre/Tamaño/Modificado) y botones de nueva carpeta, subir
-  archivo y exportar el lab activo.
-- Tabla central con columnas Nombre, Tipo, Tamaño y Modificado (cabeceras
-  ordenables), doble clic en carpeta para entrar y panel derecho de detalles con
-  tipo, tamaño, fechas, ruta, ubicación absoluta y acciones contextuales:
-  descargar; abrir en el gestor del sistema (`xdg-open` en segundo plano);
-  renombrar, mover, copiar y eliminar (con confirmación) salvo en carpetas base;
-  asignar ISO a una VM o crear una VM precargada con ISO/qcow2; instalar disco
-  qcow2 en una VM detenida; importar una topología JSON como laboratorio nuevo.
+- Mientras la vista activa es **Recursos**, la shell oculta los paneles laterales
+  del laboratorio (explorador izquierdo e inspector derecho) para que el árbol de
+  carpetas quede pegado al borde izquierdo y el panel de detalles al borde derecho.
+- El ribbon muestra una pestaña contextual **Recursos** (en lugar de las pestañas
+  del laboratorio) con tres grupos:
+  - **Navegación**: subir a la carpeta superior, migas desplazables desde
+    «Biblioteca» y botón de actualizar (con indicador de carga).
+  - **Biblioteca**: nueva carpeta, subir archivo y exportar el laboratorio activo.
+  - **Filtrado**: búsqueda por nombre o ruta, selector de orden
+    (Nombre/Tamaño/Modificado) y sentido ascendente/descendente.
+- El área central queda despejada: en lugar de una lista/tabla muestra una
+  cuadrícula responsive de tarjetas calculada según el ancho disponible (mínimo
+  118 px, máximo 190 px). Cada tarjeta tiene icono grande centrado (carpeta,
+  ISO, disco qcow2/img, topología o archivo) y nombre debajo, con estados de
+  hover, selección y tooltip. Un clic selecciona la entrada para el panel de
+  detalles; doble clic en carpeta navega a ella; el clic derecho abre el menú
+  contextual de la tarjeta o del nodo del árbol.
+- Panel derecho de detalles con tipo, tamaño, fechas, ruta, ubicación absoluta y
+  acciones contextuales: descargar; abrir en el gestor del sistema (`xdg-open` en
+  segundo plano); renombrar, mover, copiar y eliminar (con confirmación) salvo en
+  carpetas base; asignar ISO a una VM o crear una VM precargada con ISO/qcow2;
+  instalar disco qcow2 en una VM detenida; importar una topología JSON como
+  laboratorio nuevo.
 - Arrastrar y soltar archivos sobre la vista sube cada archivo a la carpeta
   actual en segundo plano (sin sobrescribir). Acceso desde pestaña de documento
   Recursos, ribbon Inicio (grupos Biblioteca y Espacio de trabajo), menú
@@ -275,11 +347,39 @@ netlab-workstation gui --connect-only --port 8787
 - Rutas por defecto: exportar el lab activo a `topologias/<nombre>.json` y
   descargar a `<home>/descargas/<nombre>`.
 
+#### Ventanas de consola serial y VNC (`windows.rs`, `window_layout.rs`)
+
+- **Todas las VMs del laboratorio** (incluidos routers y switches virtualizados, que son
+  VMs en `lab_state.vms`) pueden abrir su consola serial y, si tienen salida VNC, su
+  pantalla en ventanas independientes. Se abre desde el menú **Ventanas** de la cabecera
+  (submenú por equipo, «Abrir todas las consolas seriales en marcha» y «Abrir todas las
+  pantallas VNC en marcha»), desde el grupo **Ventanas** del ribbon **Vista** o desde los
+  botones de Máquinas, Bajo el capó y Topología. Cada tipo/equipo tiene una sola ventana
+  (`serial:<lab>/<vm>` o `vnc:<lab>/<vm>`); volver a abrirla la enfoca.
+- **Modo configurable y persistente**: *Flotantes integradas* usa `egui::Window` dentro
+  de la app; *Ventanas nativas del SO* usa viewports inmediatos de egui/eframe con
+  `ViewportBuilder` y `ViewportCommand::Focus`. El modo se elige en el menú Ventanas o
+  con el botón «Integradas/Nativas SO» del ribbon Vista y se guarda en
+  `<home>/native-windows.json`.
+- **Disposición**: el menú ofrece las plantillas Mosaico (cuadrícula), Columnas, Filas y
+  Cascada, además de **Guardar disposición actual**, **Aplicar disposición guardada** y
+  **Restablecer en cascada**. Las geometrías se ajustan al área de la app (modo flotante)
+  o al monitor (modo nativo), se guardan por ventana y se aplican al reabrir; los cambios
+  durante arrastre/redimensionado se persisten de forma atómica (tmp + rename) con espera
+  limitada y se vuelcan al cerrar ventanas o la aplicación. Un archivo ausente o dañado
+  vuelve a los valores por defecto sin romper el arranque.
+- **Aislamiento del cajón**: el cajón inferior (pestaña Terminal) solo muestra los shells
+  del laboratorio, del host (con confirmación explícita) y de routers netns; ya no
+  incrusta serial ni VNC. Al cambiar de laboratorio, retirar el lab actual o cerrar la
+  app se cierran todas las ventanas y se envía `Close` a sus sesiones WebSocket.
+- Las plantillas, el ajuste al espacio, la persistencia y las claves de ventana tienen
+  tests unitarios en `window_layout.rs` y `windows.rs`.
+
 #### Alcance y limitaciones
 
 - Cubre la paridad funcional: labs, topología lógica, «Bajo el capó», VMs/snapshots, red
-  L2, VNC nativo, terminal VT/ANSI, subida de ISOs, descarga/subida de discos, auditoría,
-  plugins y ajustes/preflight.
+  L2, VNC nativo, terminal VT/ANSI, subida de ISOs, descarga/subida de discos con
+  ventanas nativas de selección de archivos, auditoría, plugins y ajustes/preflight.
 - El emulador de terminal es deliberadamente mínimo: cubre shell, editores y programas
   con colores/cursor/pantalla alternativa, pero no implementa todos los modos DEC/xterm
   (ratón en la aplicación, bracketed paste, reflow al redimensionar, etc.).

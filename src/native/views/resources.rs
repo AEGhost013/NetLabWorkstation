@@ -1,10 +1,11 @@
 //! Vista «Recursos»: explorador clásico de la biblioteca local
 //! (`<home>/recursos`).
 //!
-//! Presenta un árbol de carpetas a la izquierda, la ruta en migas, búsqueda y
-//! ordenación, la tabla central con columnas Nombre/Tipo/Tamaño/Modificado y un
-//! panel derecho de detalles. Los estados de carga, vacío y error se muestran
-//! de forma explícita y toda la E/S se delega en tareas en segundo plano.
+//! Presenta un árbol de carpetas a la izquierda, la navegación, búsqueda,
+//! ordenación y acciones integradas en el ribbon superior, una cuadrícula
+//! responsive de tarjetas (icono grande y nombre) en el centro y un panel
+//! derecho de detalles. Los estados de carga, vacío y error se muestran de
+//! forma explícita y toda la E/S se delega en tareas en segundo plano.
 
 use crate::native::app::*;
 use crate::resources::{ResourceEntry, ResourceKind, ResourceNode};
@@ -80,16 +81,105 @@ pub(in crate::native) fn is_protected_resource_path(path: &str) -> bool {
     !path.contains('/') && matches!(path, "isos" | "discos" | "topologias")
 }
 
-/// Ruta del directorio padre de `path` (`None` en la raíz).
-fn parent_rel(path: &str) -> Option<String> {
-    if path.is_empty() {
-        None
-    } else {
-        Some(match path.rsplit_once('/') {
-            Some((parent, _)) => parent.to_string(),
-            None => String::new(),
-        })
+/// Separación fija entre tarjetas de la cuadrícula de recursos.
+const RESOURCE_GRID_SPACING: f32 = 10.0;
+
+/// Calcula columnas y ancho de tarjeta para llenar el área disponible sin
+/// desbordamiento horizontal (ancho mínimo 118 px, máximo 190 px).
+pub(in crate::native) fn resource_grid_metrics(available_width: f32) -> (usize, f32) {
+    const MIN_CARD_WIDTH: f32 = 118.0;
+    const MAX_CARD_WIDTH: f32 = 190.0;
+    let available = available_width.max(MIN_CARD_WIDTH);
+    let cols = ((available + RESOURCE_GRID_SPACING) / (MIN_CARD_WIDTH + RESOURCE_GRID_SPACING))
+        .floor()
+        .max(1.0) as usize;
+    let card_width = ((available - RESOURCE_GRID_SPACING * (cols.saturating_sub(1) as f32))
+        / cols as f32)
+        .clamp(96.0, MAX_CARD_WIDTH);
+    (cols, card_width)
+}
+
+/// Color del icono grande según el tipo de recurso.
+fn resource_kind_color(kind: ResourceKind) -> egui::Color32 {
+    match kind {
+        ResourceKind::Dir => egui::Color32::from_rgb(250, 204, 21),
+        ResourceKind::Iso => OK_COLOR,
+        ResourceKind::Qcow2 | ResourceKind::Img => RUNNING_COLOR,
+        ResourceKind::Topology => WARN_COLOR,
+        ResourceKind::Other => MUTED,
     }
+}
+
+/// Dibuja una tarjeta de la cuadrícula (icono grande centrado y nombre debajo)
+/// y devuelve la respuesta de interacción para selección/doble clic.
+fn resource_card(
+    ui: &mut egui::Ui,
+    entry: &ResourceEntry,
+    width: f32,
+    selected: bool,
+) -> egui::Response {
+    const CARD_HEIGHT: f32 = 112.0;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, CARD_HEIGHT), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hovered = response.hovered();
+        let fill = if selected {
+            egui::Color32::from_rgb(30, 64, 100)
+        } else if hovered {
+            RIBBON_HOVER
+        } else {
+            egui::Color32::from_rgb(21, 28, 42)
+        };
+        let stroke = if selected {
+            egui::Stroke::new(1.5, OK_COLOR)
+        } else if hovered {
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(84, 112, 152))
+        } else {
+            egui::Stroke::new(1.0, BORDER)
+        };
+        let painter = ui.painter_at(rect);
+        painter.rect(
+            rect,
+            egui::CornerRadius::same(4),
+            fill,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            egui::pos2(rect.center().x, rect.top() + 38.0),
+            egui::Align2::CENTER_CENTER,
+            resource_kind_icon(entry.kind),
+            egui::FontId::proportional(34.0),
+            resource_kind_color(entry.kind),
+        );
+        let name = shorten_label(&entry.name, 26);
+        let text_color = if selected {
+            egui::Color32::WHITE
+        } else {
+            TEXT_COLOR
+        };
+        let galley = painter.layout(
+            name,
+            egui::FontId::proportional(12.5),
+            text_color,
+            (width - 12.0).max(20.0),
+        );
+        let text_pos = egui::pos2(
+            rect.center().x - galley.size().x / 2.0,
+            rect.bottom() - 8.0 - galley.size().y,
+        );
+        painter.galley(text_pos, galley, text_color);
+    }
+    let hint = if entry.kind == ResourceKind::Dir {
+        "Clic para seleccionar · doble clic para abrir"
+    } else {
+        "Clic para ver detalles y acciones"
+    };
+    response.on_hover_text(format!(
+        "{}\n{}\n{hint}",
+        entry.name,
+        resource_kind_label(entry.kind)
+    ))
 }
 
 impl NativeApp {
@@ -138,17 +228,55 @@ impl NativeApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let root_selected = self.resource_current.is_empty();
-                if ui
+                let root_response = ui
                     .selectable_label(
                         root_selected,
                         format!("{} Biblioteca", egui_phosphor::regular::FOLDER_OPEN),
                     )
-                    .on_hover_text("Raíz de la biblioteca de recursos")
-                    .clicked()
-                    && !root_selected
-                {
+                    .on_hover_text("Raíz de la biblioteca de recursos");
+                if root_response.clicked() && !root_selected {
                     self.open_resource_dir(String::new());
                 }
+                root_response.context_menu(|ui| {
+                    if menu_item(
+                        ui,
+                        egui_phosphor::regular::FOLDER_PLUS,
+                        "Nueva carpeta en la raíz…",
+                        None,
+                        true,
+                    ) {
+                        self.resource_new_folder = Some(ResourceNewFolderDialog {
+                            parent: String::new(),
+                            name: String::new(),
+                        });
+                        ui.close();
+                    }
+                    if menu_item(
+                        ui,
+                        egui_phosphor::regular::UPLOAD_SIMPLE,
+                        "Subir archivo a la raíz…",
+                        None,
+                        true,
+                    ) {
+                        self.resource_upload = Some(ResourceUploadDialog {
+                            dir: String::new(),
+                            path: String::new(),
+                            overwrite: false,
+                        });
+                        ui.close();
+                    }
+                    ui.separator();
+                    if menu_item(
+                        ui,
+                        egui_phosphor::regular::ARROWS_CLOCKWISE,
+                        "Actualizar árbol",
+                        None,
+                        true,
+                    ) {
+                        self.refresh_resource_tree();
+                        ui.close();
+                    }
+                });
                 let tree = self.resource_tree.clone();
                 for node in &tree {
                     self.resource_tree_node(ui, node, 0);
@@ -189,13 +317,22 @@ impl NativeApp {
                 egui_phosphor::regular::FOLDER
             };
             let selected = self.resource_current == node.path;
-            if ui
+            let response = ui
                 .selectable_label(selected, format!("{icon} {}", node.name))
-                .on_hover_text(&node.path)
-                .clicked()
-            {
+                .on_hover_text(&node.path);
+            if response.clicked() {
                 navigate = true;
             }
+            response.context_menu(|ui| {
+                let entry = ResourceEntry {
+                    name: node.name.clone(),
+                    path: node.path.clone(),
+                    kind: ResourceKind::Dir,
+                    size: 0,
+                    modified: 0,
+                };
+                self.resource_context_menu(ui, &entry);
+            });
         });
         if toggle {
             if expanded {
@@ -215,159 +352,6 @@ impl NativeApp {
     }
 
     fn resource_main_ui(&mut self, ui: &mut egui::Ui) {
-        let current = self.resource_current.clone();
-        let mut navigate: Option<String> = None;
-        ui.add_space(SPACE_XS);
-        ui.horizontal(|ui| {
-            let parent = parent_rel(&current);
-            if ui
-                .add_enabled(
-                    parent.is_some(),
-                    egui::Button::new(egui_phosphor::regular::ARROW_UP),
-                )
-                .on_hover_text("Subir a la carpeta superior")
-                .on_disabled_hover_text("Ya estás en la raíz de la biblioteca")
-                .clicked()
-            {
-                if let Some(parent) = parent {
-                    navigate = Some(parent);
-                }
-            }
-            ui.separator();
-            if ui
-                .selectable_label(
-                    current.is_empty(),
-                    format!("{} Biblioteca", egui_phosphor::regular::FOLDER_OPEN),
-                )
-                .clicked()
-                && !current.is_empty()
-            {
-                navigate = Some(String::new());
-            }
-            let mut prefix = String::new();
-            for part in current.split('/').filter(|part| !part.is_empty()) {
-                if !prefix.is_empty() {
-                    prefix.push('/');
-                }
-                prefix.push_str(part);
-                ui.label(egui::RichText::new("/").color(MUTED));
-                let is_current = prefix == current;
-                if ui.selectable_label(is_current, part).clicked() && !is_current {
-                    navigate = Some(prefix.clone());
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.resource_inflight || self.resource_tree_inflight {
-                    ui.spinner();
-                }
-                if ui
-                    .small_button(egui_phosphor::regular::ARROWS_CLOCKWISE)
-                    .on_hover_text("Actualizar carpeta y árbol")
-                    .clicked()
-                {
-                    self.refresh_resources();
-                }
-            });
-        });
-        if let Some(path) = navigate {
-            self.open_resource_dir(path);
-            return;
-        }
-
-        ui.horizontal(|ui| {
-            ui.label(format!(
-                "{} Buscar:",
-                egui_phosphor::regular::MAGNIFYING_GLASS
-            ));
-            ui.add(
-                egui::TextEdit::singleline(&mut self.resource_search)
-                    .desired_width(230.0)
-                    .hint_text("Filtrar por nombre o ruta"),
-            );
-            if !self.resource_search.is_empty()
-                && ui
-                    .small_button(egui_phosphor::regular::X)
-                    .on_hover_text("Limpiar búsqueda")
-                    .clicked()
-            {
-                self.resource_search.clear();
-            }
-            ui.separator();
-            ui.label("Ordenar:");
-            egui::ComboBox::from_id_salt("resources-sort")
-                .selected_text(self.resource_sort.label())
-                .show_ui(ui, |ui| {
-                    for sort in [
-                        ResourceSort::Name,
-                        ResourceSort::Size,
-                        ResourceSort::Modified,
-                    ] {
-                        ui.selectable_value(&mut self.resource_sort, sort, sort.label());
-                    }
-                });
-            let arrow = if self.resource_sort_asc {
-                egui_phosphor::regular::ARROW_UP
-            } else {
-                egui_phosphor::regular::ARROW_DOWN
-            };
-            if ui
-                .small_button(arrow)
-                .on_hover_text(if self.resource_sort_asc {
-                    "Orden ascendente (pulsa para descendente)"
-                } else {
-                    "Orden descendente (pulsa para ascendente)"
-                })
-                .clicked()
-            {
-                self.resource_sort_asc = !self.resource_sort_asc;
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .button(format!(
-                    "{} Nueva carpeta",
-                    egui_phosphor::regular::FOLDER_PLUS
-                ))
-                .on_hover_text("Crear una carpeta en la ubicación actual")
-                .clicked()
-            {
-                self.resource_new_folder = Some(ResourceNewFolderDialog {
-                    parent: self.resource_current.clone(),
-                    name: String::new(),
-                });
-            }
-            if ui
-                .button(format!(
-                    "{} Subir archivo…",
-                    egui_phosphor::regular::UPLOAD_SIMPLE
-                ))
-                .on_hover_text("Subir una ISO, imagen qcow2, disco img o topología JSON")
-                .clicked()
-            {
-                self.resource_upload = Some(ResourceUploadDialog {
-                    dir: self.resource_current.clone(),
-                    path: String::new(),
-                    overwrite: false,
-                });
-            }
-            let has_lab = self.current_lab.is_some();
-            if ui
-                .add_enabled(
-                    has_lab,
-                    egui::Button::new(format!(
-                        "{} Exportar lab actual…",
-                        egui_phosphor::regular::EXPORT
-                    )),
-                )
-                .on_hover_text("Guardar la topología del laboratorio activo en la biblioteca")
-                .on_disabled_hover_text("Abre un laboratorio para exportar su topología")
-                .clicked()
-            {
-                self.open_resource_export_dialog();
-            }
-        });
-        ui.separator();
-
         if let Some(err) = self.resource_error.clone() {
             let mut retry = false;
             ui.add_space(SPACE_LG);
@@ -435,90 +419,218 @@ impl NativeApp {
             return;
         }
 
+        let selected = self.resource_selected.clone();
+        let mut clicked_entry: Option<ResourceEntry> = None;
         let mut open_entry: Option<ResourceEntry> = None;
         egui::ScrollArea::vertical()
-            .id_salt("resources-table-scroll")
+            .id_salt("resources-grid-scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                egui::Grid::new("resources-table-grid")
-                    .striped(true)
-                    .num_columns(4)
-                    .spacing([16.0, 6.0])
+                ui.add_space(SPACE_SM);
+                let (cols, card_width) = resource_grid_metrics(ui.available_width());
+                egui::Grid::new("resources-card-grid")
+                    .num_columns(cols)
+                    .spacing([RESOURCE_GRID_SPACING, RESOURCE_GRID_SPACING])
                     .show(ui, |ui| {
-                        let headers: [(Option<ResourceSort>, &str); 4] = [
-                            (Some(ResourceSort::Name), "Nombre"),
-                            (None, "Tipo"),
-                            (Some(ResourceSort::Size), "Tamaño"),
-                            (Some(ResourceSort::Modified), "Modificado"),
-                        ];
-                        for (sort, label) in headers {
-                            let Some(sort) = sort else {
-                                ui.strong(label);
-                                continue;
-                            };
-                            let active = self.resource_sort == sort;
-                            let arrow = if active {
-                                if self.resource_sort_asc {
-                                    " ▲"
-                                } else {
-                                    " ▼"
-                                }
-                            } else {
-                                ""
-                            };
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new(format!("{label}{arrow}")).strong(),
-                                    )
-                                    .frame(false),
-                                )
-                                .on_hover_text(format!("Ordenar por {label}"))
-                                .clicked()
-                            {
-                                if active {
-                                    self.resource_sort_asc = !self.resource_sort_asc;
-                                } else {
-                                    self.resource_sort = sort;
-                                    self.resource_sort_asc = true;
-                                }
+                        for (index, entry) in entries.iter().enumerate() {
+                            let is_selected = selected.as_deref() == Some(entry.path.as_str());
+                            let response = resource_card(ui, entry, card_width, is_selected);
+                            if response.clicked() || response.secondary_clicked() {
+                                clicked_entry = Some(entry.clone());
+                            }
+                            if response.double_clicked() {
+                                open_entry = Some(entry.clone());
+                            }
+                            response.context_menu(|ui| self.resource_context_menu(ui, entry));
+                            if (index + 1) % cols == 0 {
+                                ui.end_row();
                             }
                         }
-                        ui.end_row();
-                        for entry in &entries {
-                            ui.push_id(("resource-row", &entry.path), |ui| {
-                                let selected =
-                                    self.resource_selected.as_deref() == Some(entry.path.as_str());
-                                let icon = resource_kind_icon(entry.kind);
-                                let response = ui
-                                    .selectable_label(selected, format!("{icon}  {}", entry.name));
-                                if response.clicked() {
-                                    self.resource_selected = Some(entry.path.clone());
-                                }
-                                if response.double_clicked() {
-                                    open_entry = Some(entry.clone());
-                                }
-                                ui.label(
-                                    egui::RichText::new(resource_kind_label(entry.kind))
-                                        .color(MUTED),
-                                );
-                                ui.label(if entry.kind == ResourceKind::Dir {
-                                    "—".to_string()
-                                } else {
-                                    fmt_bytes(entry.size)
-                                });
-                                ui.label(fmt_datetime(entry.modified));
-                                ui.end_row();
-                            });
+                        if !entries.len().is_multiple_of(cols) {
+                            ui.end_row();
                         }
                     });
             });
+        if let Some(entry) = clicked_entry {
+            self.resource_selected = Some(entry.path);
+        }
         if let Some(entry) = open_entry {
             if entry.kind == ResourceKind::Dir {
                 self.open_resource_dir(entry.path);
             } else {
                 self.resource_selected = Some(entry.path);
             }
+        }
+    }
+
+    /// Menú contextual de una tarjeta, carpeta del árbol o recurso: reutiliza
+    /// los mismos diálogos y confirmaciones que el panel de detalles y respeta
+    /// las carpetas base protegidas de la biblioteca.
+    pub(in crate::native) fn resource_context_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        entry: &ResourceEntry,
+    ) {
+        let protected = is_protected_resource_path(&entry.path);
+        if entry.kind == ResourceKind::Dir {
+            if menu_item(
+                ui,
+                egui_phosphor::regular::FOLDER_OPEN,
+                "Abrir carpeta",
+                None,
+                true,
+            ) {
+                self.open_resource_dir(entry.path.clone());
+                ui.close();
+            }
+        } else {
+            if menu_item(
+                ui,
+                egui_phosphor::regular::DOWNLOAD_SIMPLE,
+                "Descargar…",
+                None,
+                true,
+            ) {
+                self.open_resource_download_dialog(&entry.path, &entry.name);
+                ui.close();
+            }
+            match entry.kind {
+                ResourceKind::Iso => {
+                    if menu_item(
+                        ui,
+                        egui_phosphor::regular::DESKTOP,
+                        "Asignar ISO a VM…",
+                        None,
+                        true,
+                    ) {
+                        self.open_resource_vm_dialog(&entry.path, ResourceVmAction::AssignIso);
+                        ui.close();
+                    }
+                    if menu_item(
+                        ui,
+                        egui_phosphor::regular::PLUS,
+                        "Crear VM con esta ISO…",
+                        None,
+                        true,
+                    ) {
+                        self.create_vm_from_resource(entry);
+                        ui.close();
+                    }
+                }
+                ResourceKind::Qcow2 => {
+                    if menu_item(
+                        ui,
+                        egui_phosphor::regular::PLUS,
+                        "Crear VM con este disco…",
+                        None,
+                        true,
+                    ) {
+                        self.create_vm_from_resource(entry);
+                        ui.close();
+                    }
+                    if menu_item(
+                        ui,
+                        egui_phosphor::regular::HARD_DRIVES,
+                        "Instalar disco en VM…",
+                        None,
+                        true,
+                    ) {
+                        self.open_resource_vm_dialog(&entry.path, ResourceVmAction::InstallDisk);
+                        ui.close();
+                    }
+                }
+                ResourceKind::Topology
+                    if menu_item(
+                        ui,
+                        egui_phosphor::regular::SHARE_NETWORK,
+                        "Importar como laboratorio…",
+                        None,
+                        true,
+                    ) =>
+                {
+                    self.open_resource_import_dialog(&entry.path);
+                    ui.close();
+                }
+                _ => {}
+            }
+        }
+        if menu_item(
+            ui,
+            egui_phosphor::regular::FOLDER_OPEN,
+            "Abrir en gestor del sistema",
+            None,
+            true,
+        ) {
+            let abs = self
+                .home
+                .join(crate::resources::LIBRARY_DIR)
+                .join(&entry.path);
+            self.open_resource_in_manager(abs);
+            ui.close();
+        }
+        ui.separator();
+        if protected {
+            menu_item(
+                ui,
+                egui_phosphor::regular::INFO,
+                "Carpeta base protegida",
+                None,
+                false,
+            );
+            return;
+        }
+        if menu_item(
+            ui,
+            egui_phosphor::regular::PENCIL_SIMPLE,
+            "Renombrar…",
+            Some("F2"),
+            true,
+        ) {
+            self.resource_rename = Some((entry.path.clone(), entry.name.clone()));
+            ui.close();
+        }
+        if menu_item(
+            ui,
+            egui_phosphor::regular::FOLDER,
+            "Mover a otra carpeta…",
+            None,
+            true,
+        ) {
+            self.resource_transfer = Some(ResourceTransferDialog {
+                from: entry.path.clone(),
+                mode: ResourceTransferMode::Move,
+                dest: String::new(),
+            });
+            ui.close();
+        }
+        if menu_item(
+            ui,
+            egui_phosphor::regular::COPY,
+            "Copiar a otra carpeta…",
+            None,
+            true,
+        ) {
+            self.resource_transfer = Some(ResourceTransferDialog {
+                from: entry.path.clone(),
+                mode: ResourceTransferMode::Copy,
+                dest: String::new(),
+            });
+            ui.close();
+        }
+        ui.separator();
+        if danger_menu_item(
+            ui,
+            egui_phosphor::regular::TRASH,
+            "Eliminar…",
+            Some("Supr"),
+            true,
+        ) {
+            self.confirm_action(ConfirmAction::DeleteResource {
+                path: entry.path.clone(),
+                name: entry.name.clone(),
+                is_dir: entry.kind == ResourceKind::Dir,
+            });
+            ui.close();
         }
     }
 
@@ -860,5 +972,20 @@ mod tests {
             "Topología JSON"
         );
         assert!(!resource_kind_icon(ResourceKind::Iso).is_empty());
+    }
+
+    #[test]
+    fn la_cuadricula_llena_el_ancho_sin_desbordar() {
+        for width in [120.0, 240.0, 360.0, 800.0, 1280.0] {
+            let (cols, card) = resource_grid_metrics(width);
+            assert!(cols >= 1);
+            assert!((96.0..=190.0).contains(&card));
+            let needed = card * cols as f32 + 10.0 * (cols.saturating_sub(1) as f32);
+            assert!(
+                needed <= width.max(118.0) + 0.01,
+                "ancho {width}: {cols} columnas de {card} = {needed}"
+            );
+        }
+        assert_eq!(resource_grid_metrics(800.0).0, 6);
     }
 }

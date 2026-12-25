@@ -11,6 +11,8 @@ mod resources;
 mod settings;
 mod terminal;
 
+pub(in crate::native) use resources::is_protected_resource_path;
+
 use crate::native::app::*;
 use eframe::egui;
 

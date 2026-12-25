@@ -434,13 +434,24 @@ impl ResourceLibrary {
         Ok(path)
     }
 
-    /// Comprueba que `name` es un nombre de archivo admitido y que el
-    /// directorio `dir_rel` existe; devuelve el directorio absoluto.
+    /// Comprueba que `dir_rel` existe y es un directorio de la biblioteca;
+    /// devuelve su ruta absoluta.
     pub fn upload_target_dir(&self, dir_rel: &str) -> Result<PathBuf> {
         let dir_rel = normalize_rel(dir_rel)?;
         let dir = self.existing_checked(&dir_rel)?;
         require_dir(&dir)?;
         Ok(dir)
+    }
+
+    /// Resuelve la carpeta destino efectiva de una subida y su ruta absoluta.
+    /// Valida que `dir_rel` exista aunque el archivo se redirija de categoría;
+    /// devuelve `(ruta_rel_destino, ruta_absoluta_destino)`.
+    pub fn upload_dest_dir(&self, dir_rel: &str, name: &str) -> Result<(String, PathBuf)> {
+        let dir_rel = normalize_rel(dir_rel)?;
+        self.upload_target_dir(&dir_rel)?;
+        let dest_rel = upload_dest_rel(&dir_rel, name)?;
+        let dest = self.upload_target_dir(&dest_rel)?;
+        Ok((dest_rel, dest))
     }
 
     /// Escribe un JSON en `rel` de forma atómica (temporal + rename).
@@ -596,6 +607,40 @@ pub fn validate_file_name(raw: &str) -> Result<String> {
         bail!("extensión no admitida (usa .iso, .img, .qcow2 o .json)");
     }
     Ok(name)
+}
+
+/// Carpeta de categoría que corresponde a un archivo según su extensión:
+/// `.iso`/`.img` → `isos`, `.qcow2` → `discos`, `.json` → `topologias`.
+/// Devuelve `None` para extensiones desconocidas.
+pub fn category_for_file(name: &str) -> Option<&'static str> {
+    match Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "iso" | "img" => Some("isos"),
+        "qcow2" => Some("discos"),
+        "json" => Some("topologias"),
+        _ => None,
+    }
+}
+
+/// Calcula la carpeta destino de una subida dentro de la biblioteca: si
+/// `dir_rel` ya es la categoría del archivo o una subcarpeta suya conserva esa
+/// ruta; en caso contrario (raíz, otra categoría o carpeta ajena) devuelve la
+/// raíz de la categoría que corresponde al archivo.
+pub fn upload_dest_rel(dir_rel: &str, name: &str) -> Result<String> {
+    let dir_rel = normalize_rel(dir_rel)?;
+    let Some(category) = category_for_file(name) else {
+        return Ok(dir_rel);
+    };
+    if dir_rel == category || dir_rel.starts_with(&format!("{category}/")) {
+        Ok(dir_rel)
+    } else {
+        Ok(category.to_string())
+    }
 }
 
 /// Clasifica un archivo por su extensión.
@@ -796,6 +841,36 @@ mod tests {
         assert_eq!(classify_name("alpine.qcow2"), ResourceKind::Qcow2);
         assert_eq!(classify_name("alpine.ISO"), ResourceKind::Iso);
         assert_eq!(classify_name("notas.txt"), ResourceKind::Other);
+    }
+
+    #[test]
+    fn reubica_subidas_en_la_categoria_correcta() {
+        assert_eq!(category_for_file("debian.ISO"), Some("isos"));
+        assert_eq!(category_for_file("alpine.img"), Some("isos"));
+        assert_eq!(category_for_file("base.qcow2"), Some("discos"));
+        assert_eq!(category_for_file("lab.json"), Some("topologias"));
+        assert_eq!(category_for_file("notas.txt"), None);
+
+        // Raíz, otra categoría o carpeta ajena se redirigen a la categoría.
+        assert_eq!(upload_dest_rel("", "base.qcow2").unwrap(), "discos");
+        assert_eq!(upload_dest_rel("isos", "base.qcow2").unwrap(), "discos");
+        assert_eq!(upload_dest_rel("topologias", "debian.iso").unwrap(), "isos");
+        assert_eq!(upload_dest_rel("varios", "debian.img").unwrap(), "isos");
+        assert_eq!(
+            upload_dest_rel("isos/sub", "lab.json").unwrap(),
+            "topologias"
+        );
+        // La categoría correcta y sus subcarpetas se conservan.
+        assert_eq!(upload_dest_rel("discos", "base.qcow2").unwrap(), "discos");
+        assert_eq!(
+            upload_dest_rel("discos/linux", "base.qcow2").unwrap(),
+            "discos/linux"
+        );
+        assert_eq!(
+            upload_dest_rel("isos/linux/debian", "debian.ISO").unwrap(),
+            "isos/linux/debian"
+        );
+        assert!(upload_dest_rel("../fuera", "base.qcow2").is_err());
     }
 
     #[test]

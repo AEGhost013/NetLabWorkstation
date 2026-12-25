@@ -1,6 +1,7 @@
 //! Estado local, tipos de mensajes y formularios del frontend nativo.
 
 use crate::native::api::*;
+use crate::native::window_layout::{WindowGeometry, WindowKind, WindowPrefs};
 use crate::protocol::*;
 use crate::resources::{ResourceListing, ResourceNode};
 use eframe::egui;
@@ -11,7 +12,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::native) enum View {
     Welcome,
     Topology,
@@ -42,6 +43,60 @@ impl View {
         View::Network,
         View::Resources,
     ];
+
+    /// Documentos accesibles según haya o no un laboratorio abierto.
+    pub(in crate::native) fn available_documents(has_lab: bool) -> Vec<Self> {
+        Self::DOCUMENTS
+            .into_iter()
+            .filter(|view| view.is_available(has_lab))
+            .collect()
+    }
+
+    /// Si la vista puede mostrarse con o sin laboratorio abierto.
+    pub(in crate::native) fn is_available(self, has_lab: bool) -> bool {
+        has_lab || matches!(self, View::Welcome | View::Resources)
+    }
+
+    /// Vista de documento a partir de su número de atajo `Ctrl+1..5`.
+    pub(in crate::native) fn from_document_number(number: usize) -> Option<Self> {
+        Self::DOCUMENTS.get(number.checked_sub(1)?).copied()
+    }
+
+    /// Número de atajo `1..5` de una vista de documento, si es una de ellas.
+    pub(in crate::native) fn document_number(self) -> Option<usize> {
+        Self::DOCUMENTS
+            .iter()
+            .position(|view| *view == self)
+            .map(|index| index + 1)
+    }
+
+    /// Documento siguiente o anterior dentro de las pestañas disponibles.
+    pub(in crate::native) fn cycle_document(
+        current: Self,
+        has_lab: bool,
+        backwards: bool,
+    ) -> Option<Self> {
+        let docs = Self::available_documents(has_lab);
+        if docs.len() < 2 {
+            return None;
+        }
+        let index = docs.iter().position(|view| *view == current);
+        let next = match (index, backwards) {
+            (Some(0), true) | (None, true) => docs.len() - 1,
+            (Some(index), true) => index - 1,
+            (Some(index), false) => (index + 1) % docs.len(),
+            (None, false) => 0,
+        };
+        Some(docs[next])
+    }
+}
+
+/// Objetivo del menú contextual de la topología lógica.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(in crate::native) enum TopologyContextTarget {
+    Canvas,
+    Node(String),
+    Cable(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -371,6 +426,27 @@ pub(in crate::native) struct TerminalSession {
     pub(in crate::native) screen: Arc<Mutex<crate::native::term_emu::TermEmu>>,
     pub(in crate::native) input: Sender<TermCmd>,
     pub(in crate::native) alive: Arc<AtomicBool>,
+    /// Pide el foco de teclado en el primer dibujo de la sesión.
+    pub(in crate::native) focus_pending: AtomicBool,
+}
+
+/// Contenido vivo de una ventana de terminal remoto (serial o VNC).
+pub(in crate::native) enum WindowContent {
+    Serial(TerminalSession),
+    Vnc(crate::native::vnc::VncSession),
+}
+
+/// Ventana flotante o nativa de una consola serial o pantalla VNC.
+pub(in crate::native) struct TerminalWindow {
+    /// Clave estable `tipo:lab/vm` usada también en el archivo de preferencias.
+    pub(in crate::native) key: String,
+    pub(in crate::native) kind: WindowKind,
+    pub(in crate::native) title: String,
+    pub(in crate::native) content: WindowContent,
+    pub(in crate::native) geometry: WindowGeometry,
+    /// Aplica la geometría en el siguiente dibujo (apertura, plantilla o cambio de modo).
+    pub(in crate::native) pending_geometry: bool,
+    pub(in crate::native) focus_requested: bool,
 }
 
 pub(in crate::native) struct NativeApp {
@@ -396,6 +472,7 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) show_about: bool,
     pub(in crate::native) selected_node: Option<String>,
     pub(in crate::native) selected_cable: Option<String>,
+    pub(in crate::native) topology_context: Option<TopologyContextTarget>,
     pub(in crate::native) port_pick: Option<CableEndpoint>,
     pub(in crate::native) toasts: Vec<Toast>,
     pub(in crate::native) connection_error: Option<String>,
@@ -439,6 +516,8 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) resource_inflight: bool,
     pub(in crate::native) resource_tree_inflight: bool,
     pub(in crate::native) resource_initialized: bool,
+    pub(in crate::native) focus_resource_search: bool,
+    pub(in crate::native) focus_welcome_filter: bool,
     pub(in crate::native) resource_error: Option<String>,
     pub(in crate::native) resource_expanded: HashSet<String>,
     pub(in crate::native) resource_new_folder: Option<ResourceNewFolderDialog>,
@@ -456,9 +535,12 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) host_confirm: bool,
     pub(in crate::native) vm_attach_bridge: HashMap<String, String>,
     pub(in crate::native) master_edit: HashMap<String, String>,
-    // terminal y VNC
-    pub(in crate::native) vnc: Option<crate::native::vnc::VncSession>,
+    // terminal del cajón y ventanas de consola serial / VNC
     pub(in crate::native) terminal: Option<TerminalSession>,
+    pub(in crate::native) windows: Vec<TerminalWindow>,
+    pub(in crate::native) window_prefs: WindowPrefs,
+    pub(in crate::native) window_prefs_dirty: bool,
+    pub(in crate::native) last_window_prefs_save: Instant,
     // diálogos
     pub(in crate::native) show_new_lab: bool,
     pub(in crate::native) new_lab_name: String,
@@ -496,6 +578,7 @@ impl NativeApp {
         super::theme::install_fonts(&cc.egui_ctx);
         super::theme::install_style(&cc.egui_ctx);
         let (tx, rx) = channel();
+        let window_prefs = WindowPrefs::load(&home);
         let mut app = Self {
             client,
             home,
@@ -519,6 +602,7 @@ impl NativeApp {
             show_about: false,
             selected_node: None,
             selected_cable: None,
+            topology_context: None,
             port_pick: None,
             toasts: Vec::new(),
             connection_error: None,
@@ -558,6 +642,8 @@ impl NativeApp {
             resource_inflight: false,
             resource_tree_inflight: false,
             resource_initialized: false,
+            focus_resource_search: false,
+            focus_welcome_filter: false,
             resource_error: None,
             resource_expanded: HashSet::new(),
             resource_new_folder: None,
@@ -575,8 +661,11 @@ impl NativeApp {
             host_confirm: false,
             vm_attach_bridge: HashMap::new(),
             master_edit: HashMap::new(),
-            vnc: None,
             terminal: None,
+            windows: Vec::new(),
+            window_prefs,
+            window_prefs_dirty: false,
+            last_window_prefs_save: Instant::now(),
             show_new_lab: false,
             new_lab_name: String::new(),
             show_vm_form: false,
@@ -673,6 +762,54 @@ mod tests {
         assert_eq!(
             DrawerTab::ALL.map(DrawerTab::label),
             ["Terminal", "Auditoría", "Bajo el capó"]
+        );
+    }
+
+    #[test]
+    fn documentos_numerados_y_disponibles_segun_laboratorio() {
+        use super::View;
+        assert_eq!(View::from_document_number(1), Some(View::Welcome));
+        assert_eq!(View::from_document_number(5), Some(View::Resources));
+        assert_eq!(View::from_document_number(0), None);
+        assert_eq!(View::from_document_number(6), None);
+        assert_eq!(View::Resources.document_number(), Some(5));
+        assert_eq!(View::Plugins.document_number(), None);
+        assert!(View::Welcome.is_available(false));
+        assert!(View::Resources.is_available(false));
+        assert!(!View::Topology.is_available(false));
+        assert!(View::Topology.is_available(true));
+        assert_eq!(
+            View::available_documents(false),
+            vec![View::Welcome, View::Resources]
+        );
+    }
+
+    #[test]
+    fn ciclo_de_documentos_respeta_disponibilidad() {
+        use super::View;
+        assert_eq!(
+            View::cycle_document(View::Welcome, true, false),
+            Some(View::Topology)
+        );
+        assert_eq!(
+            View::cycle_document(View::Welcome, true, true),
+            Some(View::Resources)
+        );
+        assert_eq!(
+            View::cycle_document(View::Resources, false, false),
+            Some(View::Welcome)
+        );
+        assert_eq!(
+            View::cycle_document(View::Topology, false, false),
+            Some(View::Welcome)
+        );
+        assert_eq!(
+            View::cycle_document(View::Topology, true, false),
+            Some(View::Machines)
+        );
+        assert_eq!(
+            View::cycle_document(View::Welcome, false, true),
+            Some(View::Resources)
         );
     }
 }

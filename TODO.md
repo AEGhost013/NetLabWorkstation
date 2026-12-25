@@ -8,7 +8,7 @@
 > - Las topologías son exportes JSON de laboratorio (importar crea un lab).
 > - Acceso vía API REST local sandboxed; el frontend nativo sólo usa `client.rs`.
 > - Vista «Recursos» estilo explorador clásico: árbol, ruta/migas, búsqueda,
->   lista con columnas, panel de detalles/acciones y estados vacío/carga/error.
+>   cuadrícula de tarjetas, panel de detalles/acciones y estados vacío/carga/error.
 > - Operaciones: navegar/buscar/ordenar, nueva carpeta, renombrar, mover,
 >   copiar, eliminar (con confirmación), subir, descargar, arrastrar y soltar,
 >   abrir en el gestor del sistema y acciones de dominio sobre ISOs/discos/topologías.
@@ -26,3 +26,46 @@
 - [x] 9. Frontend nativo: arrastrar y soltar archivos, integración con ribbon/menú/Inicio y retirada de la vista antigua de Recursos.
 - [x] 10. Documentación sincronizada: `README.md`, `docs/` y mapa de `AGENTS.md`.
 - [x] 11. Verificación completa (`cargo fmt --check`, `cargo clippy`, `cargo test`, `node --check`, `bash -n`), limpieza y subida de rama.
+- [x] 12. Layout de «Recursos»: ocultar paneles laterales del laboratorio, llevar navegación/búsqueda/orden/acciones al ribbon contextual y sustituir la lista por cuadrícula de tarjetas.
+- [x] 13. Sincronizar documentación y verificar la nueva vista.
+- [x] 14. Backend: al subir un recurso desde una carpeta que no corresponde a su categoría, ubicarlo automáticamente en la raíz de su categoría (`isos/`, `discos/` o `topologias/`) con tests y documentación.
+
+## Ventanas flotantes de consola serial y VNC
+
+> Decisiones acordadas con el usuario:
+> - Las consolas serial y las pantallas VNC de todas las VMs (incluidos routers y
+>   switches virtualizados) se abren como ventanas emergentes, no en el cajón.
+> - Modo configurable: ventanas flotantes integradas en la app o ventanas nativas
+>   del sistema (viewport de egui), persistente entre sesiones.
+> - Menú «Ventanas» en la cabecera (junto a Archivo) y grupo en el ribbon Vista.
+> - Plantillas de disposición (mosaico, columnas, filas, cascada) más guardar,
+>   aplicar y persistir una disposición personalizada.
+
+- [x] 1. Layout de ventanas: geometrías, plantillas, persistencia en `<home>/native-windows.json`, carga/guardado y tests unitarios.
+- [x] 2. Desacoplar el dibujo de sesiones de terminal y VNC para reutilizarlo en ventanas múltiples sin afectar al cajón de shells.
+- [x] 3. Ventanas flotantes integradas y nativas para serial/VNC de todas las VMs, con apertura, foco, cierre y limpieza al cambiar de laboratorio.
+- [x] 4. Menú «Ventanas» en cabecera y ribbon Vista: abrir consolas/pantallas, disposición, guardar/aplicar layout y modo de ventana; retirar serial/VNC del cajón Terminal.
+- [x] 5. Documentación sincronizada (`docs/07-frontend.md`, `docs/01-arquitectura.md`, `AGENTS.md`) y verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`).
+
+## Menús contextuales y atajos de teclado
+
+> Decisiones acordadas con el usuario:
+> - Menús contextuales (clic derecho) reutilizando las mismas acciones y
+>   confirmaciones que los botones de cada vista.
+> - Mapa centralizado de atajos que alimente tanto el manejo de teclado como
+>   el diálogo «Atajos de teclado», sin duplicar listas.
+> - Atajos nuevos: `Escape` (cancelar cableado/deseleccionar), `Supr` (eliminar
+>   la selección contextual con confirmación), `F2` (renombrar recurso),
+>   `Ctrl+F` (enfocar búsqueda), `Ctrl+1..5` y `Ctrl+RePág/AvPág` (pestañas de
+>   documento) y zoom `Ctrl++`/`Ctrl+-`/`Ctrl+0` en los lienzos.
+
+- [x] 1. Centralizar los atajos globales en `shell.rs`, añadir los atajos nuevos y enfocar las búsquedas de Recursos/Inicio.
+- [x] 2. Añadir menús contextuales reutilizables en Topología (nodos, cables y lienzo vacío), Máquinas, Red, Bajo el capó y Recursos.
+- [x] 3. Tests unitarios de navegación/atajos y documentación sincronizada (`docs/07-frontend.md`, `AGENTS.md` si cambia el mapa).
+- [ ] 4. Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `node --check`, `bash -n`) y limpieza.
+
+## Teclado directo en la terminal (TTY)
+
+- [x] 1. Traducir combinaciones directamente desde el teclado (Ctrl+tecla incluido Copy/Cut del backend, Alt+tecla/AltGr, Shift+Tab, parámetros xterm para flechas/navegación/F1–F12 con Shift/Alt/Ctrl y Ctrl+Retroceso).
+- [x] 2. Enfocar automáticamente la sesión al abrirse, recuperar el foco tras los botones rápidos y añadir tests unitarios de la traducción de eventos.
+- [x] 3. Actualizar la documentación del terminal (`docs/07-frontend.md`).

@@ -5,109 +5,119 @@
 //! backend habla WebSocket binario sobre el PTY/socket; los bytes se alimentan
 //! a un emulador VT/ANSI mínimo (`term_emu`) que mantiene la rejilla y los
 //! colores, y el teclado se reenvía como bytes de terminal (incluidas flechas,
-//! Tab, Ctrl+tecla y pegado).
+//! Tab, Ctrl+tecla y pegado). El dibujo de la sesión es reutilizable tanto en
+//! el cajón inferior como en las ventanas flotantes/nativas.
 
-use crate::native::api::enc;
+use crate::native::api::{enc, ApiClient};
 use crate::native::app::{DrawerTab, NativeApp, TermCmd, TerminalSession};
 use crate::native::term_emu::TermEmu;
-use eframe::egui;
+use crate::native::window_layout::WindowKind;
+use eframe::egui::{self, Color32};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-impl NativeApp {
-    /// Abre una sesión WebSocket y la asigna como terminal activa.
-    pub(super) fn open_terminal(&mut self, ctx: &egui::Context, path: String, title: String) {
-        self.close_terminal();
-        let client = self.client.clone();
-        let url = client.ws_url(&path);
-        let screen = Arc::new(Mutex::new(TermEmu::new(120, 40)));
-        let alive = Arc::new(AtomicBool::new(true));
-        let (input, input_rx) = channel::<TermCmd>();
-        let screen_thread = Arc::clone(&screen);
-        let alive_thread = Arc::clone(&alive);
-        let ctx_thread = ctx.clone();
-        std::thread::spawn(move || {
-            use tungstenite::{stream::MaybeTlsStream, Message};
-            match tungstenite::connect(&url) {
-                Ok((mut ws, _resp)) => {
-                    if let MaybeTlsStream::Plain(stream) = ws.get_mut() {
-                        let _ = stream.set_read_timeout(Some(Duration::from_millis(80)));
-                        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-                    }
-                    loop {
-                        let mut close = false;
-                        while let Ok(cmd) = input_rx.try_recv() {
-                            match cmd {
-                                TermCmd::Data(data) => {
-                                    if ws.send(Message::Text(data.into())).is_err() {
-                                        close = true;
-                                        break;
-                                    }
-                                }
-                                TermCmd::Close => {
-                                    let _ = ws.close(None);
+const TERM_BG: Color32 = Color32::from_rgb(4, 8, 16);
+const TERM_FG: Color32 = Color32::from_rgb(220, 225, 235);
+const TERM_FONT_SIZE: f32 = 13.0;
+const CELL_W: f32 = 8.4;
+const CELL_H: f32 = 17.0;
+
+/// Crea una sesión WebSocket de terminal y su hilo lector sin asociarla a
+/// ningún contenedor; la usan el cajón y las ventanas de consola serial.
+pub(in crate::native) fn connect_terminal(
+    client: ApiClient,
+    ctx: &egui::Context,
+    path: String,
+    title: String,
+) -> TerminalSession {
+    let url = client.ws_url(&path);
+    let screen = Arc::new(Mutex::new(TermEmu::new(120, 40)));
+    let alive = Arc::new(AtomicBool::new(true));
+    let (input, input_rx) = channel::<TermCmd>();
+    let screen_thread = Arc::clone(&screen);
+    let alive_thread = Arc::clone(&alive);
+    let ctx_thread = ctx.clone();
+    std::thread::spawn(move || {
+        use tungstenite::{stream::MaybeTlsStream, Message};
+        match tungstenite::connect(&url) {
+            Ok((mut ws, _resp)) => {
+                if let MaybeTlsStream::Plain(stream) = ws.get_mut() {
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(80)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                }
+                loop {
+                    let mut close = false;
+                    while let Ok(cmd) = input_rx.try_recv() {
+                        match cmd {
+                            TermCmd::Data(data) => {
+                                if ws.send(Message::Text(data.into())).is_err() {
                                     close = true;
                                     break;
                                 }
                             }
-                        }
-                        if close {
-                            break;
-                        }
-                        match ws.read() {
-                            Ok(Message::Text(text)) => {
-                                feed_screen(&screen_thread, text.as_bytes(), &ctx_thread)
+                            TermCmd::Close => {
+                                let _ = ws.close(None);
+                                close = true;
+                                break;
                             }
-                            Ok(Message::Binary(bytes)) => {
-                                feed_screen(&screen_thread, &bytes, &ctx_thread);
-                            }
-                            Ok(Message::Close(_)) => break,
-                            Ok(_) => {}
-                            Err(tungstenite::Error::Io(err))
-                                if matches!(
-                                    err.kind(),
-                                    std::io::ErrorKind::WouldBlock
-                                        | std::io::ErrorKind::TimedOut
-                                        | std::io::ErrorKind::Interrupted
-                                ) => {}
-                            Err(_) => break,
                         }
                     }
-                }
-                Err(err) => {
-                    feed_screen(
-                        &screen_thread,
-                        format!("\r\n[netlab] no se pudo abrir la terminal: {err}\r\n").as_bytes(),
-                        &ctx_thread,
-                    );
+                    if close {
+                        break;
+                    }
+                    match ws.read() {
+                        Ok(Message::Text(text)) => {
+                            feed_screen(&screen_thread, text.as_bytes(), &ctx_thread)
+                        }
+                        Ok(Message::Binary(bytes)) => {
+                            feed_screen(&screen_thread, &bytes, &ctx_thread);
+                        }
+                        Ok(Message::Close(_)) => break,
+                        Ok(_) => {}
+                        Err(tungstenite::Error::Io(err))
+                            if matches!(
+                                err.kind(),
+                                std::io::ErrorKind::WouldBlock
+                                    | std::io::ErrorKind::TimedOut
+                                    | std::io::ErrorKind::Interrupted
+                            ) => {}
+                        Err(_) => break,
+                    }
                 }
             }
-            alive_thread.store(false, Ordering::SeqCst);
-            ctx_thread.request_repaint();
-        });
-        self.terminal = Some(TerminalSession {
-            title,
-            screen,
-            input,
-            alive,
-        });
+            Err(err) => {
+                feed_screen(
+                    &screen_thread,
+                    format!("\r\n[netlab] no se pudo abrir la terminal: {err}\r\n").as_bytes(),
+                    &ctx_thread,
+                );
+            }
+        }
+        alive_thread.store(false, Ordering::SeqCst);
+        ctx_thread.request_repaint();
+    });
+    TerminalSession {
+        title,
+        screen,
+        input,
+        alive,
+        focus_pending: AtomicBool::new(true),
+    }
+}
+
+impl NativeApp {
+    /// Abre una sesión WebSocket y la asigna como terminal activa del cajón.
+    pub(super) fn open_terminal(&mut self, ctx: &egui::Context, path: String, title: String) {
+        self.close_terminal();
+        self.terminal = Some(connect_terminal(self.client.clone(), ctx, path, title));
     }
 
     /// Cierra la terminal activa si existe.
     pub(super) fn close_terminal(&mut self) {
         if let Some(term) = self.terminal.take() {
             let _ = term.input.send(TermCmd::Close);
-        }
-    }
-
-    /// Envía datos a la terminal activa si sigue viva.
-    pub(super) fn send_terminal(&self, data: &str) {
-        if let Some(term) = &self.terminal {
-            if term.alive.load(Ordering::Relaxed) {
-                let _ = term.input.send(TermCmd::Data(data.to_string()));
-            }
         }
     }
 
@@ -145,16 +155,258 @@ impl NativeApp {
         self.bottom_drawer_visible = true;
     }
 
-    /// Abre la consola serial WebSocket de una VM en marcha.
+    /// Abre la consola serial WebSocket de una VM como ventana flotante/nativa.
     pub(super) fn open_vm_serial_ws(&mut self, ctx: &egui::Context, vm: &str) {
-        let Some(id) = self.current_lab.clone() else {
-            return;
-        };
-        let path = format!("/ws/labs/{}/vms/{}/serial", enc(&id), enc(vm));
-        self.open_terminal(ctx, path, format!("Consola serial · {vm}"));
-        self.drawer_tab = DrawerTab::Terminal;
-        self.bottom_drawer_visible = true;
+        self.open_terminal_window(ctx, WindowKind::Serial, vm);
     }
+}
+
+/// Dibuja una sesión de terminal (shell o consola serial). Devuelve `true` si
+/// el usuario pulsó «Cerrar» en la cabecera de la sesión.
+pub(in crate::native) fn draw_terminal_session(
+    ui: &mut egui::Ui,
+    session: &TerminalSession,
+    show_close: bool,
+) -> bool {
+    let alive = session.alive.load(Ordering::Relaxed);
+    let mut close = false;
+    ui.horizontal(|ui| {
+        ui.strong(&session.title);
+        ui.label(
+            egui::RichText::new(if alive {
+                "• conectada"
+            } else {
+                "○ cerrada"
+            })
+            .color(if alive {
+                crate::native::app::OK_COLOR
+            } else {
+                crate::native::app::MUTED
+            }),
+        );
+        if ui.small_button("Limpiar").clicked() {
+            if let Ok(mut guard) = session.screen.lock() {
+                guard.reset();
+            }
+        }
+        if show_close && ui.small_button("Cerrar").clicked() {
+            close = true;
+        }
+    });
+    let footer_height = 46.0;
+    let term_height = (ui.available_height() - footer_height).max(160.0);
+    let input_id = ui.make_persistent_id(("terminal-input", &session.title));
+    let focus_pending = session.focus_pending.swap(false, Ordering::SeqCst);
+    let mut typed: Vec<u8> = Vec::new();
+    egui::Frame::group(ui.style()).fill(TERM_BG).show(ui, |ui| {
+        egui::ScrollArea::both()
+            .id_salt(("terminal-output", &session.title))
+            .max_height(term_height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                typed = draw_terminal(ui, &session.screen, input_id, focus_pending);
+            });
+    });
+    if !typed.is_empty() && alive {
+        let _ = session
+            .input
+            .send(TermCmd::Data(String::from_utf8_lossy(&typed).into_owned()));
+    }
+    let send = |data: &str| {
+        if alive {
+            let _ = session.input.send(TermCmd::Data(data.to_string()));
+        }
+    };
+    let mut quick_button_clicked = false;
+    ui.horizontal(|ui| {
+        if ui.button("Ctrl+C").clicked() {
+            send("\x03");
+            quick_button_clicked = true;
+        }
+        if ui.button("Ctrl+D").clicked() {
+            send("\x04");
+            quick_button_clicked = true;
+        }
+        if ui.button("Ctrl+L").clicked() {
+            send("\x0c");
+            quick_button_clicked = true;
+        }
+        if ui.button("Tab").clicked() {
+            send("\t");
+            quick_button_clicked = true;
+        }
+        if ui.button("Esc").clicked() {
+            send("\x1b");
+            quick_button_clicked = true;
+        }
+        ui.label(
+            egui::RichText::new(
+                "Haz clic en la pantalla y escribe o pulsa combinaciones directas \
+                 (Ctrl+C/D/L, Ctrl+flechas, Shift+Tab, Alt+tecla…).",
+            )
+            .color(crate::native::app::MUTED)
+            .small(),
+        );
+    });
+    if quick_button_clicked {
+        ui.memory_mut(|memory| memory.request_focus(input_id));
+    }
+    if !alive {
+        ui.label(
+            egui::RichText::new("La sesión WebSocket está cerrada.")
+                .color(crate::native::app::MUTED)
+                .small(),
+        );
+    }
+    close
+}
+
+/// Dibuja la rejilla de la terminal, captura teclado si tiene foco y devuelve
+/// los bytes que deben enviarse al PTY.
+fn draw_terminal(
+    ui: &mut egui::Ui,
+    screen: &Arc<Mutex<TermEmu>>,
+    input_id: egui::Id,
+    focus_pending: bool,
+) -> Vec<u8> {
+    let mut typed = Vec::new();
+    let Ok(emu) = screen.lock() else {
+        return typed;
+    };
+    let font = egui::FontId::monospace(TERM_FONT_SIZE);
+    let size = egui::vec2(
+        emu.cols as f32 * CELL_W + 8.0,
+        emu.rows as f32 * CELL_H + 8.0,
+    );
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let response = ui.interact(rect, input_id, egui::Sense::click());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 2.0, TERM_BG);
+    let origin = rect.min + egui::vec2(4.0, 4.0);
+    for row in 0..emu.rows {
+        let y = origin.y + row as f32 * CELL_H;
+        // Fondos de celda (SGR 40-47, 100-107 y 48;...).
+        for col in 0..emu.cols {
+            if let Some(bg) = emu.grid[row * emu.cols + col].bg {
+                let cell_rect = egui::Rect::from_min_size(
+                    egui::pos2(origin.x + col as f32 * CELL_W, y),
+                    egui::vec2(CELL_W, CELL_H),
+                );
+                painter.rect_filled(cell_rect, 0.0, bg);
+            }
+        }
+        // Agrupa caracteres consecutivos con el mismo estilo en una sola
+        // llamada de texto para no crear una galley por celda.
+        let mut col = 0;
+        while col < emu.cols {
+            let first = emu.grid[row * emu.cols + col];
+            let fg = first.fg;
+            let bold = first.bold;
+            let start = col;
+            let mut run = String::new();
+            while col < emu.cols {
+                let cell = emu.grid[row * emu.cols + col];
+                if cell.fg != fg || cell.bold != bold {
+                    break;
+                }
+                run.push(cell.ch);
+                col += 1;
+            }
+            if run.trim().is_empty() {
+                continue;
+            }
+            let color = fg.unwrap_or(TERM_FG);
+            let color = if bold {
+                Color32::from_rgb(
+                    color.r().saturating_add(25),
+                    color.g().saturating_add(25),
+                    color.b().saturating_add(25),
+                )
+            } else {
+                color
+            };
+            painter.text(
+                egui::pos2(origin.x + start as f32 * CELL_W, y),
+                egui::Align2::LEFT_TOP,
+                run,
+                font.clone(),
+                color,
+            );
+        }
+    }
+    if emu.cursor_visible && emu.cursor_row < emu.rows && emu.cursor_col < emu.cols {
+        let cursor = egui::Rect::from_min_size(
+            egui::pos2(
+                origin.x + emu.cursor_col as f32 * CELL_W,
+                origin.y + emu.cursor_row as f32 * CELL_H,
+            ),
+            egui::vec2(CELL_W, CELL_H),
+        );
+        painter.rect_stroke(
+            cursor,
+            0.0,
+            egui::Stroke::new(1.5, Color32::from_rgb(140, 200, 255)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if response.clicked() || focus_pending {
+        response.request_focus();
+    }
+    if response.has_focus() {
+        typed = ui.input(|input| terminal_events_to_bytes(&input.events, input.modifiers));
+    }
+    typed
+}
+
+/// Convierte los eventos de teclado de egui en bytes para el PTY.
+///
+/// Mantiene los modificadores del propio evento (no solo los globales del
+/// frame) para no perder combinaciones ni confundir AltGr con Ctrl; traduce
+/// `Copy`/`Cut` a Ctrl+C/Ctrl+X porque el backend de ventana intercepta esas
+/// teclas antes de entregarlas como `Event::Key`; y pega con Ctrl+V.
+pub(in crate::native) fn terminal_events_to_bytes(
+    events: &[egui::Event],
+    current_modifiers: egui::Modifiers,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut mods = current_modifiers;
+    for event in events {
+        match event {
+            egui::Event::ModifiersChanged(new_mods) => {
+                mods = *new_mods;
+            }
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                mods = *modifiers;
+                if let Some(bytes) = key_to_terminal_bytes(*key, *modifiers) {
+                    out.extend_from_slice(&bytes);
+                }
+            }
+            egui::Event::Text(text) => {
+                // Las combinaciones Ctrl+tecla ya se traducen en `Event::Key`
+                // y no deben duplicar texto; AltGr (Ctrl+Alt) sí escribe.
+                if (mods.ctrl || mods.command) && !mods.alt {
+                    continue;
+                }
+                if mods.alt && !mods.ctrl && !mods.command {
+                    // Alt+tecla imprimible = ESC + carácter (convención xterm).
+                    out.push(0x1b);
+                }
+                out.extend_from_slice(text.replace('\n', "\r").as_bytes());
+            }
+            egui::Event::Paste(text) => {
+                out.extend_from_slice(text.replace('\n', "\r").as_bytes());
+            }
+            egui::Event::Copy => out.push(0x03),
+            egui::Event::Cut => out.push(0x18),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn feed_screen(screen: &Arc<Mutex<TermEmu>>, bytes: &[u8], ctx: &egui::Context) {
@@ -166,13 +418,21 @@ fn feed_screen(screen: &Arc<Mutex<TermEmu>>, bytes: &[u8], ctx: &egui::Context) 
 
 /// Traduce una tecla egui a los bytes que espera una PTY/PowerShell/serial.
 /// Devuelve `None` para teclas de texto imprimible (las cubre `Event::Text`).
+///
+/// Admite Ctrl+tecla (incluidos `^@`, `^[`, `^\`, `^]`, `^^` y `^_`),
+/// Alt+tecla (prefijo ESC), Shift+Tab (backtab) y parámetros xterm estándar
+/// para flechas, Inicio/Fin, Insert/Supr, RePág/AvPág y F1–F12 con Shift, Alt
+/// y/o Ctrl. Ctrl+Alt se trata como AltGr y no como combinación de control.
 pub(in crate::native) fn key_to_terminal_bytes(
     key: egui::Key,
     modifiers: egui::Modifiers,
 ) -> Option<Vec<u8>> {
     use egui::Key::*;
     let ctrl = modifiers.ctrl || modifiers.command;
-    if ctrl {
+    let alt = modifiers.alt;
+    let shift = modifiers.shift;
+    let ctrl_combo = ctrl && !alt;
+    if ctrl_combo {
         if let Some(byte) = match key {
             A => Some(0x01),
             B => Some(0x02),
@@ -200,55 +460,92 @@ pub(in crate::native) fn key_to_terminal_bytes(
             X => Some(0x18),
             Y => Some(0x19),
             Z => Some(0x1a),
-            Space => Some(0x00),
+            Space | Num2 => Some(0x00),
+            Backspace => Some(0x08),
+            OpenBracket => Some(0x1b),
+            Backslash => Some(0x1c),
+            CloseBracket => Some(0x1d),
+            Backtick | Num6 => Some(0x1e),
+            Slash | Minus => Some(0x1f),
             _ => None,
         } {
             return Some(vec![byte]);
         }
-        if matches!(key, OpenBracket) {
-            return Some(vec![0x1b]);
+    }
+    // Backtab (Shift+Tab) sin Ctrl/Alt.
+    if key == Tab && shift && !ctrl && !alt {
+        return Some(b"\x1b[Z".to_vec());
+    }
+
+    // Parámetro xterm de modificadores: 1 + Shift + 2*Alt + 4*Ctrl.
+    let modifier_param = 1 + u8::from(shift) + 2 * u8::from(alt) + 4 * u8::from(ctrl);
+    let arrow = |final_ch: char| -> String {
+        if modifier_param == 1 {
+            format!("\x1b[{final_ch}")
+        } else {
+            format!("\x1b[1;{modifier_param}{final_ch}")
         }
-        if matches!(key, Backslash) {
-            return Some(vec![0x1c]);
+    };
+    let tilde = |code: u8| -> String {
+        if modifier_param == 1 {
+            format!("\x1b[{code}~")
+        } else {
+            format!("\x1b[{code};{modifier_param}~")
         }
-        if matches!(key, CloseBracket) {
-            return Some(vec![0x1d]);
-        }
-        if matches!(key, Backtick) {
-            return Some(vec![0x1e]);
-        }
+    };
+    let special = match key {
+        ArrowUp => Some(arrow('A')),
+        ArrowDown => Some(arrow('B')),
+        ArrowRight => Some(arrow('C')),
+        ArrowLeft => Some(arrow('D')),
+        Home => Some(arrow('H')),
+        End => Some(arrow('F')),
+        Insert => Some(tilde(2)),
+        Delete => Some(tilde(3)),
+        PageUp => Some(tilde(5)),
+        PageDown => Some(tilde(6)),
+        F1 => Some(if modifier_param == 1 {
+            "\x1bOP".into()
+        } else {
+            format!("\x1b[1;{modifier_param}P")
+        }),
+        F2 => Some(if modifier_param == 1 {
+            "\x1bOQ".into()
+        } else {
+            format!("\x1b[1;{modifier_param}Q")
+        }),
+        F3 => Some(if modifier_param == 1 {
+            "\x1bOR".into()
+        } else {
+            format!("\x1b[1;{modifier_param}R")
+        }),
+        F4 => Some(if modifier_param == 1 {
+            "\x1bOS".into()
+        } else {
+            format!("\x1b[1;{modifier_param}S")
+        }),
+        F5 => Some(tilde(15)),
+        F6 => Some(tilde(17)),
+        F7 => Some(tilde(18)),
+        F8 => Some(tilde(19)),
+        F9 => Some(tilde(20)),
+        F10 => Some(tilde(21)),
+        F11 => Some(tilde(23)),
+        F12 => Some(tilde(24)),
+        _ => None,
+    };
+    if let Some(seq) = special {
+        return Some(seq.into_bytes());
     }
     let seq = match key {
         Enter => Some("\r".to_string()),
         Tab => Some("\t".to_string()),
         Backspace => Some("\x7f".to_string()),
         Escape => Some("\x1b".to_string()),
-        Delete => Some("\x1b[3~".into()),
-        Insert => Some("\x1b[2~".into()),
-        ArrowUp => Some("\x1b[A".into()),
-        ArrowDown => Some("\x1b[B".into()),
-        ArrowRight => Some("\x1b[C".into()),
-        ArrowLeft => Some("\x1b[D".into()),
-        Home => Some("\x1b[H".into()),
-        End => Some("\x1b[F".into()),
-        PageUp => Some("\x1b[5~".into()),
-        PageDown => Some("\x1b[6~".into()),
-        F1 => Some("\x1bOP".into()),
-        F2 => Some("\x1bOQ".into()),
-        F3 => Some("\x1bOR".into()),
-        F4 => Some("\x1bOS".into()),
-        F5 => Some("\x1b[15~".into()),
-        F6 => Some("\x1b[17~".into()),
-        F7 => Some("\x1b[18~".into()),
-        F8 => Some("\x1b[19~".into()),
-        F9 => Some("\x1b[20~".into()),
-        F10 => Some("\x1b[21~".into()),
-        F11 => Some("\x1b[23~".into()),
-        F12 => Some("\x1b[24~".into()),
         _ => None,
     };
     let mut bytes = seq?.into_bytes();
-    if modifiers.alt {
+    if alt {
         let mut out = vec![0x1b];
         out.append(&mut bytes);
         bytes = out;
@@ -258,8 +555,18 @@ pub(in crate::native) fn key_to_terminal_bytes(
 
 #[cfg(test)]
 mod tests {
-    use super::key_to_terminal_bytes;
+    use super::{key_to_terminal_bytes, terminal_events_to_bytes};
     use eframe::egui;
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
 
     #[test]
     fn traduce_teclas_de_control_y_navegacion() {
@@ -279,5 +586,64 @@ mod tests {
             key_to_terminal_bytes(egui::Key::A, egui::Modifiers::NONE),
             None
         );
+    }
+
+    #[test]
+    fn traduce_combinaciones_con_modificadores() {
+        use egui::Key::*;
+        let ctrl = egui::Modifiers::CTRL;
+        let shift = egui::Modifiers::SHIFT;
+        let alt = egui::Modifiers::ALT;
+        assert_eq!(key_to_terminal_bytes(Tab, shift), Some(b"\x1b[Z".to_vec()));
+        assert_eq!(
+            key_to_terminal_bytes(ArrowUp, ctrl),
+            Some(b"\x1b[1;5A".to_vec())
+        );
+        assert_eq!(
+            key_to_terminal_bytes(ArrowRight, shift),
+            Some(b"\x1b[1;2C".to_vec())
+        );
+        assert_eq!(
+            key_to_terminal_bytes(ArrowLeft, alt),
+            Some(b"\x1b[1;3D".to_vec())
+        );
+        assert_eq!(
+            key_to_terminal_bytes(Delete, ctrl | shift),
+            Some(b"\x1b[3;6~".to_vec())
+        );
+        assert_eq!(key_to_terminal_bytes(Backspace, ctrl), Some(vec![0x08]));
+        assert_eq!(key_to_terminal_bytes(Minus, ctrl), Some(vec![0x1f]));
+        assert_eq!(key_to_terminal_bytes(Num2, ctrl), Some(vec![0x00]));
+        assert_eq!(
+            key_to_terminal_bytes(F5, ctrl),
+            Some(b"\x1b[15;5~".to_vec())
+        );
+        assert_eq!(key_to_terminal_bytes(C, ctrl | shift), Some(vec![0x03]));
+    }
+
+    #[test]
+    fn convierte_eventos_y_respeta_altgr() {
+        let ctrl = egui::Modifiers::CTRL;
+        let alt = egui::Modifiers::ALT;
+        let events = vec![egui::Event::Copy, egui::Event::Cut, key(egui::Key::C, ctrl)];
+        assert_eq!(
+            terminal_events_to_bytes(&events, egui::Modifiers::NONE),
+            vec![0x03, 0x18, 0x03]
+        );
+
+        // Alt+tecla imprimible: el Key no genera bytes y el Text lleva ESC.
+        let events = vec![key(egui::Key::A, alt), egui::Event::Text("a".into())];
+        assert_eq!(
+            terminal_events_to_bytes(&events, egui::Modifiers::NONE),
+            b"\x1ba".to_vec()
+        );
+
+        // AltGr (Ctrl+Alt) debe escribir el carácter sin prefijo ESC.
+        let events = vec![egui::Event::Text("@".into())];
+        assert_eq!(terminal_events_to_bytes(&events, ctrl | alt), b"@".to_vec());
+
+        // Ctrl+tecla no duplica el texto que emite el backend de ventana.
+        let events = vec![key(egui::Key::C, ctrl), egui::Event::Text("c".into())];
+        assert_eq!(terminal_events_to_bytes(&events, ctrl), vec![0x03]);
     }
 }

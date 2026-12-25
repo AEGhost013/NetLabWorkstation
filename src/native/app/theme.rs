@@ -243,6 +243,37 @@ fn ribbon_button_impl(
     enabled && response.clicked()
 }
 
+/// Fila de menú contextual/desplegable con icono, etiqueta y atajo opcional.
+pub(in crate::native) fn menu_item(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    shortcut: Option<&str>,
+    enabled: bool,
+) -> bool {
+    let mut button = egui::Button::new(format!("{icon}  {label}"));
+    if let Some(shortcut) = shortcut {
+        button = button.shortcut_text(shortcut);
+    }
+    ui.add_enabled(enabled, button).clicked()
+}
+
+/// Variante destructiva de [`menu_item`], con texto en color de peligro.
+pub(in crate::native) fn danger_menu_item(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    shortcut: Option<&str>,
+    enabled: bool,
+) -> bool {
+    let mut button =
+        egui::Button::new(egui::RichText::new(format!("{icon}  {label}")).color(ERR_COLOR));
+    if let Some(shortcut) = shortcut {
+        button = button.shortcut_text(shortcut);
+    }
+    ui.add_enabled(enabled, button).clicked()
+}
+
 /// Botón primario reutilizable para acciones principales de vistas y diálogos.
 pub(in crate::native) fn primary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     primary_button_enabled(ui, text, true, "")

@@ -690,13 +690,14 @@ async fn upload_resource(
     body: Body,
 ) -> ApiResult<Json<Value>> {
     app.auth.touch();
+    let lib = app.manager.resources();
     let dir_rel = crate::resources::normalize_rel(&query.dir)?;
     let name = crate::resources::validate_file_name(&query.name)?;
-    let lib = app.manager.resources();
-    let dir = resource_blocking({
+    let (dest_rel, dir) = resource_blocking({
         let dir_rel = dir_rel.clone();
+        let name = name.clone();
         let lib = lib.clone();
-        move || lib.upload_target_dir(&dir_rel)
+        move || lib.upload_dest_dir(&dir_rel, &name)
     })
     .await?;
     let target = dir.join(&name);
@@ -777,10 +778,10 @@ async fn upload_resource(
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(anyhow::anyhow!("guardando {name}: {e}").into());
     }
-    let rel_path = if dir_rel.is_empty() {
+    let rel_path = if dest_rel.is_empty() {
         name.clone()
     } else {
-        format!("{dir_rel}/{name}")
+        format!("{dest_rel}/{name}")
     };
     let entry = resource_blocking(move || lib.stat(&rel_path)).await?;
     Ok(Json(serde_json::to_value(entry)?))

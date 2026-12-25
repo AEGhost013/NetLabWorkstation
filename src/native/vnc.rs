@@ -5,8 +5,9 @@
 //! eventos de teclado y ratón se reenvían como mensajes RFB `KeyEvent` y
 //! `PointerEvent`. No necesita noVNC ni un navegador embebido.
 
-use crate::native::api::enc;
-use crate::native::app::{DrawerTab, NativeApp};
+use crate::native::api::{enc, ApiClient};
+use crate::native::app::NativeApp;
+use crate::native::window_layout::WindowKind;
 use eframe::egui;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -504,246 +505,241 @@ fn send_text(input: &Sender<VncCmd>, text: &str) {
 }
 
 impl NativeApp {
-    /// Abre la pantalla VNC de una VM en marcha.
+    /// Abre la pantalla VNC de una VM en marcha como ventana flotante/nativa.
     pub(in crate::native) fn open_vnc(&mut self, ctx: &egui::Context, vm: &str) {
-        self.close_vnc();
-        let Some(lab_id) = self.current_lab.clone() else {
-            return;
-        };
-        let client = self.client.clone();
-        let url = client.ws_url(&format!("/ws/labs/{}/vms/{}/vnc", enc(&lab_id), enc(vm)));
-        let frame = Arc::new(Mutex::new(VncFrame::default()));
-        let alive = Arc::new(AtomicBool::new(true));
-        let (tx, rx) = channel::<VncCmd>();
-        let frame_thread = Arc::clone(&frame);
-        let alive_thread = Arc::clone(&alive);
-        let ctx_thread = ctx.clone();
-        std::thread::spawn(move || {
-            let result = (|| -> Result<(), String> {
-                let (ws, _resp) =
-                    tungstenite::connect(&url).map_err(|e| format!("conectando VNC: {e}"))?;
-                if let MaybeTlsStream::Plain(stream) = ws.get_ref() {
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(80)));
-                    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-                }
-                let mut rfb = Rfb {
-                    ws,
-                    buf: VecDeque::new(),
-                    input: rx,
-                    alive: Arc::clone(&alive_thread),
-                    ctx: ctx_thread.clone(),
-                    closed: false,
-                };
-                rfb.run(&frame_thread)
-            })();
-            if let Err(err) = result {
-                if alive_thread.swap(false, Ordering::SeqCst) {
-                    if let Ok(mut f) = frame_thread.lock() {
-                        f.error = Some(err);
-                        f.version = f.version.wrapping_add(1);
-                    }
-                }
-            }
-            alive_thread.store(false, Ordering::SeqCst);
-            ctx_thread.request_repaint();
-        });
-        self.vnc = Some(VncSession {
-            title: format!("Pantalla VNC · {vm}"),
-            frame,
-            input: tx,
-            alive,
-            texture: None,
-            last_pointer: (0, 0, 0),
-            mods: egui::Modifiers::NONE,
-            drawn_version: 0,
-        });
-        self.drawer_tab = DrawerTab::Terminal;
-        self.bottom_drawer_visible = true;
+        self.open_terminal_window(ctx, WindowKind::Vnc, vm);
     }
+}
 
-    /// Cierra la sesión VNC activa si existe.
-    pub(in crate::native) fn close_vnc(&mut self) {
-        if let Some(vnc) = self.vnc.take() {
-            vnc.alive.store(false, Ordering::SeqCst);
-            let _ = vnc.input.send(VncCmd::Close);
-        }
-    }
-
-    /// Dibuja la sesión VNC activa y reenvía ratón/teclado. Devuelve `false`
-    /// si no hay sesión que mostrar.
-    pub(in crate::native) fn view_vnc(&mut self, ui: &mut egui::Ui) -> bool {
-        let Some(vnc) = &mut self.vnc else {
-            return false;
-        };
-        let mut close = false;
-        ui.horizontal(|ui| {
-            ui.strong(&vnc.title);
-            let alive = vnc.alive.load(Ordering::Relaxed);
-            ui.label(
-                egui::RichText::new(if alive {
-                    "• conectada"
-                } else {
-                    "○ cerrada"
-                })
-                .color(if alive {
-                    crate::native::app::OK_COLOR
-                } else {
-                    crate::native::app::MUTED
-                }),
-            );
-            if ui.small_button("Cerrar VNC").clicked() {
-                close = true;
+/// Crea una sesión VNC (WebSocket RFB en hilo lector) para una VM.
+pub(in crate::native) fn connect_vnc(
+    client: ApiClient,
+    ctx: &egui::Context,
+    lab_id: &str,
+    vm: &str,
+    title: String,
+) -> VncSession {
+    let url = client.ws_url(&format!("/ws/labs/{}/vms/{}/vnc", enc(lab_id), enc(vm)));
+    let frame = Arc::new(Mutex::new(VncFrame::default()));
+    let alive = Arc::new(AtomicBool::new(true));
+    let (tx, rx) = channel::<VncCmd>();
+    let frame_thread = Arc::clone(&frame);
+    let alive_thread = Arc::clone(&alive);
+    let ctx_thread = ctx.clone();
+    std::thread::spawn(move || {
+        let result = (|| -> Result<(), String> {
+            let (ws, _resp) =
+                tungstenite::connect(&url).map_err(|e| format!("conectando VNC: {e}"))?;
+            if let MaybeTlsStream::Plain(stream) = ws.get_ref() {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(80)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
             }
-        });
-        if close {
-            self.close_vnc();
-            return false;
-        }
-        // Actualización de textura controlada por `last_version` en `progress`.
-        let (fw, fh, fver, ferr, pixels) = {
-            let f = match vnc.frame.lock() {
-                Ok(f) => f,
-                Err(_) => return true,
+            let mut rfb = Rfb {
+                ws,
+                buf: VecDeque::new(),
+                input: rx,
+                alive: Arc::clone(&alive_thread),
+                ctx: ctx_thread.clone(),
+                closed: false,
             };
-            (
-                f.width,
-                f.height,
-                f.version,
-                f.error.clone(),
-                if f.width > 0 {
-                    Some(f.rgba.clone())
-                } else {
-                    None
-                },
-            )
-        };
-        if fw > 0 && fh > 0 && fver != vnc.drawn_version {
-            if let Some(rgba) = pixels {
-                if rgba.len() == fw as usize * fh as usize * 4 {
-                    let image =
-                        egui::ColorImage::from_rgba_unmultiplied([fw as usize, fh as usize], &rgba);
-                    match &mut vnc.texture {
-                        Some(tex) => {
-                            tex.set(image, egui::TextureOptions::LINEAR);
-                        }
-                        _ => {
-                            vnc.texture = Some(ui.ctx().load_texture(
-                                format!("vnc-{}", fver),
-                                image,
-                                egui::TextureOptions::LINEAR,
-                            ));
-                        }
-                    }
-                    vnc.drawn_version = fver;
+            rfb.run(&frame_thread)
+        })();
+        if let Err(err) = result {
+            if alive_thread.swap(false, Ordering::SeqCst) {
+                if let Ok(mut f) = frame_thread.lock() {
+                    f.error = Some(err);
+                    f.version = f.version.wrapping_add(1);
                 }
             }
         }
-        if let Some(err) = ferr {
-            ui.label(egui::RichText::new(err).color(crate::native::app::ERR_COLOR));
-        }
-        let Some(tex) = &vnc.texture else {
-            ui.label(
-                egui::RichText::new("Conectando con la pantalla VNC…")
-                    .color(crate::native::app::MUTED),
-            );
-            return true;
-        };
-        let (iw, ih) = (fw.max(1) as f32, fh.max(1) as f32);
-        let max_w = ui.available_width().max(160.0);
-        let max_h = (ui.available_height() - 90.0).max(180.0);
-        let scale = (max_w / iw).min(max_h / ih).max(0.05);
-        let size = egui::vec2(iw * scale, ih * scale);
-        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
-        let painter = ui.painter_at(rect);
-        painter.image(
-            tex.id(),
-            rect,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            egui::Color32::WHITE,
-        );
-        if response.clicked() {
-            response.request_focus();
-        }
-        // Ratón: reenvía cambios de botón/posición mientras esté sobre la pantalla.
-        let (pointer_pos, mask, scroll) = ui.input(|i| {
-            let mut mask = 0u8;
-            if i.pointer.button_down(egui::PointerButton::Primary) {
-                mask |= 1;
-            }
-            if i.pointer.button_down(egui::PointerButton::Middle) {
-                mask |= 2;
-            }
-            if i.pointer.button_down(egui::PointerButton::Secondary) {
-                mask |= 4;
-            }
-            (i.pointer.interact_pos(), mask, i.smooth_scroll_delta.y)
-        });
-        let hovered = response.hovered();
-        if hovered || mask != 0 || vnc.last_pointer.0 != 0 {
-            if let Some(pos) = pointer_pos {
-                if rect.contains(pos) || vnc.last_pointer.0 != 0 {
-                    let x =
-                        (((pos.x - rect.min.x) / rect.width()) * iw).clamp(0.0, iw - 1.0) as u16;
-                    let y =
-                        (((pos.y - rect.min.y) / rect.height()) * ih).clamp(0.0, ih - 1.0) as u16;
-                    if (mask, x, y) != vnc.last_pointer {
-                        let _ = vnc.input.send(VncCmd::Pointer(mask, x, y));
-                        vnc.last_pointer = (mask, x, y);
-                    }
-                }
-            }
-            if scroll.abs() > 0.1 && hovered {
-                let (x, y) = (vnc.last_pointer.1, vnc.last_pointer.2);
-                let wheel = if scroll > 0.0 { 8 } else { 16 };
-                let _ = vnc.input.send(VncCmd::Pointer(wheel, x, y));
-                let _ = vnc.input.send(VncCmd::Pointer(mask, x, y));
-            }
-        }
-        // Teclado.
-        if !response.has_focus() {
-            ui.label(
-                egui::RichText::new("Haz clic en la pantalla para enviar teclado y ratón.")
-                    .color(crate::native::app::MUTED)
-                    .small(),
-            );
-            return true;
-        }
-        let (events, new_mods) = ui.input(|i| (i.events.clone(), i.modifiers));
-        send_mods(&vnc.input, &mut vnc.mods, new_mods);
-        for event in events {
-            match event {
-                egui::Event::Text(text) => {
-                    if !new_mods.ctrl && !new_mods.command && !new_mods.alt {
-                        send_text(&vnc.input, &text);
-                    }
-                }
-                egui::Event::Paste(text) => send_text(&vnc.input, &text),
-                egui::Event::Key {
-                    key,
-                    pressed,
-                    modifiers,
-                    ..
-                } => {
-                    if let Some(sym) = keysym_for(key) {
-                        if is_text_key(key)
-                            && !modifiers.ctrl
-                            && !modifiers.command
-                            && !modifiers.alt
-                            && key != egui::Key::Space
-                        {
-                            continue;
-                        }
-                        if key == egui::Key::Space && !modifiers.ctrl && !modifiers.alt {
-                            continue; // lo cubre Event::Text
-                        }
-                        let _ = vnc.input.send(VncCmd::Key(pressed, sym));
-                    }
-                }
-                _ => {}
-            }
-        }
-        true
+        alive_thread.store(false, Ordering::SeqCst);
+        ctx_thread.request_repaint();
+    });
+    VncSession {
+        title,
+        frame,
+        input: tx,
+        alive,
+        texture: None,
+        last_pointer: (0, 0, 0),
+        mods: egui::Modifiers::NONE,
+        drawn_version: 0,
     }
+}
+
+/// Cierra una sesión VNC y avisa a su hilo lector.
+pub(in crate::native) fn close_vnc_session(vnc: VncSession) {
+    vnc.alive.store(false, Ordering::SeqCst);
+    let _ = vnc.input.send(VncCmd::Close);
+}
+
+/// Dibuja una sesión VNC reenviando ratón/teclado. Devuelve `true` si el
+/// usuario pulsó «Cerrar VNC» en la cabecera de la ventana.
+pub(in crate::native) fn draw_vnc_session(ui: &mut egui::Ui, vnc: &mut VncSession) -> bool {
+    let mut close = false;
+    ui.horizontal(|ui| {
+        ui.strong(&vnc.title);
+        let alive = vnc.alive.load(Ordering::Relaxed);
+        ui.label(
+            egui::RichText::new(if alive {
+                "• conectada"
+            } else {
+                "○ cerrada"
+            })
+            .color(if alive {
+                crate::native::app::OK_COLOR
+            } else {
+                crate::native::app::MUTED
+            }),
+        );
+        if ui.small_button("Cerrar VNC").clicked() {
+            close = true;
+        }
+    });
+    if close {
+        return true;
+    }
+    // Actualización de textura controlada por `last_version` en `progress`.
+    let (fw, fh, fver, ferr, pixels) = {
+        let f = match vnc.frame.lock() {
+            Ok(f) => f,
+            Err(_) => return false,
+        };
+        (
+            f.width,
+            f.height,
+            f.version,
+            f.error.clone(),
+            if f.width > 0 {
+                Some(f.rgba.clone())
+            } else {
+                None
+            },
+        )
+    };
+    if fw > 0 && fh > 0 && fver != vnc.drawn_version {
+        if let Some(rgba) = pixels {
+            if rgba.len() == fw as usize * fh as usize * 4 {
+                let image =
+                    egui::ColorImage::from_rgba_unmultiplied([fw as usize, fh as usize], &rgba);
+                match &mut vnc.texture {
+                    Some(tex) => {
+                        tex.set(image, egui::TextureOptions::LINEAR);
+                    }
+                    _ => {
+                        vnc.texture = Some(ui.ctx().load_texture(
+                            format!("vnc-{}", fver),
+                            image,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
+                }
+                vnc.drawn_version = fver;
+            }
+        }
+    }
+    if let Some(err) = ferr {
+        ui.label(egui::RichText::new(err).color(crate::native::app::ERR_COLOR));
+    }
+    let Some(tex) = &vnc.texture else {
+        ui.label(
+            egui::RichText::new("Conectando con la pantalla VNC…").color(crate::native::app::MUTED),
+        );
+        return false;
+    };
+    let (iw, ih) = (fw.max(1) as f32, fh.max(1) as f32);
+    let max_w = ui.available_width().max(160.0);
+    let max_h = (ui.available_height() - 90.0).max(180.0);
+    let scale = (max_w / iw).min(max_h / ih).max(0.05);
+    let size = egui::vec2(iw * scale, ih * scale);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+    let painter = ui.painter_at(rect);
+    painter.image(
+        tex.id(),
+        rect,
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        egui::Color32::WHITE,
+    );
+    if response.clicked() {
+        response.request_focus();
+    }
+    // Ratón: reenvía cambios de botón/posición mientras esté sobre la pantalla.
+    let (pointer_pos, mask, scroll) = ui.input(|i| {
+        let mut mask = 0u8;
+        if i.pointer.button_down(egui::PointerButton::Primary) {
+            mask |= 1;
+        }
+        if i.pointer.button_down(egui::PointerButton::Middle) {
+            mask |= 2;
+        }
+        if i.pointer.button_down(egui::PointerButton::Secondary) {
+            mask |= 4;
+        }
+        (i.pointer.interact_pos(), mask, i.smooth_scroll_delta.y)
+    });
+    let hovered = response.hovered();
+    if hovered || mask != 0 || vnc.last_pointer.0 != 0 {
+        if let Some(pos) = pointer_pos {
+            if rect.contains(pos) || vnc.last_pointer.0 != 0 {
+                let x = (((pos.x - rect.min.x) / rect.width()) * iw).clamp(0.0, iw - 1.0) as u16;
+                let y = (((pos.y - rect.min.y) / rect.height()) * ih).clamp(0.0, ih - 1.0) as u16;
+                if (mask, x, y) != vnc.last_pointer {
+                    let _ = vnc.input.send(VncCmd::Pointer(mask, x, y));
+                    vnc.last_pointer = (mask, x, y);
+                }
+            }
+        }
+        if scroll.abs() > 0.1 && hovered {
+            let (x, y) = (vnc.last_pointer.1, vnc.last_pointer.2);
+            let wheel = if scroll > 0.0 { 8 } else { 16 };
+            let _ = vnc.input.send(VncCmd::Pointer(wheel, x, y));
+            let _ = vnc.input.send(VncCmd::Pointer(mask, x, y));
+        }
+    }
+    // Teclado.
+    if !response.has_focus() {
+        ui.label(
+            egui::RichText::new("Haz clic en la pantalla para enviar teclado y ratón.")
+                .color(crate::native::app::MUTED)
+                .small(),
+        );
+        return false;
+    }
+    let (events, new_mods) = ui.input(|i| (i.events.clone(), i.modifiers));
+    send_mods(&vnc.input, &mut vnc.mods, new_mods);
+    for event in events {
+        match event {
+            egui::Event::Text(text) => {
+                if !new_mods.ctrl && !new_mods.command && !new_mods.alt {
+                    send_text(&vnc.input, &text);
+                }
+            }
+            egui::Event::Paste(text) => send_text(&vnc.input, &text),
+            egui::Event::Key {
+                key,
+                pressed,
+                modifiers,
+                ..
+            } => {
+                if let Some(sym) = keysym_for(key) {
+                    if is_text_key(key)
+                        && !modifiers.ctrl
+                        && !modifiers.command
+                        && !modifiers.alt
+                        && key != egui::Key::Space
+                    {
+                        continue;
+                    }
+                    if key == egui::Key::Space && !modifiers.ctrl && !modifiers.alt {
+                        continue; // lo cubre Event::Text
+                    }
+                    let _ = vnc.input.send(VncCmd::Key(pressed, sym));
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 #[cfg(test)]

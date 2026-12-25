@@ -15,6 +15,8 @@
 - Opcional (plugin Wireshark): `tcpdump`, `nsenter`, `python3`, `ip` y
   `wireshark` (paquete p. ej. `wireshark-qt`). Sin Wireshark el plugin sigue
   disponible para diagnóstico y capturas `.pcap`.
+- Rust estable y Cargo (edition 2021), más un enlazador/C instalado
+  (por ejemplo `build-essential` y `pkg-config` en Debian/Ubuntu).
 
 Comprobación del entorno:
 
@@ -46,15 +48,25 @@ El subcomando sale con código 1 si falla alguna comprobación obligatoria.
 El estado debe aislarse con `NETLAB_HOME` temporal para no tocar datos reales:
 
 ```bash
-# Compilar y ejecutar en desarrollo con estado aislado
-NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- serve --port 8787
+# Comprobar el entorno sin modificar el sistema
+cargo run --release -- preflight
 
-# Binario de release (incluye los assets embebidos)
+# Compilar el binario de release (backend, GUI nativa y assets embebidos)
 cargo build --release
 
-# Preflight sin arrancar la UI
-cargo run --release -- preflight
+# Ejecutar el frontend nativo con backend embebido y estado aislado
+NETLAB_HOME=/tmp/opencode/netlab-dev ./target/release/netlab-workstation gui --port 8787
+
+# Equivalente en un solo paso (recompila si hay cambios)
+NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- gui --port 8787
+
+# Backend + UI web legacy en desarrollo con estado aislado
+NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- serve --port 8787
 ```
+
+Tras editar `src/native/` o `assets/` hay que recompilar y reiniciar el binario
+en ejecución; una copia instalada en `/usr/local/bin/netlab-workstation` no se
+actualiza hasta volver a ejecutar `sudo ./install.sh`.
 
 La UI web legacy queda en `http://127.0.0.1:8787`; `serve` inyecta el token en
 `index.html` y, salvo `--no-open`, intenta abrir el navegador con `xdg-open`

@@ -1,6 +1,7 @@
 //! Barra de título azul y menús «Archivo» / «Ayuda» de la cabecera Office 2013.
 
 use super::*;
+use crate::native::window_layout::{LayoutTemplate, WindowKind, WindowMode};
 use eframe::egui;
 use egui::containers::menu::MenuButton;
 
@@ -117,6 +118,201 @@ impl NativeApp {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 ui.close();
             }
+        });
+    }
+
+    /// Menú «Ventanas» junto a Archivo: abrir consolas/pantallas de todos los
+    /// equipos, gestionar ventanas abiertas, modo y disposiciones.
+    pub(super) fn show_windows_menu(&mut self, ui: &mut egui::Ui) {
+        let button = egui::Button::new(
+            egui::RichText::new("Ventanas")
+                .strong()
+                .size(13.0)
+                .color(HEADER_TEXT),
+        )
+        .fill(HEADER_DARK)
+        .stroke(egui::Stroke::NONE)
+        .corner_radius(egui::CornerRadius::same(RADIUS_SM));
+        let ctx = ui.ctx().clone();
+        let lab_open = self.current_lab.is_some();
+        let vms: Vec<(String, bool, bool)> = self
+            .lab_state
+            .as_ref()
+            .map(|state| {
+                state
+                    .vms
+                    .iter()
+                    .map(|vm| (vm.name.clone(), vm.state == "running", vm.vnc))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let open_windows: Vec<(String, String, bool)> = self
+            .windows
+            .iter()
+            .map(|win| {
+                (
+                    win.key.clone(),
+                    win.title.clone(),
+                    win.kind == WindowKind::Vnc,
+                )
+            })
+            .collect();
+        let mode = self.window_prefs.mode;
+        let saved_layout = !self.window_prefs.saved_layout.is_empty();
+        let has_windows = !self.windows.is_empty();
+
+        MenuButton::from_button(button).ui(ui, |ui| {
+            ui.menu_button(
+                format!(
+                    "{}  Abrir ventanas de equipos",
+                    egui_phosphor::regular::APP_WINDOW
+                ),
+                |ui| {
+                    if !lab_open {
+                        ui.label("Abre un laboratorio para listar sus equipos");
+                    } else if vms.is_empty() {
+                        ui.label("El laboratorio no tiene VMs ni equipos virtualizados");
+                    } else {
+                        for (name, running, vnc) in &vms {
+                            let state = if *running { "en marcha" } else { "detenida" };
+                            ui.menu_button(format!("{name} · {state}"), |ui| {
+                                if ui
+                                    .add_enabled(*running, egui::Button::new("Consola serial"))
+                                    .clicked()
+                                {
+                                    self.open_terminal_window(&ctx, WindowKind::Serial, name);
+                                    ui.close();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        *running && *vnc,
+                                        egui::Button::new("Pantalla VNC"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.open_terminal_window(&ctx, WindowKind::Vnc, name);
+                                    ui.close();
+                                }
+                                if !*running {
+                                    ui.label("Inicia la VM para abrir sus ventanas");
+                                } else if !*vnc {
+                                    ui.label("Esta VM no tiene salida VNC configurada");
+                                }
+                            });
+                        }
+                        ui.separator();
+                        if ui
+                            .add_enabled(
+                                lab_open,
+                                egui::Button::new("Abrir todas las consolas seriales en marcha"),
+                            )
+                            .clicked()
+                        {
+                            self.open_running_vm_windows(&ctx, WindowKind::Serial);
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(
+                                lab_open,
+                                egui::Button::new("Abrir todas las pantallas VNC en marcha"),
+                            )
+                            .clicked()
+                        {
+                            self.open_running_vm_windows(&ctx, WindowKind::Vnc);
+                            ui.close();
+                        }
+                    }
+                },
+            );
+            ui.separator();
+            if open_windows.is_empty() {
+                ui.add_enabled(false, egui::Button::new("No hay ventanas abiertas"));
+            } else {
+                ui.label(
+                    egui::RichText::new(format!("Ventanas abiertas ({})", open_windows.len()))
+                        .small()
+                        .color(MUTED),
+                );
+                for (key, title, is_vnc) in &open_windows {
+                    ui.horizontal(|ui| {
+                        let icon = if *is_vnc {
+                            egui_phosphor::regular::MONITOR
+                        } else {
+                            egui_phosphor::regular::TERMINAL_WINDOW
+                        };
+                        if ui.button(format!("{icon}  {title}")).clicked() {
+                            self.focus_window(key, &ctx);
+                            ui.close();
+                        }
+                        if ui.small_button("Cerrar").clicked() {
+                            self.close_window(key);
+                        }
+                    });
+                }
+                if ui.button("Cerrar todas las ventanas").clicked() {
+                    self.close_all_windows();
+                    ui.close();
+                }
+            }
+            ui.separator();
+            ui.label(egui::RichText::new("Modo de ventana").small().color(MUTED));
+            for option in [WindowMode::Floating, WindowMode::Native] {
+                if ui
+                    .selectable_label(mode == option, option.label())
+                    .clicked()
+                {
+                    self.set_window_mode(option);
+                    ui.close();
+                }
+            }
+            ui.separator();
+            ui.menu_button(
+                format!("{}  Disposición", egui_phosphor::regular::LAYOUT),
+                |ui| {
+                    for template in LayoutTemplate::ALL {
+                        if ui
+                            .add_enabled(has_windows, egui::Button::new(template.label()))
+                            .clicked()
+                        {
+                            self.apply_layout_template(&ctx, template);
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    if ui
+                        .add_enabled(
+                            has_windows,
+                            egui::Button::new("Guardar disposición actual…"),
+                        )
+                        .clicked()
+                    {
+                        self.save_window_layout();
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(
+                            has_windows && saved_layout,
+                            egui::Button::new("Aplicar disposición guardada"),
+                        )
+                        .on_disabled_hover_text(if saved_layout {
+                            "Abre ventanas para aplicar la disposición guardada"
+                        } else {
+                            "Guarda una disposición con «Guardar disposición actual»"
+                        })
+                        .clicked()
+                    {
+                        self.apply_saved_window_layout(&ctx);
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(has_windows, egui::Button::new("Restablecer en cascada"))
+                        .clicked()
+                    {
+                        self.reset_window_layout(&ctx);
+                        ui.close();
+                    }
+                },
+            );
         });
     }
 

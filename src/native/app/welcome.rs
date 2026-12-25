@@ -114,11 +114,16 @@ impl NativeApp {
         ui.horizontal(|ui| {
             ui.heading("Tus laboratorios");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(
+                let search = ui.add(
                     egui::TextEdit::singleline(&mut self.welcome_filter)
                         .desired_width(220.0)
                         .hint_text("Buscar laboratorio"),
                 );
+                if self.focus_welcome_filter {
+                    search.request_focus();
+                    self.focus_welcome_filter = false;
+                }
+                search.on_hover_text("Buscar laboratorio por nombre o id (Ctrl+F)");
             });
         });
         ui.separator();

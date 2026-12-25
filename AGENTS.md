@@ -49,23 +49,28 @@ esos assets.
 
 Estructura del frontend nativo (`src/native/`):
 
-- `mod.rs`: arranque del backend embebido o conexión a un `serve` existente; registra `term_emu`, `vnc` y submódulos.
+- `mod.rs`: arranque del backend embebido o conexión a un `serve` existente; registra `term_emu`, `vnc`, `window_layout`, `windows` y submódulos.
 - `api.rs`: **solo** reexporta `crate::client` y helpers tipados; no dupliques aquí HTTP, token ni validaciones.
-- `app/`: `mod.rs` (reexportaciones), `state.rs` (`NativeApp`, navegación, paneles, formularios y sesión),
+- `app/`: `mod.rs` (reexportaciones), `state.rs` (`NativeApp`, navegación, paneles, formularios, sesión y ventanas abiertas),
   `tasks.rs` (hilos, polling y acciones masivas existentes), `update.rs` (mensajes y selección de lab),
-  `format.rs` (etiquetas/tamaños/rutas), `theme.rs` (paleta, tokens de espaciado,
-  estilos y botones Office 2013), `ui.rs` (bucle eframe y toasts) y
-  `shell.rs` (composición de la cabecera azul, paneles y atajos). La presentación se divide en
-  `menu_bar.rs` (barra de título y menús Archivo/Ayuda), `ribbon.rs` (pestañas del
+  `format.rs` (etiquetas/tamaños/rutas), `files.rs` (botones «Examinar…» con ventanas nativas `rfd`),
+  `theme.rs` (paleta, tokens de espaciado,
+  estilos, botones Office 2013 y filas de menú contextual), `ui.rs` (bucle eframe y toasts) y
+  `shell.rs` (composición de la cabecera azul, paneles y mapa `SHORTCUTS` de atajos y su ayuda). La presentación se divide en
+  `menu_bar.rs` (barra de título y menús Archivo/Ventanas/Ayuda), `ribbon.rs` (pestañas del
   ribbon, cuerpo de grupos y pestañas de documento), `welcome.rs`, `explorer.rs`,
   `inspector.rs`, `bottom_drawer.rs` y `status_bar.rs`.
 - `views/`: un archivo por vista registrado en `mod.rs` — `hood.rs` («Bajo el capó»),
-  `machines.rs`, `network.rs`, `terminal.rs`, `audit.rs`, `plugins.rs`, `resources.rs`
+  `machines.rs`, `network.rs`, `terminal.rs` (solo shells del cajón), `audit.rs`, `plugins.rs`, `resources.rs`
   (explorador clásico de la biblioteca) y `settings.rs`.
 - `dialogs/`: un archivo por familia (`lab.rs`, `vm.rs`, `node.rs`, `network.rs`,
   `topology.rs`, `resources.rs`, `confirm.rs`) y `forms.rs` con builders puros y sus tests.
-- `topology.rs`: lienzo lógico interactivo; `terminal.rs`: WebSocket/PTY y teclado;
-  `term_emu.rs`: emulador VT/ANSI mínimo; `vnc.rs`: cliente RFB/VNC nativo.
+- `topology.rs`: lienzo lógico interactivo; `terminal.rs`: WebSocket/PTY, teclado y dibujo
+  reutilizable de sesiones seriales; `term_emu.rs`: emulador VT/ANSI mínimo; `vnc.rs`:
+  cliente RFB/VNC nativo y dibujo reutilizable; `window_layout.rs`: plantillas,
+  geometrías y persistencia `<home>/native-windows.json`; `windows.rs`: ventanas
+  flotantes integradas o nativas del SO para serial/VNC de todas las VMs (routers y
+  switches virtualizados incluidos).
 
 Módulos JS legacy (`assets/`), en orden de carga: `core.js` (estado `window.NL.state`,
 API con token, modales, ISOs), `panels.js` (paneles flotantes),
