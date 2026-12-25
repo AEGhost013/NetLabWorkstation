@@ -94,3 +94,4 @@
 ## CLI: subcomando por defecto
 
 - [x] 1. Hacer que `netlab-workstation` sin subcomando abra el frontend nativo (`gui --port 8787`) en lugar de `serve`, con test unitario y documentación actualizada.
+- [x] 2. Actualizar las copias antiguas del binario en `~/.local/bin` y `~/bin` del usuario que invoca `sudo` (enlace a `/usr/local/bin/netlab-workstation`) para que `PATH` no tape la versión instalada, con aviso si hay archivos ajenos y limpieza del enlace al desinstalar.
