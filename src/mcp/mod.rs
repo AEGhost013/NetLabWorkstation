@@ -33,10 +33,9 @@ const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 /// devuelven para terminar el proceso; los de protocolo se responden como
 /// JSON-RPC y no cortan el bucle.
 pub fn run(home: PathBuf, port: u16) -> Result<()> {
-    let client = ApiClient::new_lazy(
-        format!("http://127.0.0.1:{port}"),
-        home.join("session.token"),
-    );
+    let token_path = home.join("session.token");
+    let base = resolve_backend_base(&home, port, &token_path);
+    let client = ApiClient::new_lazy(base, token_path);
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -76,6 +75,38 @@ pub fn run(home: PathBuf, port: u16) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `true` si en `base` hay un backend sano que acepta el token de `token_path`.
+fn backend_accessible(base: &str, token_path: &std::path::Path) -> bool {
+    ApiClient::health_at(base).is_ok() && ApiClient::verify_access(base, token_path).is_ok()
+}
+
+/// Elige la URL base del backend: primero el puerto pedido; si no responde o
+/// rechaza el token, prueba el puerto publicado en `<home>/backend.port`.
+///
+/// El backend (`serve` o la GUI con backend embebido) escribe ese archivo al
+/// arrancar. Así el MCP sigue encontrando el backend aunque el puerto sea
+/// dinámico o el configurado pertenezca a otro `NETLAB_HOME` (por ejemplo, el
+/// servicio del sistema en `8787`).
+fn resolve_backend_base(home: &std::path::Path, port: u16, token_path: &std::path::Path) -> String {
+    let requested = format!("http://127.0.0.1:{port}");
+    if backend_accessible(&requested, token_path) {
+        return requested;
+    }
+    if let Some(discovered) = ApiClient::read_backend_port(home) {
+        if discovered != port {
+            let base = format!("http://127.0.0.1:{discovered}");
+            if backend_accessible(&base, token_path) {
+                eprintln!(
+                    "[netlab mcp] el backend en {requested} no acepta el token de {}; usando {base} según backend.port",
+                    token_path.display()
+                );
+                return base;
+            }
+        }
+    }
+    requested
 }
 
 /// Escribe una respuesta JSON compacta en una línea y la envía sin demora.
@@ -351,7 +382,7 @@ mod tests {
     #[test]
     fn catalogo_tiene_todas_las_herramientas_sin_duplicados() {
         let tools = tools::catalog();
-        assert_eq!(tools.len(), 44);
+        assert_eq!(tools.len(), 45);
         let mut names = std::collections::HashSet::new();
         for tool in &tools {
             let name = tool["name"].as_str().expect("nombre");

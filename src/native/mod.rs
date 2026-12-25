@@ -151,6 +151,12 @@ pub async fn run(home: PathBuf, port: u16, connect_only: bool) -> anyhow::Result
         embedded = Some((shutdown_tx, handle, manager));
     }
 
+    let active_port: u16 = base
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(port);
+    api::ApiClient::write_backend_port(&home, active_port);
     let client = api::ApiClient::new(base.clone(), home.join("session.token"))
         .map_err(|e| anyhow!("{e}"))?;
     let home_for_app = home.clone();
@@ -167,6 +173,7 @@ pub async fn run(home: PathBuf, port: u16, connect_only: bool) -> anyhow::Result
         Box::new(move |cc| Ok(Box::new(NativeApp::new(cc, client, home_for_app)))),
     );
 
+    let embedded_was_started = embedded.is_some();
     if let Some((shutdown_tx, mut handle, manager)) = embedded {
         let _ = shutdown_tx.send(());
         match tokio::time::timeout(Duration::from_secs(8), &mut handle).await {
@@ -181,6 +188,9 @@ pub async fn run(home: PathBuf, port: u16, connect_only: bool) -> anyhow::Result
         manager.shutdown_all().await;
     }
 
+    if embedded_was_started {
+        api::ApiClient::remove_backend_port(&home, active_port);
+    }
     gui_result
         .map_err(|err| anyhow!("error de la interfaz nativa: {err}"))
         .with_context(|| "ejecutando eframe")

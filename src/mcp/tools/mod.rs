@@ -47,6 +47,7 @@ pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, To
         | "netlab_attach_vm"
         | "netlab_set_vm_iso"
         | "netlab_get_vm_serial"
+        | "netlab_send_vm_serial"
         | "netlab_list_snapshots"
         | "netlab_create_snapshot"
         | "netlab_restore_snapshot"

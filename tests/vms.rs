@@ -282,6 +282,27 @@ fn vm_console_snapshots_and_disk() {
         );
     }
 
+    // Entrada a la consola serial: el hub acepta bytes y los reenvía a QEMU.
+    let (status, sent) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/vms/vm1/serial"),
+        Some(json!({ "data": "echo serial-test\n" })),
+    );
+    assert_eq!(status, 200, "enviar a serial: {sent}");
+    assert_eq!(sent["bytes"], 17);
+    let (status, empty) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/vms/vm1/serial"),
+        Some(json!({ "data": "" })),
+    );
+    assert_eq!(status, 400, "entrada vacía debe rechazarse: {empty}");
+    let (status, missing) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/vms/noexiste/serial"),
+        Some(json!({ "data": "x\n" })),
+    );
+    assert_eq!(status, 400, "VM inexistente: {missing}");
+
     // Snapshots en caliente (HMP vía QMP).
     let (status, created) = server.api(
         "POST",

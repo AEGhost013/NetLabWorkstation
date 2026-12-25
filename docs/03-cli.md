@@ -72,7 +72,9 @@ compacto por línea. No toca netns, QEMU ni el host: traduce cada herramienta a
 peticiones HTTP a la API local del backend `serve` en
 `127.0.0.1:<port>` y usa el token de `<home>/session.token`.
 
-- Requiere que `serve` esté arrancado con el mismo `NETLAB_HOME` y puerto.
+- Requiere que `serve` (o la GUI con backend embebido) esté arrancado con el
+  mismo `NETLAB_HOME`. Si `--port` no responde o rechaza el token, prueba el
+  puerto publicado en `<home>/backend.port` y usa el que sea accesible.
 - Debe ejecutarse con el mismo usuario que el servicio para poder leer
   `session.token` (0600). Si el token rota, relee el archivo y reintenta una
   vez.
