@@ -64,10 +64,13 @@ impl NativeApp {
         if workspace && self.bottom_drawer_visible {
             self.show_bottom_drawer(ui);
         }
-        if workspace && self.explorer_visible {
+        // El explorador de recursos ocupa todo el ancho: los paneles laterales
+        // del laboratorio (explorador e inspector) solo aplican al workspace.
+        let lab_side_panels = workspace && self.view != View::Resources;
+        if lab_side_panels && self.explorer_visible {
             self.show_explorer_panel(ui);
         }
-        if workspace && self.inspector_visible {
+        if lab_side_panels && self.inspector_visible {
             self.show_inspector_panel(ui);
         }
 

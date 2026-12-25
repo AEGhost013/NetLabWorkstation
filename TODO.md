@@ -8,7 +8,7 @@
 > - Las topologías son exportes JSON de laboratorio (importar crea un lab).
 > - Acceso vía API REST local sandboxed; el frontend nativo sólo usa `client.rs`.
 > - Vista «Recursos» estilo explorador clásico: árbol, ruta/migas, búsqueda,
->   lista con columnas, panel de detalles/acciones y estados vacío/carga/error.
+>   cuadrícula de tarjetas, panel de detalles/acciones y estados vacío/carga/error.
 > - Operaciones: navegar/buscar/ordenar, nueva carpeta, renombrar, mover,
 >   copiar, eliminar (con confirmación), subir, descargar, arrastrar y soltar,
 >   abrir en el gestor del sistema y acciones de dominio sobre ISOs/discos/topologías.
@@ -26,3 +26,5 @@
 - [x] 9. Frontend nativo: arrastrar y soltar archivos, integración con ribbon/menú/Inicio y retirada de la vista antigua de Recursos.
 - [x] 10. Documentación sincronizada: `README.md`, `docs/` y mapa de `AGENTS.md`.
 - [x] 11. Verificación completa (`cargo fmt --check`, `cargo clippy`, `cargo test`, `node --check`, `bash -n`), limpieza y subida de rama.
+- [x] 12. Layout de «Recursos»: ocultar paneles laterales del laboratorio, llevar navegación/búsqueda/orden/acciones al ribbon contextual y sustituir la lista por cuadrícula de tarjetas.
+- [ ] 13. Sincronizar documentación y verificar la nueva vista.

@@ -9,17 +9,23 @@ impl NativeApp {
         ui.add_space(SPACE_XS);
         self.show_file_menu(ui);
         ui.add_space(SPACE_XS);
-        for tab in RibbonTab::ALL {
-            let active = self.ribbon_tab == tab;
-            if ribbon_tab_button(ui, tab.label(), active) {
-                if active {
-                    if self.ribbon_collapsed {
-                        self.ribbon_collapsed = false;
-                    }
-                } else {
-                    self.ribbon_tab = tab;
-                    if self.ribbon_collapsed {
-                        self.ribbon_collapsed = false;
+        if self.view == View::Resources {
+            // Pestaña contextual del explorador de recursos: sustituye a las
+            // pestañas del laboratorio mientras la vista activa es Recursos.
+            let _ = ribbon_tab_button(ui, "Recursos", true);
+        } else {
+            for tab in RibbonTab::ALL {
+                let active = self.ribbon_tab == tab;
+                if ribbon_tab_button(ui, tab.label(), active) {
+                    if active {
+                        if self.ribbon_collapsed {
+                            self.ribbon_collapsed = false;
+                        }
+                    } else {
+                        self.ribbon_tab = tab;
+                        if self.ribbon_collapsed {
+                            self.ribbon_collapsed = false;
+                        }
                     }
                 }
             }
@@ -112,16 +118,218 @@ impl NativeApp {
         });
     }
 
-    /// Cuerpo del ribbon: grupos de comandos de la pestaña activa.
+    /// Cuerpo del ribbon: grupos de comandos de la pestaña activa o del
+    /// explorador de recursos cuando esa es la vista activa.
     pub(super) fn show_ribbon_body(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.add_space(SPACE_XS);
-            match self.ribbon_tab {
-                RibbonTab::Home => self.ribbon_home(ui),
-                RibbonTab::Topology => self.ribbon_topology(ui),
-                RibbonTab::Simulation => self.ribbon_simulation(ui),
-                RibbonTab::Diagnostics => self.ribbon_diagnostics(ui),
-                RibbonTab::View => self.ribbon_view(ui),
+            if self.view == View::Resources {
+                self.ribbon_resources(ui);
+            } else {
+                match self.ribbon_tab {
+                    RibbonTab::Home => self.ribbon_home(ui),
+                    RibbonTab::Topology => self.ribbon_topology(ui),
+                    RibbonTab::Simulation => self.ribbon_simulation(ui),
+                    RibbonTab::Diagnostics => self.ribbon_diagnostics(ui),
+                    RibbonTab::View => self.ribbon_view(ui),
+                }
+            }
+        });
+    }
+
+    /// Ribbon contextual «Recursos»: navegación (subir, migas, actualizar),
+    /// acciones de biblioteca y filtrado/orden, con el área central despejada.
+    fn ribbon_resources(&mut self, ui: &mut egui::Ui) {
+        let current = self.resource_current.clone();
+        let parent = if current.is_empty() {
+            None
+        } else {
+            Some(match current.rsplit_once('/') {
+                Some((parent, _)) => parent.to_string(),
+                None => String::new(),
+            })
+        };
+        let mut navigate: Option<String> = None;
+        let mut refresh = false;
+
+        Self::ribbon_group(ui, "Navegación", |ui| {
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::ARROW_UP,
+                "Subir",
+                parent.is_some(),
+                "Subir a la carpeta superior",
+            ) {
+                if let Some(parent) = parent.clone() {
+                    navigate = Some(parent);
+                }
+            }
+            ui.add_space(SPACE_XS);
+            ui.vertical(|ui| {
+                ui.add_space(SPACE_XS);
+                ui.label(
+                    egui::RichText::new(format!("{} Ruta", egui_phosphor::regular::FOLDER_OPEN))
+                        .small()
+                        .color(MUTED),
+                );
+                egui::ScrollArea::horizontal()
+                    .id_salt("resources-ribbon-breadcrumb")
+                    .auto_shrink([false, true])
+                    .max_width(320.0)
+                    .max_height(28.0)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if ui
+                                .selectable_label(current.is_empty(), "Biblioteca")
+                                .on_hover_text("Raíz de la biblioteca de recursos")
+                                .clicked()
+                                && !current.is_empty()
+                            {
+                                navigate = Some(String::new());
+                            }
+                            let mut prefix = String::new();
+                            for part in current.split('/').filter(|part| !part.is_empty()) {
+                                if !prefix.is_empty() {
+                                    prefix.push('/');
+                                }
+                                prefix.push_str(part);
+                                ui.label(egui::RichText::new("/").color(MUTED));
+                                let is_current = prefix == current;
+                                if ui
+                                    .selectable_label(is_current, part)
+                                    .on_hover_text(format!("/{prefix}"))
+                                    .clicked()
+                                    && !is_current
+                                {
+                                    navigate = Some(prefix.clone());
+                                }
+                            }
+                        });
+                    });
+            });
+            ui.add_space(SPACE_XS);
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::ARROWS_CLOCKWISE,
+                "Actualizar",
+                true,
+                "Recargar la carpeta actual y el árbol de carpetas",
+            ) {
+                refresh = true;
+            }
+        });
+        if refresh {
+            self.refresh_resources();
+        }
+        if let Some(path) = navigate {
+            self.open_resource_dir(path);
+            return;
+        }
+
+        Self::ribbon_separator(ui);
+        Self::ribbon_group(ui, "Biblioteca", |ui| {
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::FOLDER_PLUS,
+                "Nueva carpeta",
+                true,
+                "Crear una carpeta en la ubicación actual",
+            ) {
+                self.resource_new_folder = Some(ResourceNewFolderDialog {
+                    parent: self.resource_current.clone(),
+                    name: String::new(),
+                });
+            }
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::UPLOAD_SIMPLE,
+                "Subir archivo",
+                true,
+                "Subir una ISO, imagen qcow2, disco img o topología JSON",
+            ) {
+                self.resource_upload = Some(ResourceUploadDialog {
+                    dir: self.resource_current.clone(),
+                    path: String::new(),
+                    overwrite: false,
+                });
+            }
+            let has_lab = self.current_lab.is_some();
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::EXPORT,
+                "Exportar lab",
+                has_lab,
+                "Guardar la topología del laboratorio activo en la biblioteca",
+            ) {
+                self.open_resource_export_dialog();
+            }
+        });
+
+        Self::ribbon_separator(ui);
+        Self::ribbon_group(ui, "Filtrado", |ui| {
+            ui.vertical(|ui| {
+                ui.add_space(SPACE_XS);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} Buscar:",
+                            egui_phosphor::regular::MAGNIFYING_GLASS
+                        ))
+                        .small()
+                        .color(MUTED),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.resource_search)
+                            .desired_width(170.0)
+                            .hint_text("Nombre o ruta"),
+                    );
+                    if !self.resource_search.is_empty()
+                        && ui
+                            .small_button(egui_phosphor::regular::X)
+                            .on_hover_text("Limpiar búsqueda")
+                            .clicked()
+                    {
+                        self.resource_search.clear();
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Ordenar:").small().color(MUTED));
+                    egui::ComboBox::from_id_salt("resources-ribbon-sort")
+                        .selected_text(self.resource_sort.label())
+                        .width(110.0)
+                        .show_ui(ui, |ui| {
+                            for sort in [
+                                ResourceSort::Name,
+                                ResourceSort::Size,
+                                ResourceSort::Modified,
+                            ] {
+                                ui.selectable_value(&mut self.resource_sort, sort, sort.label());
+                            }
+                        });
+                    let arrow = if self.resource_sort_asc {
+                        egui_phosphor::regular::ARROW_UP
+                    } else {
+                        egui_phosphor::regular::ARROW_DOWN
+                    };
+                    if ui
+                        .small_button(arrow)
+                        .on_hover_text(if self.resource_sort_asc {
+                            "Orden ascendente (pulsa para descendente)"
+                        } else {
+                            "Orden descendente (pulsa para ascendente)"
+                        })
+                        .clicked()
+                    {
+                        self.resource_sort_asc = !self.resource_sort_asc;
+                    }
+                });
+            });
+        });
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if self.resource_inflight || self.resource_tree_inflight {
+                ui.spinner();
             }
         });
     }
