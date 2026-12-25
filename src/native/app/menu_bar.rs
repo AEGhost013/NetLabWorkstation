@@ -6,8 +6,32 @@ use eframe::egui;
 use egui::containers::menu::MenuButton;
 
 impl NativeApp {
-    /// Fila superior de la cabecera: acciones rápidas, título y estado de conexión.
+    /// Fila superior de la cabecera: acciones rápidas, título, estado de conexión
+    /// y botones de la ventana (minimizar, maximizar/restaurar y cerrar). La fila
+    /// vacía sirve de asa para arrastrar la ventana y el doble clic maximiza.
     pub(super) fn show_title_bar(&mut self, ui: &mut egui::Ui) {
+        let drag_rect = egui::Rect::from_min_size(
+            ui.cursor().min,
+            egui::vec2(ui.available_width(), TITLE_BAR_HEIGHT),
+        );
+        let drag = ui.interact(
+            drag_rect,
+            ui.scope_id().with("title-bar-drag"),
+            egui::Sense::click_and_drag(),
+        );
+        if drag.double_clicked() {
+            toggle_maximized(ui.ctx());
+        }
+        if drag.drag_started_by(egui::PointerButton::Primary) {
+            let resizing = ui.ctx().pointer_latest_pos().is_some_and(|pos| {
+                window_resize_direction(pos, ui.ctx().content_rect(), WINDOW_RESIZE_BORDER)
+                    .is_some()
+            });
+            if !resizing {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+        }
+
         ui.add_space(SPACE_XS);
         if header_icon_button(ui, egui_phosphor::regular::HOUSE, "Inicio (Ctrl+H)") {
             self.view = View::Welcome;
@@ -50,6 +74,9 @@ impl NativeApp {
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(SPACE_SM);
+            let ctx = ui.ctx().clone();
+            show_window_controls(ui, &ctx);
             ui.add_space(SPACE_SM);
             let (text, color) = if self.api_connected {
                 ("Conectado", RUNNING_COLOR)
@@ -335,4 +362,30 @@ impl NativeApp {
             }
         });
     }
+}
+
+/// Botones minimizar, maximizar/restaurar y cerrar en el extremo derecho de la
+/// cabecera azul (el orden visual queda: minimizar, maximizar, cerrar).
+fn show_window_controls(ui: &mut egui::Ui, ctx: &egui::Context) {
+    let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+    ui.spacing_mut().item_spacing.x = 2.0;
+    if window_control_button(ui, egui_phosphor::regular::X, "Cerrar", true) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+    let (icon, tooltip) = if maximized {
+        (egui_phosphor::regular::COPY, "Restaurar")
+    } else {
+        (egui_phosphor::regular::SQUARE, "Maximizar")
+    };
+    if window_control_button(ui, icon, tooltip, false) {
+        toggle_maximized(ctx);
+    }
+    if window_control_button(ui, egui_phosphor::regular::MINUS, "Minimizar", false) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+    }
+}
+
+fn toggle_maximized(ctx: &egui::Context) {
+    let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
 }

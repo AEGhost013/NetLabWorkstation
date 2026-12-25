@@ -35,6 +35,7 @@ impl eframe::App for NativeApp {
         self.show_terminal_windows(&ctx);
         self.show_dialogs(&ctx);
         self.show_toasts(&ctx);
+        self.handle_window_chrome(&ctx);
         self.save_window_prefs_if_due(now);
 
         if !self.toasts.is_empty() {
@@ -70,6 +71,40 @@ impl eframe::App for NativeApp {
 }
 
 impl NativeApp {
+    /// Detecta el borde de la ventana principal sin decoraciones nativas y
+    /// actualiza el cursor o inicia el redimensionado al pulsar en él.
+    fn handle_window_chrome(&self, ctx: &egui::Context) {
+        let (pointer, pressed, maximized) = ctx.input(|input| {
+            (
+                input.pointer.hover_pos(),
+                input.pointer.button_pressed(egui::PointerButton::Primary),
+                input.viewport().maximized.unwrap_or(false),
+            )
+        });
+        if maximized {
+            return;
+        }
+        let Some(pos) = pointer else {
+            return;
+        };
+        let Some(direction) =
+            window_resize_direction(pos, ctx.content_rect(), WINDOW_RESIZE_BORDER)
+        else {
+            return;
+        };
+        use egui::ResizeDirection as Dir;
+        let icon = match direction {
+            Dir::North | Dir::South => egui::CursorIcon::ResizeVertical,
+            Dir::East | Dir::West => egui::CursorIcon::ResizeHorizontal,
+            Dir::NorthEast | Dir::SouthWest => egui::CursorIcon::ResizeNeSw,
+            Dir::NorthWest | Dir::SouthEast => egui::CursorIcon::ResizeNwSe,
+        };
+        ctx.set_cursor_icon(icon);
+        if pressed {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+        }
+    }
+
     /// Sube a la carpeta actual de la biblioteca los archivos soltados sobre la
     /// vista «Recursos». Cada archivo se sube en segundo plano y notifica con toast.
     fn handle_resource_drop(&mut self, ctx: &egui::Context) {
