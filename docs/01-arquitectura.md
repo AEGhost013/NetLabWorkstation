@@ -72,12 +72,14 @@ mínimo; no depende de `assets/` ni de noVNC/xterm.js. La shell sigue el modelo 
 navegación por pestañas de Office 2013: cabecera azul con acciones rápidas y
 pestañas de ribbon (Archivo, Inicio, Topología, Simulación, Diagnóstico, Vista),
 cuerpo contextual con grupos e iconos, y pestañas de documento para topología,
-máquinas, red y recursos (explorador clásico de la biblioteca `<home>/recursos`
-con árbol, migas, búsqueda, orden, tabla y panel de detalles/acciones). El
-Workspace compone explorador, inspector, cajón
-inferior (terminal, auditoría o «Bajo el capó») y barra de estado; Plugins y
-Ajustes se abren como destinos temporales, sin cambiar el cliente ni el contrato
-HTTP. Los colores, espaciados y estilos se centralizan en `app/theme.rs`.
+máquinas, red y recursos. En **Recursos**, la shell oculta los paneles laterales
+del laboratorio, el ribbon muestra su pestaña contextual (navegación con migas,
+biblioteca y filtrado/orden) y el centro presenta una cuadrícula responsive de
+tarjetas con árbol de carpetas a la izquierda y detalles/acciones a la derecha
+(`<home>/recursos`). En el resto del Workspace se componen explorador, inspector,
+cajón inferior (terminal, auditoría o «Bajo el capó») y barra de estado; Plugins
+y Ajustes se abren como destinos temporales, sin cambiar el cliente ni el
+contrato HTTP. Los colores, espaciados y estilos se centralizan en `app/theme.rs`.
 
 ### Frontend web (`assets/`) — legacy congelado
 

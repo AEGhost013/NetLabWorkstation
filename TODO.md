@@ -27,4 +27,4 @@
 - [x] 10. Documentación sincronizada: `README.md`, `docs/` y mapa de `AGENTS.md`.
 - [x] 11. Verificación completa (`cargo fmt --check`, `cargo clippy`, `cargo test`, `node --check`, `bash -n`), limpieza y subida de rama.
 - [x] 12. Layout de «Recursos»: ocultar paneles laterales del laboratorio, llevar navegación/búsqueda/orden/acciones al ribbon contextual y sustituir la lista por cuadrícula de tarjetas.
-- [ ] 13. Sincronizar documentación y verificar la nueva vista.
+- [x] 13. Sincronizar documentación y verificar la nueva vista.

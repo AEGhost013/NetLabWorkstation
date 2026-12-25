@@ -226,8 +226,9 @@ netlab-workstation gui --connect-only --port 8787
   (bridges, veth, VLAN, master L2, uplink autorizado), `terminal.rs` (shell del lab/host
   con casilla de confirmación, routers, serial de VMs y pantalla VNC), `audit.rs`,
   `plugins.rs` (objetivos, acciones, ejecuciones y cancelar), `resources.rs`
-  (explorador clásico de la biblioteca: árbol, migas, búsqueda, orden, tabla y panel de
-  detalles/acciones), `settings.rs` (preflight y datos de ajustes) y `views/mod.rs`
+  (explorador clásico de la biblioteca: árbol lateral, cuadrícula responsive de
+  tarjetas, panel de detalles/acciones y ribbon contextual con navegación, filtrado y
+  acciones), `settings.rs` (preflight y datos de ajustes) y `views/mod.rs`
   (helper de estado de carga compartido).
 - `dialogs/`: `lab.rs` (alta de laboratorio), `vm.rs` (VM, instantáneas e ISO),
   `node.rs` (nodo lógico y router netns), `network.rs` (uplink y primitivas L2),
@@ -255,17 +256,28 @@ netlab-workstation gui --connect-only --port 8787
 - Biblioteca única `<home>/recursos` con tres carpetas base protegidas:
   `isos/`, `discos/` y `topologias/`. Todas las peticiones pasan por
   `client.rs`; ninguna vista hace HTTP ni E/S bloqueante.
-- Barra lateral con árbol de carpetas expandible y raíz «Biblioteca»; barra
-  superior con ruta en migas, botón de subir carpeta, búsqueda por nombre/ruta,
-  selector de orden (Nombre/Tamaño/Modificado) y botones de nueva carpeta, subir
-  archivo y exportar el lab activo.
-- Tabla central con columnas Nombre, Tipo, Tamaño y Modificado (cabeceras
-  ordenables), doble clic en carpeta para entrar y panel derecho de detalles con
-  tipo, tamaño, fechas, ruta, ubicación absoluta y acciones contextuales:
-  descargar; abrir en el gestor del sistema (`xdg-open` en segundo plano);
-  renombrar, mover, copiar y eliminar (con confirmación) salvo en carpetas base;
-  asignar ISO a una VM o crear una VM precargada con ISO/qcow2; instalar disco
-  qcow2 en una VM detenida; importar una topología JSON como laboratorio nuevo.
+- Mientras la vista activa es **Recursos**, la shell oculta los paneles laterales
+  del laboratorio (explorador izquierdo e inspector derecho) para que el árbol de
+  carpetas quede pegado al borde izquierdo y el panel de detalles al borde derecho.
+- El ribbon muestra una pestaña contextual **Recursos** (en lugar de las pestañas
+  del laboratorio) con tres grupos:
+  - **Navegación**: subir a la carpeta superior, migas desplazables desde
+    «Biblioteca» y botón de actualizar (con indicador de carga).
+  - **Biblioteca**: nueva carpeta, subir archivo y exportar el laboratorio activo.
+  - **Filtrado**: búsqueda por nombre o ruta, selector de orden
+    (Nombre/Tamaño/Modificado) y sentido ascendente/descendente.
+- El área central queda despejada: en lugar de una lista/tabla muestra una
+  cuadrícula responsive de tarjetas calculada según el ancho disponible (mínimo
+  118 px, máximo 190 px). Cada tarjeta tiene icono grande centrado (carpeta,
+  ISO, disco qcow2/img, topología o archivo) y nombre debajo, con estados de
+  hover, selección y tooltip. Un clic selecciona la entrada para el panel de
+  detalles; doble clic en carpeta navega a ella.
+- Panel derecho de detalles con tipo, tamaño, fechas, ruta, ubicación absoluta y
+  acciones contextuales: descargar; abrir en el gestor del sistema (`xdg-open` en
+  segundo plano); renombrar, mover, copiar y eliminar (con confirmación) salvo en
+  carpetas base; asignar ISO a una VM o crear una VM precargada con ISO/qcow2;
+  instalar disco qcow2 en una VM detenida; importar una topología JSON como
+  laboratorio nuevo.
 - Arrastrar y soltar archivos sobre la vista sube cada archivo a la carpeta
   actual en segundo plano (sin sobrescribir). Acceso desde pestaña de documento
   Recursos, ribbon Inicio (grupos Biblioteca y Espacio de trabajo), menú
