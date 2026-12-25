@@ -297,23 +297,8 @@ impl ApiClient {
         self.get(&format!("/api/labs/{}/state", enc(id)))
     }
 
-    pub fn export_lab(&self, id: &str) -> Result<Value, String> {
-        self.get(&format!("/api/labs/{}/export", enc(id)))
-    }
-
-    pub fn import_lab(&self, name: &str, config: Value) -> Result<Value, String> {
-        self.post(
-            "/api/labs/import",
-            json!({ "name": name, "config": config }),
-        )
-    }
-
     pub fn settings(&self) -> Result<SettingsResponse, String> {
         self.get("/api/settings")
-    }
-
-    pub fn set_iso_dir(&self, iso_dir: Option<String>) -> Result<Value, String> {
-        self.post("/api/settings", json!({ "iso_dir": iso_dir }))
     }
 
     pub fn isos(&self) -> Result<crate::settings::IsoListing, String> {
@@ -321,8 +306,6 @@ impl ApiClient {
     }
 }
 
-// Temporal: se cablean al frontend nativo en la tarea siguiente del TODO.
-#[allow(dead_code)]
 impl ApiClient {
     /* ---------------- biblioteca de recursos ---------------- */
 
@@ -712,21 +695,6 @@ impl ApiClient {
         )
     }
 
-    /// Sube un archivo local al directorio de ISOs configurado (`POST /api/isos/upload`).
-    /// El cuerpo se envía en streaming desde disco para no cargar la imagen en memoria.
-    pub fn upload_iso_file(&self, source: &Path, overwrite: bool) -> Result<Value, String> {
-        let name = source
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| format!("ruta de archivo inválida: {}", source.display()))?;
-        let path = format!(
-            "/api/isos/upload?name={}{}",
-            enc(name),
-            if overwrite { "&overwrite=true" } else { "" }
-        );
-        self.upload_file("POST", &path, source)
-    }
-
     /// Restaura el disco qcow2 de una VM detenida subiendo un archivo local
     /// (`PUT /api/labs/{id}/vms/{name}/disk`).
     pub fn upload_disk_file(&self, lab: &str, vm: &str, source: &Path) -> Result<Value, String> {
@@ -1015,7 +983,6 @@ mod tests {
         let source = dir.join("imagen.iso");
         fs::write(&source, b"contenido ISO").unwrap();
         let (base, rx) = stub_http(vec![
-            (200, br#"{"ok":true}"#.to_vec()),
             (200, br#"{"restored":true}"#.to_vec()),
             (
                 200,
@@ -1024,16 +991,6 @@ mod tests {
             ),
         ]);
         let client = with_base(client, base);
-        let value = client.upload_iso_file(&source, true).unwrap();
-        assert_eq!(value["ok"], true);
-        let (line, token, body) = rx.recv().unwrap();
-        assert_eq!(
-            line,
-            "POST /api/isos/upload?name=imagen.iso&overwrite=true HTTP/1.1"
-        );
-        assert_eq!(token, "tok-1");
-        assert_eq!(body, b"contenido ISO");
-
         let value = client.upload_disk_file("lab1", "vm1", &source).unwrap();
         assert_eq!(value["restored"], true);
         let (line, token, body) = rx.recv().unwrap();

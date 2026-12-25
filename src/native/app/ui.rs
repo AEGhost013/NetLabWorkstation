@@ -22,6 +22,7 @@ impl eframe::App for NativeApp {
             self.refresh_state();
         }
         self.ensure_view_data();
+        self.handle_resource_drop(&ctx);
         self.toasts
             .retain(|toast| toast.at.elapsed() < Duration::from_secs(5));
 
@@ -54,6 +55,31 @@ impl eframe::App for NativeApp {
 }
 
 impl NativeApp {
+    /// Sube a la carpeta actual de la biblioteca los archivos soltados sobre la
+    /// vista «Recursos». Cada archivo se sube en segundo plano y notifica con toast.
+    fn handle_resource_drop(&mut self, ctx: &egui::Context) {
+        if self.view != View::Resources {
+            return;
+        }
+        let dropped = ctx.input(|input| input.raw.dropped_files.clone());
+        if dropped.is_empty() {
+            return;
+        }
+        let dir = self.resource_current.clone();
+        for file in dropped {
+            let source = file.path().to_path_buf();
+            if !source.is_file() {
+                continue;
+            }
+            let label = format!("Subir {}", base_name(&source.to_string_lossy()));
+            let target_dir = dir.clone();
+            self.spawn_action(&label, move |client| {
+                let entry = client.upload_resource_file(&target_dir, &source, false)?;
+                Ok(entry.path)
+            });
+        }
+    }
+
     fn show_toasts(&mut self, ctx: &egui::Context) {
         let toasts: Vec<(String, bool)> = self
             .toasts

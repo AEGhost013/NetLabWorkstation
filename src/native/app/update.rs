@@ -206,16 +206,6 @@ impl NativeApp {
                     }
                 }
             }
-            Msg::Export(Ok(path)) => self.toast(format!("Laboratorio exportado en {path}"), false),
-            Msg::Export(Err(err)) => self.toast(format!("Exportar: {err}"), true),
-            Msg::Import(Ok(text)) => {
-                self.toast(text, false);
-                self.refresh_labs();
-                if self.view == View::Resources {
-                    self.refresh_resources();
-                }
-            }
-            Msg::Import(Err(err)) => self.toast(format!("Importar: {err}"), true),
             Msg::ResourceList { path, result } => {
                 if self.resource_current != path {
                     return;

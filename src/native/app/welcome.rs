@@ -76,7 +76,14 @@ impl NativeApp {
                     "{}  Importar laboratorio JSON",
                     egui_phosphor::regular::FOLDER_OPEN
                 ))
-                .on_hover_text("Importar un laboratorio exportado previamente")
+                .on_hover_text("Abrir Recursos para importar una topología JSON de la biblioteca")
+                .clicked()
+            {
+                self.view = View::Resources;
+            }
+            if ui
+                .button(format!("{}  Recursos", egui_phosphor::regular::FOLDER_OPEN))
+                .on_hover_text("Explorar ISOs, discos qcow2 y topologías JSON")
                 .clicked()
             {
                 self.view = View::Resources;
@@ -84,7 +91,7 @@ impl NativeApp {
         });
         ui.label(
             egui::RichText::new(
-                "La importación y exportación de archivos está disponible en Recursos.",
+                "Sube archivos a la biblioteca, suéltalos en Recursos o importa una topología JSON como laboratorio.",
             )
             .small()
             .color(MUTED),

@@ -105,6 +105,7 @@ impl NativeApp {
                 input.consume_key(ctrl, egui::Key::J),
                 input.consume_key(ctrl, egui::Key::F1),
                 input.consume_key(ctrl, egui::Key::Comma),
+                input.consume_key(ctrl, egui::Key::R),
                 input.consume_key(egui::Modifiers::SHIFT, egui::Key::F5),
                 input.consume_key(egui::Modifiers::NONE, egui::Key::F5),
             ]
@@ -132,8 +133,11 @@ impl NativeApp {
             self.view = View::Settings;
         }
         if pressed[7] {
+            self.view = View::Resources;
+        }
+        if pressed[8] {
             self.run_all_vms("stop");
-        } else if pressed[8] {
+        } else if pressed[9] {
             self.run_all_vms("start");
         }
     }
@@ -157,6 +161,7 @@ impl NativeApp {
                                 ("Ctrl+J", "Mostrar/ocultar cajón inferior"),
                                 ("Ctrl+F1", "Colapsar/expandir ribbon"),
                                 ("Ctrl+,", "Ajustes"),
+                                ("Ctrl+R", "Recursos"),
                                 ("F5", "Iniciar todas las VMs"),
                                 ("Shift+F5", "Detener todas las VMs"),
                             ] {
