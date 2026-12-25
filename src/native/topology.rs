@@ -306,7 +306,6 @@ impl NativeApp {
         let mut worlds = world_positions(&lab);
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let primary_pressed = ui.input(|i| i.pointer.primary_pressed());
-        let primary_down = ui.input(|i| i.pointer.primary_down());
         let primary_released = ui.input(|i| i.pointer.primary_released());
 
         // Geometría previa para hit-testing (aplicando arrastre en curso).
@@ -407,17 +406,28 @@ impl NativeApp {
             }
         }
 
-        if primary_down {
-            if let (Some((node_id, offset)), Some(ptr)) = (self.drag_node.clone(), pointer) {
-                if rect.contains(ptr) {
-                    let ptr_world = screen_to_world(rect, pan, zoom, ptr);
-                    let new_world = ptr_world - offset;
-                    if let Some(old) = worlds.get(&node_id) {
-                        if (*old - new_world).length() > 1.5 {
-                            self.drag_moved = true;
+        // Aplicar el arrastre en curso también en el frame de soltar, cuando
+        // `primary_down` ya es false pero `primary_released` es true; si no,
+        // el nodo se dibujaría y guardaría en su posición original.
+        if let (Some((node_id, offset)), Some(ptr)) = (self.drag_node.clone(), pointer) {
+            let ptr_world = screen_to_world(rect, pan, zoom, ptr);
+            let new_world = ptr_world - offset;
+            if let Some(old) = worlds.get(&node_id) {
+                if (*old - new_world).length() > 1.5 {
+                    self.drag_moved = true;
+                }
+            }
+            worlds.insert(node_id.clone(), new_world);
+            // Mantener el estado sincronizado para no perder la última
+            // posición si el puntero se libera fuera del lienzo.
+            if self.drag_moved {
+                if let Some(state) = &mut self.lab_state {
+                    for node in &mut state.logical.nodes {
+                        if node.id == node_id {
+                            node.x = new_world.x as f64;
+                            node.y = new_world.y as f64;
                         }
                     }
-                    worlds.insert(node_id, new_world);
                 }
             }
         }

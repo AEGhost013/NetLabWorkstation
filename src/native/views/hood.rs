@@ -251,7 +251,6 @@ impl NativeApp {
 
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let primary_pressed = ui.input(|i| i.pointer.primary_pressed());
-        let primary_down = ui.input(|i| i.pointer.primary_down());
         let primary_released = ui.input(|i| i.pointer.primary_released());
 
         // Lista de elementos con tamaño para hit-testing (el último dibujado
@@ -324,18 +323,26 @@ impl NativeApp {
             }
         }
 
-        if primary_down {
-            if let (Some((key, offset)), Some(ptr)) = (self.hood_drag.clone(), pointer) {
-                if rect.contains(ptr) {
-                    let world = screen_to_world(rect, pan, zoom, ptr);
-                    let new_pos = world - offset;
-                    if let Some(old) = worlds.get(&key).copied() {
-                        if (old - new_pos).length() > 1.5 {
-                            self.hood_drag_moved = true;
-                        }
-                    }
-                    worlds.insert(key, new_pos);
+        // Aplicar el arrastre también en el frame de soltar: `primary_down`
+        // ya es false pero `primary_released` es true.
+        if let (Some((key, offset)), Some(ptr)) = (self.hood_drag.clone(), pointer) {
+            let world = screen_to_world(rect, pan, zoom, ptr);
+            let new_pos = world - offset;
+            if let Some(old) = worlds.get(&key).copied() {
+                if (old - new_pos).length() > 1.5 {
+                    self.hood_drag_moved = true;
                 }
+            }
+            worlds.insert(key.clone(), new_pos);
+            // Conservar la última posición aunque el puntero se suelte fuera.
+            if self.hood_drag_moved {
+                self.hood_positions.insert(
+                    key,
+                    Position {
+                        x: new_pos.x as f64,
+                        y: new_pos.y as f64,
+                    },
+                );
             }
         }
 
