@@ -45,4 +45,4 @@
 - [x] 2. Desacoplar el dibujo de sesiones de terminal y VNC para reutilizarlo en ventanas múltiples sin afectar al cajón de shells.
 - [x] 3. Ventanas flotantes integradas y nativas para serial/VNC de todas las VMs, con apertura, foco, cierre y limpieza al cambiar de laboratorio.
 - [x] 4. Menú «Ventanas» en cabecera y ribbon Vista: abrir consolas/pantallas, disposición, guardar/aplicar layout y modo de ventana; retirar serial/VNC del cajón Terminal.
-- [ ] 5. Documentación sincronizada (`docs/07-frontend.md`, `docs/01-arquitectura.md`, `AGENTS.md`) y verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`).
+- [x] 5. Documentación sincronizada (`docs/07-frontend.md`, `docs/01-arquitectura.md`, `AGENTS.md`) y verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`).

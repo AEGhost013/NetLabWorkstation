@@ -53,7 +53,7 @@ Backend Axum (usuario sin privilegios de red en el host)
 | `pty.rs` | PTY para shell del laboratorio y del host |
 | `protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
 | `assets.rs` | Assets embebidos con `rust-embed` |
-| `native/` | **Frontend principal** (egui/eframe): `api.rs` reexporta `client`, `app/` (estado, tema, shell modular Office 2013, barra de título/menús, ribbon, bienvenida, explorador, inspector, cajón inferior, barra de estado, tareas, actualización y selectores nativos de archivos en `files.rs`), `views/`, `dialogs/`, `topology.rs` (lienzo lógico), `terminal.rs`, `term_emu.rs`, `vnc.rs` y `mod.rs` (arranque del backend embebido o conexión a uno existente) |
+| `native/` | **Frontend principal** (egui/eframe): `api.rs` reexporta `client`, `app/` (estado, tema, shell modular Office 2013, barra de título/menús, ribbon, bienvenida, explorador, inspector, cajón inferior, barra de estado, tareas, actualización y selectores nativos de archivos en `files.rs`), `views/`, `dialogs/`, `topology.rs` (lienzo lógico), `terminal.rs`, `term_emu.rs`, `vnc.rs`, `window_layout.rs` (plantillas y persistencia de ventanas), `windows.rs` (consolas serial/VNC en ventanas flotantes integradas o nativas del SO) y `mod.rs` (arranque del backend embebido o conexión a uno existente) |
 
 ### Frontend nativo (`src/native/`)
 
@@ -77,7 +77,10 @@ del laboratorio, el ribbon muestra su pestaña contextual (navegación con migas
 biblioteca y filtrado/orden) y el centro presenta una cuadrícula responsive de
 tarjetas con árbol de carpetas a la izquierda y detalles/acciones a la derecha
 (`<home>/recursos`). En el resto del Workspace se componen explorador, inspector,
-cajón inferior (terminal, auditoría o «Bajo el capó») y barra de estado; Plugins
+cajón inferior (shells de terminal, auditoría o «Bajo el capó») y barra de estado; las
+consolas seriales y pantallas VNC se abren en ventanas flotantes integradas o nativas del
+SO (configurable) con plantillas y disposición persistente en `<home>/native-windows.json`;
+Plugins
 y Ajustes se abren como destinos temporales, sin cambiar el cliente ni el
 contrato HTTP. Los colores, espaciados y estilos se centralizan en `app/theme.rs`.
 

@@ -189,8 +189,9 @@ netlab-workstation gui --connect-only --port 8787
 - `app/`:
   - `mod.rs`: reexporta los tipos y helpers de estado, formato y tema.
   - `state.rs`: `NativeApp`, `View` (Inicio, documentos, Recursos y destinos temporales),
-    pestañas de ribbon/cajón, visibilidad de paneles, `Msg`, formularios, confirmaciones
-    y sesión de terminal/VNC; canal `mpsc` para resultados de tareas en hilos.
+    pestañas de ribbon/cajón, visibilidad de paneles, `Msg`, formularios, confirmaciones,
+    sesión de terminal del cajón, ventanas abiertas de consola serial/VNC y preferencias
+    de ventana; canal `mpsc` para resultados de tareas en hilos.
   - `tasks.rs`: lanzamiento de tareas en segundo plano y polling del estado cada 2 s,
     labs cada 5 s, jobs de plugins cada 1,2 s en la vista Plugins, refresco de
     listado/árbol de la biblioteca de recursos y acciones masivas sobre VMs con las
@@ -207,9 +208,11 @@ netlab-workstation gui --connect-only --port 8787
   - `ui.rs`: bucle `eframe::App`, toasts y apertura de formularios.
   - `shell.rs`: composición de la cabecera azul (título + pestañas), cuerpo del ribbon,
     pestañas de documento, paneles, vista central y atajos globales.
-  - `menu_bar.rs`: barra de título con acciones rápidas/estado y menús «Archivo» y «Ayuda».
+  - `menu_bar.rs`: barra de título con acciones rápidas/estado y menús «Archivo»,
+    «Ventanas» (junto a Archivo) y «Ayuda».
   - `ribbon.rs`: pestañas del ribbon (Archivo, Inicio, Topología, Simulación, Diagnóstico,
-    Vista), cuerpo contextual con grupos e iconos grandes, y pestañas de documento.
+    Vista), cuerpo contextual con grupos e iconos grandes (incluido el grupo «Ventanas»
+    de la pestaña Vista) y pestañas de documento.
   - `welcome.rs`, `explorer.rs`, `inspector.rs`, `bottom_drawer.rs` y `status_bar.rs`:
     módulos de presentación de cada zona de la shell; Inicio consume la lista real y el
     preflight, y el Workspace solo inventaría el laboratorio seleccionado.
@@ -227,7 +230,8 @@ netlab-workstation gui --connect-only --port 8787
   disco y borrado), `machines.rs` (VM, snapshots, ISO, adjuntar NIC, VNC, subida/descarga
   de disco qcow2, borrado con confirmación y opción de conservar disco), `network.rs`
   (bridges, veth, VLAN, master L2, uplink autorizado), `terminal.rs` (shell del lab/host
-  con casilla de confirmación, routers, serial de VMs y pantalla VNC), `audit.rs`,
+  con casilla de confirmación y routers netns; las consolas seriales y pantallas VNC se
+  abren como ventanas), `audit.rs`,
   `plugins.rs` (objetivos, acciones, ejecuciones y cancelar), `resources.rs`
   (explorador clásico de la biblioteca: árbol lateral, cuadrícula responsive de
   tarjetas, panel de detalles/acciones y ribbon contextual con navegación, filtrado y
@@ -245,17 +249,27 @@ netlab-workstation gui --connect-only --port 8787
   en `mod.rs` (`Escape` uniforme y pie de acciones primario/secundario) y `forms.rs`
   (builders puros de `VmSpec`/`NodeCreateRequest` con tests unitarios).
 - `terminal.rs`: WebSocket cliente con `tungstenite`, tiempo de lectura corto y hilo
-  dedicado; alimenta bytes (UTF-8 troceado incluido) a `term_emu.rs`, que mantiene
-  rejilla, cursor visible, pantalla alternativa, región de scroll, SGR 16/256/true color
-  y secuencias CSI habituales. El teclado se reenvía directo al PTY (texto, flechas,
-  Tab, Enter, Backspace, Supr, Home/End, F1–F12, Ctrl+tecla y Alt) con foco al hacer clic
-  en la pantalla; botones rápidos Ctrl+C/D/L, Tab y Esc.
+  dedicado (`connect_terminal`); alimenta bytes (UTF-8 troceado incluido) a `term_emu.rs`,
+  que mantiene rejilla, cursor visible, pantalla alternativa, región de scroll, SGR
+  16/256/true color y secuencias CSI habituales. `draw_terminal_session` dibuja tanto los
+  shells del cajón inferior (lab/host/router) como las ventanas de consola serial. El
+  teclado se reenvía directo al PTY (texto, flechas, Tab, Enter, Backspace, Supr,
+  Home/End, F1–F12, Ctrl+tecla y Alt) con foco al hacer clic en la pantalla; botones
+  rápidos Ctrl+C/D/L, Tab y Esc.
 - `vnc.rs`: cliente RFB 3.8 mínimo sobre el WebSocket `/ws/labs/{id}/vms/{name}/vnc`
-  con codificación `Raw`, formato de píxel BGRX de 32 bits y textura egui; reenvía ratón
-  (botones, rueda) y teclado (keysyms X11, modificadores y pegado). Sustituye a noVNC en
-  la ventana nativa.
+  con codificación `Raw`, formato de píxel BGRX de 32 bits y textura egui
+  (`connect_vnc`/`draw_vnc_session`); reenvía ratón (botones, rueda) y teclado (keysyms
+  X11, modificadores y pegado). Sustituye a noVNC en la ventana nativa.
+- `window_layout.rs`: cálculos puros de geometrías y plantillas de disposición
+  (mosaico/cuadrícula, columnas, filas y cascada), ajuste al espacio de trabajo y
+  persistencia atómica en `<home>/native-windows.json` (modo de ventana, últimas
+  geometrías por clave y disposición personalizada guardada), con tests unitarios.
+- `windows.rs`: apertura, foco, cierre y dibujo de las ventanas de consola serial y VNC
+  en modo flotante integrado (`egui::Window`) o nativo del SO (`show_viewport_immediate`
+  con `ViewportBuilder`/`ViewportCommand`) y acciones de plantillas/guardado/aplicación
+  de disposición usadas por el menú y el ribbon.
 - `mod.rs`: detección de backend existente, arranque embebido, bucle `eframe::run_native`
-  y registro de `term_emu`/`vnc`.
+  y registro de `term_emu`, `vnc`, `window_layout` y `windows`.
 
 #### Explorador de recursos (`views/resources.rs` y `dialogs/resources.rs`)
 
@@ -292,6 +306,34 @@ netlab-workstation gui --connect-only --port 8787
   resultados. Los toasts de las acciones refrescan listado y árbol.
 - Rutas por defecto: exportar el lab activo a `topologias/<nombre>.json` y
   descargar a `<home>/descargas/<nombre>`.
+
+#### Ventanas de consola serial y VNC (`windows.rs`, `window_layout.rs`)
+
+- **Todas las VMs del laboratorio** (incluidos routers y switches virtualizados, que son
+  VMs en `lab_state.vms`) pueden abrir su consola serial y, si tienen salida VNC, su
+  pantalla en ventanas independientes. Se abre desde el menú **Ventanas** de la cabecera
+  (submenú por equipo, «Abrir todas las consolas seriales en marcha» y «Abrir todas las
+  pantallas VNC en marcha»), desde el grupo **Ventanas** del ribbon **Vista** o desde los
+  botones de Máquinas, Bajo el capó y Topología. Cada tipo/equipo tiene una sola ventana
+  (`serial:<lab>/<vm>` o `vnc:<lab>/<vm>`); volver a abrirla la enfoca.
+- **Modo configurable y persistente**: *Flotantes integradas* usa `egui::Window` dentro
+  de la app; *Ventanas nativas del SO* usa viewports inmediatos de egui/eframe con
+  `ViewportBuilder` y `ViewportCommand::Focus`. El modo se elige en el menú Ventanas o
+  con el botón «Integradas/Nativas SO» del ribbon Vista y se guarda en
+  `<home>/native-windows.json`.
+- **Disposición**: el menú ofrece las plantillas Mosaico (cuadrícula), Columnas, Filas y
+  Cascada, además de **Guardar disposición actual**, **Aplicar disposición guardada** y
+  **Restablecer en cascada**. Las geometrías se ajustan al área de la app (modo flotante)
+  o al monitor (modo nativo), se guardan por ventana y se aplican al reabrir; los cambios
+  durante arrastre/redimensionado se persisten de forma atómica (tmp + rename) con espera
+  limitada y se vuelcan al cerrar ventanas o la aplicación. Un archivo ausente o dañado
+  vuelve a los valores por defecto sin romper el arranque.
+- **Aislamiento del cajón**: el cajón inferior (pestaña Terminal) solo muestra los shells
+  del laboratorio, del host (con confirmación explícita) y de routers netns; ya no
+  incrusta serial ni VNC. Al cambiar de laboratorio, retirar el lab actual o cerrar la
+  app se cierran todas las ventanas y se envía `Close` a sus sesiones WebSocket.
+- Las plantillas, el ajuste al espacio, la persistencia y las claves de ventana tienen
+  tests unitarios en `window_layout.rs` y `windows.rs`.
 
 #### Alcance y limitaciones
 

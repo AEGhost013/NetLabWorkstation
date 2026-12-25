@@ -276,6 +276,18 @@ protegidas `isos/`, `discos/` y `topologias/`.
 - El listado de ISOs incluye `*.iso`, `*.qcow2` (como `images`) y las recientes
   marcando `exists` según el disco actual.
 
+## Preferencias de ventanas del frontend nativo (`native-windows.json`)
+
+- Ruta: `<home>/native-windows.json`; lo gestiona solo el frontend nativo
+  (`window_layout.rs`), no la API ni el backend.
+- Contiene el modo de ventana (`floating` o `native`), las últimas geometrías
+  conocidas por clave (`serial:<lab>/<vm>` o `vnc:<lab>/<vm>`) y la disposición
+  personalizada guardada.
+- Escritura atómica (`tmp` + rename). Si el archivo falta o está dañado se usan
+  los valores por defecto sin impedir el arranque.
+- Los cambios durante arrastre/redimensionado se guardan con espera limitada y
+  se vuelcan al cerrar ventanas o la aplicación.
+
 ## Auditoría
 
 - En memoria en el supervisor: máximo 120 eventos (`MAX_EVENTS`), expuestos en
