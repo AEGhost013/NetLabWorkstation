@@ -539,17 +539,17 @@ impl NativeApp {
                         ui.close();
                     }
                 }
-                ResourceKind::Topology => {
+                ResourceKind::Topology
                     if menu_item(
                         ui,
                         egui_phosphor::regular::SHARE_NETWORK,
                         "Importar como laboratorio…",
                         None,
                         true,
-                    ) {
-                        self.open_resource_import_dialog(&entry.path);
-                        ui.close();
-                    }
+                    ) =>
+                {
+                    self.open_resource_import_dialog(&entry.path);
+                    ui.close();
                 }
                 _ => {}
             }

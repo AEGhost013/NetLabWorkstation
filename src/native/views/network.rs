@@ -85,29 +85,30 @@ impl NativeApp {
             );
             return;
         }
-        if !chosen.is_empty() && chosen != current {
-            if menu_item(
+        if !chosen.is_empty()
+            && chosen != current
+            && menu_item(
                 ui,
                 egui_phosphor::regular::LINK,
                 &format!("Aplicar master {chosen}"),
                 None,
                 true,
-            ) {
-                self.apply_iface_master(&iface.name, Some(&chosen));
-                ui.close();
-            }
+            )
+        {
+            self.apply_iface_master(&iface.name, Some(&chosen));
+            ui.close();
         }
-        if !current.is_empty() {
-            if menu_item(
+        if !current.is_empty()
+            && menu_item(
                 ui,
                 egui_phosphor::regular::LINK_SIMPLE_HORIZONTAL,
                 "Quitar del master",
                 None,
                 true,
-            ) {
-                self.apply_iface_master(&iface.name, None);
-                ui.close();
-            }
+            )
+        {
+            self.apply_iface_master(&iface.name, None);
+            ui.close();
         }
         if iface_can_be_deleted(&iface.kind) {
             ui.separator();
