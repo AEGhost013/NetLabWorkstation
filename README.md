@@ -100,11 +100,17 @@ NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- gui --port 8787
 
 ## Uso rápido (desarrollo)
 
+Sin subcomando se abre el frontend nativo (`gui`, puerto 8787 por defecto);
+`serve` queda para la UI web legacy:
+
 ```bash
+# Frontend nativo principal (equivale a `gui --port 8787`)
+NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release
+
 # Backend + UI web legacy en http://127.0.0.1:8787 (token inyectado)
 NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- serve --port 8787
 
-# Frontend nativo principal: usa un backend en marcha o arranca uno embebido
+# Frontend nativo explícito: usa un backend en marcha o arranca uno embebido
 NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- gui --port 8787
 
 # Conéctalo a un `serve` ya en marcha (mismo NETLAB_HOME)
