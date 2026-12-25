@@ -204,10 +204,12 @@ netlab-workstation gui --connect-only --port 8787
     backend XDG Portal) para cargar archivos existentes o elegir destino de guardado,
     con filtros por extensión y punto de partida derivado de la ruta escrita.
   - `theme.rs`: paleta Office 2013 Dark, tokens de espaciado/medidas, instalación de
-    `Visuals`/tipografía y helpers de botones de cabecera, ribbon, primario y peligro.
+    `Visuals`/tipografía y helpers de botones de cabecera, ribbon, primario, peligro y
+    filas de menú contextual (`menu_item`/`danger_menu_item`).
   - `ui.rs`: bucle `eframe::App`, toasts y apertura de formularios.
   - `shell.rs`: composición de la cabecera azul (título + pestañas), cuerpo del ribbon,
-    pestañas de documento, paneles, vista central y atajos globales.
+    pestañas de documento, paneles, vista central y mapa único `SHORTCUTS` de atajos
+    globales que alimenta tanto el manejador como el diálogo «Atajos de teclado».
   - `menu_bar.rs`: barra de título con acciones rápidas/estado y menús «Archivo»,
     «Ventanas» (junto a Archivo) y «Ayuda».
   - `ribbon.rs`: pestañas del ribbon (Archivo, Inicio, Topología, Simulación, Diagnóstico,
@@ -220,16 +222,19 @@ netlab-workstation gui --connect-only --port 8787
   zoom con rueda, paneo con botón central), arrastre de nodos con persistencia vía
   `POST /layout` (`view: "logical"`), clic en dos puertos para cablear y cables curvos
   anclados a sus puertos. El inspector muestra puertos, MAC/IP/direcciones, acciones
-  de VM (iniciar/detener/serial), configuración/shell del router netns, uplink y borrado;
-  el menú contextual del nodo reutiliza esas mismas acciones. El verde `#22c55e` se
+  de VM (iniciar/detener/serial/VNC/instantáneas/ISO), configuración/shell del router
+  netns, uplink y borrado; el menú contextual del lienzo (clic derecho) distingue nodo,
+  cable o fondo vacío y reutiliza esas mismas acciones con confirmación. El verde `#22c55e` se
   reserva a VMs/nodos en ejecución y enlaces activos; los tipos usan acentos neutros y
   las VMs detenidas se atenúan con `OFF`.
 - `views/`: un archivo por vista — `hood.rs` (vista «Bajo el capó»: bridges, VMs, taps,
   veth/VLAN, disposición automática o `hood_positions` con arrastre, zoom/paneo, guardado
   `POST /layout` `view: "hood"`, inspector con acciones de VM, NIC, master L2, backup de
-  disco y borrado), `machines.rs` (VM, snapshots, ISO, adjuntar NIC, VNC, subida/descarga
-  de disco qcow2, borrado con confirmación y opción de conservar disco), `network.rs`
-  (bridges, veth, VLAN, master L2, uplink autorizado), `terminal.rs` (shell del lab/host
+  disco y borrado; menú contextual sobre VM, bridge, interfaz o fondo), `machines.rs`
+  (VM, snapshots, ISO, adjuntar NIC, VNC, subida/descarga de disco qcow2, borrado con
+  confirmación, opción de conservar disco y menú contextual de tarjeta),
+  `network.rs` (bridges, veth, VLAN, master L2, uplink autorizado y menús contextuales
+  de fila), `terminal.rs` (shell del lab/host
   con casilla de confirmación y routers netns; las consolas seriales y pantallas VNC se
   abren como ventanas), `audit.rs`,
   `plugins.rs` (objetivos, acciones, ejecuciones y cancelar), `resources.rs`
@@ -271,6 +276,35 @@ netlab-workstation gui --connect-only --port 8787
 - `mod.rs`: detección de backend existente, arranque embebido, bucle `eframe::run_native`
   y registro de `term_emu`, `vnc`, `window_layout` y `windows`.
 
+#### Menús contextuales y atajos de teclado (frontend nativo)
+
+- **Clic derecho**: abre menús contextuales con las mismas acciones y confirmaciones
+  que los botones visibles. Cada acción destructiva sigue pasando por `ConfirmAction` y
+  `ConfirmDialog` (`Supr` muestra el atajo en la fila).
+  - **Topología**: nodo (inspeccionar; en VM iniciar/detener/forzar, serial, VNC,
+    instantáneas, ISO; en router netns terminal y configuración; eliminar nodo), cable
+    (desconectar con confirmación) y lienzo vacío (nuevo nodo, bridge, veth, VLAN y
+    centrar).
+  - **Bajo el capó**: VM, bridge, interfaz (aplicar/quitar master y eliminar veth/VLAN)
+    y fondo (crear bridge/veth/VLAN, centrar y restablecer disposición).
+  - **Máquinas**: tarjeta de VM (arrancar/detener/forzar, consola serial, VNC,
+    instantáneas, cambiar ISO y eliminar con confirmación).
+  - **Red**: fila de bridge (eliminar) y de interfaz (aplicar/quitar master y eliminar
+    veth/VLAN); loopback no ofrece acciones destructivas.
+  - **Recursos**: tarjetas y nodos del árbol (abrir carpeta, descargar, acciones de
+    ISO/disco/topología, abrir en el gestor, renombrar con `F2`, mover/copiar y eliminar
+    con confirmación); las carpetas base `isos/`, `discos/` y `topologias/` quedan
+    protegidas y el menú solo informa de ello.
+- **Atajos globales** (`SHORTCUTS` en `app/shell.rs`, única fuente para el manejador y
+  el diálogo «Atajos de teclado»): `Ctrl+H` Inicio, `Ctrl+N` nuevo laboratorio,
+  `Ctrl+B`/`Ctrl+I`/`Ctrl+J` explorador/inspector/cajón, `Ctrl+F1` ribbon, `Ctrl+,`
+  Ajustes, `Ctrl+R` Recursos, `Ctrl+F` enfocar búsqueda de Recursos o Inicio,
+  `Ctrl+RePág`/`Ctrl+AvPág` documento anterior/siguiente, `Ctrl+1..5` documento directo,
+  `F5`/`Shift+F5` iniciar/detener todas las VMs, `Ctrl++`/`Ctrl+-`/`Ctrl+0` zoom del
+  lienzo activo, `Supr` eliminar la selección con confirmación, `F2` renombrar recurso y
+  `Esc` cancelar cableado, cerrar un menú/diálogo o deseleccionar. Los atajos no se
+  disparan mientras se escribe en un campo, terminal o hay un diálogo/menú abierto.
+
 #### Explorador de recursos (`views/resources.rs` y `dialogs/resources.rs`)
 
 - Biblioteca única `<home>/recursos` con tres carpetas base protegidas:
@@ -291,7 +325,8 @@ netlab-workstation gui --connect-only --port 8787
   118 px, máximo 190 px). Cada tarjeta tiene icono grande centrado (carpeta,
   ISO, disco qcow2/img, topología o archivo) y nombre debajo, con estados de
   hover, selección y tooltip. Un clic selecciona la entrada para el panel de
-  detalles; doble clic en carpeta navega a ella.
+  detalles; doble clic en carpeta navega a ella; el clic derecho abre el menú
+  contextual de la tarjeta o del nodo del árbol.
 - Panel derecho de detalles con tipo, tamaño, fechas, ruta, ubicación absoluta y
   acciones contextuales: descargar; abrir en el gestor del sistema (`xdg-open` en
   segundo plano); renombrar, mover, copiar y eliminar (con confirmación) salvo en

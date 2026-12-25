@@ -55,8 +55,8 @@ Estructura del frontend nativo (`src/native/`):
   `tasks.rs` (hilos, polling y acciones masivas existentes), `update.rs` (mensajes y selección de lab),
   `format.rs` (etiquetas/tamaños/rutas), `files.rs` (botones «Examinar…» con ventanas nativas `rfd`),
   `theme.rs` (paleta, tokens de espaciado,
-  estilos y botones Office 2013), `ui.rs` (bucle eframe y toasts) y
-  `shell.rs` (composición de la cabecera azul, paneles y atajos). La presentación se divide en
+  estilos, botones Office 2013 y filas de menú contextual), `ui.rs` (bucle eframe y toasts) y
+  `shell.rs` (composición de la cabecera azul, paneles y mapa `SHORTCUTS` de atajos y su ayuda). La presentación se divide en
   `menu_bar.rs` (barra de título y menús Archivo/Ventanas/Ayuda), `ribbon.rs` (pestañas del
   ribbon, cuerpo de grupos y pestañas de documento), `welcome.rs`, `explorer.rs`,
   `inspector.rs`, `bottom_drawer.rs` y `status_bar.rs`.

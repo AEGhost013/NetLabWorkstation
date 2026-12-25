@@ -162,6 +162,13 @@ partir de las VMs y los bridges existentes.
    arrastrar y soltar archivos para subirlos.
 9. **Ajustes**: preflight del entorno, rutas del workspace y conexión local.
 
+El cliente nativo añade **menús contextuales con clic derecho** en Topología (nodos,
+cables y lienzo vacío), Bajo el capó, Máquinas, Red y Recursos, reutilizando las mismas
+acciones y confirmaciones que los botones. Los atajos globales (`Ctrl+F` búsqueda,
+`Ctrl+1..5` y `Ctrl+RePág/AvPág` documentos, `Ctrl++/-/0` zoom, `Supr` eliminar con
+confirmación, `F2` renombrar recurso y `Esc` cancelar/deseleccionar) se documentan en
+Ayuda → Atajos de teclado y en [`docs/07-frontend.md`](docs/07-frontend.md).
+
 La UI web legacy es adaptable (cajón lateral en pantallas estrechas, modales con foco
 atrapado y cierre con Escape, `prefers-reduced-motion`). El detalle de vistas y
 estructura interna del cliente nativo y de la UI legacy está en
