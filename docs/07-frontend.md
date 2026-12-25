@@ -192,8 +192,9 @@ netlab-workstation gui --connect-only --port 8787
     pestañas de ribbon/cajón, visibilidad de paneles, `Msg`, formularios, confirmaciones
     y sesión de terminal/VNC; canal `mpsc` para resultados de tareas en hilos.
   - `tasks.rs`: lanzamiento de tareas en segundo plano y polling del estado cada 2 s,
-    labs cada 5 s, jobs de plugins cada 1,2 s en la vista Plugins y acciones masivas
-    sobre VMs con las operaciones existentes.
+    labs cada 5 s, jobs de plugins cada 1,2 s en la vista Plugins, refresco de
+    listado/árbol de la biblioteca de recursos y acciones masivas sobre VMs con las
+    operaciones existentes.
   - `update.rs`: manejo de mensajes, selección explícita de laboratorio, toasts,
     confirmaciones y ejecución de acciones destructivas.
   - `format.rs`: etiquetas de estado/tipo/backend, tamaños, rutas, horas y recorte de
@@ -224,12 +225,15 @@ netlab-workstation gui --connect-only --port 8787
   de disco qcow2, borrado con confirmación y opción de conservar disco), `network.rs`
   (bridges, veth, VLAN, master L2, uplink autorizado), `terminal.rs` (shell del lab/host
   con casilla de confirmación, routers, serial de VMs y pantalla VNC), `audit.rs`,
-  `plugins.rs` (objetivos, acciones, ejecuciones y cancelar), `settings.rs` (preflight,
-  ISO dir con subida en streaming y export/import a archivo) y `views/mod.rs` (helper de
-  estado de carga compartido).
+  `plugins.rs` (objetivos, acciones, ejecuciones y cancelar), `resources.rs`
+  (explorador clásico de la biblioteca: árbol, migas, búsqueda, orden, tabla y panel de
+  detalles/acciones), `settings.rs` (preflight y datos de ajustes) y `views/mod.rs`
+  (helper de estado de carga compartido).
 - `dialogs/`: `lab.rs` (alta de laboratorio), `vm.rs` (VM, instantáneas e ISO),
   `node.rs` (nodo lógico y router netns), `network.rs` (uplink y primitivas L2),
   `topology.rs` (instantáneas de topología: guardar y restaurar como lab nuevo),
+  `resources.rs` (nueva carpeta, renombrar, mover/copiar, subir, descargar, exportar lab,
+  importar topología, asignar ISO/instalar disco en VM y abrir en gestor del sistema),
   `confirm.rs` (`egui::Modal` de confirmación de acciones destructivas), helpers comunes
   en `mod.rs` (`Escape` uniforme y pie de acciones primario/secundario) y `forms.rs`
   (builders puros de `VmSpec`/`NodeCreateRequest` con tests unitarios).
@@ -245,6 +249,31 @@ netlab-workstation gui --connect-only --port 8787
   la ventana nativa.
 - `mod.rs`: detección de backend existente, arranque embebido, bucle `eframe::run_native`
   y registro de `term_emu`/`vnc`.
+
+#### Explorador de recursos (`views/resources.rs` y `dialogs/resources.rs`)
+
+- Biblioteca única `<home>/recursos` con tres carpetas base protegidas:
+  `isos/`, `discos/` y `topologias/`. Todas las peticiones pasan por
+  `client.rs`; ninguna vista hace HTTP ni E/S bloqueante.
+- Barra lateral con árbol de carpetas expandible y raíz «Biblioteca»; barra
+  superior con ruta en migas, botón de subir carpeta, búsqueda por nombre/ruta,
+  selector de orden (Nombre/Tamaño/Modificado) y botones de nueva carpeta, subir
+  archivo y exportar el lab activo.
+- Tabla central con columnas Nombre, Tipo, Tamaño y Modificado (cabeceras
+  ordenables), doble clic en carpeta para entrar y panel derecho de detalles con
+  tipo, tamaño, fechas, ruta, ubicación absoluta y acciones contextuales:
+  descargar; abrir en el gestor del sistema (`xdg-open` en segundo plano);
+  renombrar, mover, copiar y eliminar (con confirmación) salvo en carpetas base;
+  asignar ISO a una VM o crear una VM precargada con ISO/qcow2; instalar disco
+  qcow2 en una VM detenida; importar una topología JSON como laboratorio nuevo.
+- Arrastrar y soltar archivos sobre la vista sube cada archivo a la carpeta
+  actual en segundo plano (sin sobrescribir). Acceso desde pestaña de documento
+  Recursos, ribbon Inicio (grupos Biblioteca y Espacio de trabajo), menú
+  Archivo → Recursos `Ctrl+R` y botón Inicio.
+- Estados explícitos de carga, error con reintento y carpeta vacía/búsqueda sin
+  resultados. Los toasts de las acciones refrescan listado y árbol.
+- Rutas por defecto: exportar el lab activo a `topologias/<nombre>.json` y
+  descargar a `<home>/descargas/<nombre>`.
 
 #### Alcance y limitaciones
 

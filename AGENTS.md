@@ -27,7 +27,8 @@ esos assets.
 | `src/main.rs` | CLI (`serve`, `preflight`, `mcp`, `supervisor`, `uplink-helper`), arranque y tracing |
 | `src/server.rs` | Axum, rutas REST, WebSockets, auth/CSRF, CSP, assets embebidos |
 | `src/mcp/` | Servidor MCP por stdio (JSON-RPC) en `mod.rs`; catálogo y despacho de herramientas por dominio en `tools/` (`labs`, `l2`, `vms`, `logical`, `plugins`, `system`) |
-| `src/client.rs` | Cliente HTTP local compartido (token, reintento 401, `send`/`request` y subida/descarga en streaming de ISOs y discos), reexportado por el frontend nativo |
+| `src/client.rs` | Cliente HTTP local compartido (token, reintento 401, `send`/`request`, subida/descarga en streaming y operaciones de la biblioteca de recursos), reexportado por el frontend nativo |
+| `src/resources.rs` | Biblioteca local de recursos (`<home>/recursos`): sandbox de rutas, validación, listado, árbol de carpetas, crear/renombrar/mover/copiar/eliminar/exportar JSON y tests unitarios |
 | `src/validate.rs` | Validadores compartidos de ids, componentes de ruta, nombres de VM/nodo/interfaz/instantánea y archivos de subida |
 | `src/native/` | **Frontend principal y mantenido** egui/eframe (`gui`); estructura detallada abajo |
 | `src/auth.rs` | Token de sesión, caducidad por inactividad y rotación |
@@ -41,7 +42,7 @@ esos assets.
 | `src/plugins.rs` | Descubrimiento, validación y ejecución de plugins de integración |
 | `assets/` | UI web **legacy/congelada** (solo respaldo; ver reglas de frontend): `index.html`, `app.css`, JS y vendorizados |
 | `tests/common/mod.rs` | Helpers compartidos de las pruebas E2E (servidor real, HTTP crudo, token, `Server`) |
-| `tests/*.rs` | Tests E2E por dominio (`auth`, `topology`, `vms`, `uplink`, `plugins`, `mcp`) con labs descartables |
+| `tests/*.rs` | Tests E2E por dominio (`auth`, `topology`, `vms`, `uplink`, `plugins`, `mcp`, `resources`) con labs descartables |
 | `plugins/wireshark/` | Plugin de referencia (captura en el netns) |
 | `install.sh` | Instalación como servicio systemd, usuario `netlab` y sudoers |
 | `docs/` | Detalle por subsistema (`README.md` raíz es la guía rápida; índice en `docs/README.md`) |
@@ -59,9 +60,10 @@ Estructura del frontend nativo (`src/native/`):
   ribbon, cuerpo de grupos y pestañas de documento), `welcome.rs`, `explorer.rs`,
   `inspector.rs`, `bottom_drawer.rs` y `status_bar.rs`.
 - `views/`: un archivo por vista registrado en `mod.rs` — `hood.rs` («Bajo el capó»),
-  `machines.rs`, `network.rs`, `terminal.rs`, `audit.rs`, `plugins.rs` y `settings.rs`.
+  `machines.rs`, `network.rs`, `terminal.rs`, `audit.rs`, `plugins.rs`, `resources.rs`
+  (explorador clásico de la biblioteca) y `settings.rs`.
 - `dialogs/`: un archivo por familia (`lab.rs`, `vm.rs`, `node.rs`, `network.rs`,
-  `topology.rs`, `confirm.rs`) y `forms.rs` con builders puros y sus tests.
+  `topology.rs`, `resources.rs`, `confirm.rs`) y `forms.rs` con builders puros y sus tests.
 - `topology.rs`: lienzo lógico interactivo; `terminal.rs`: WebSocket/PTY y teclado;
   `term_emu.rs`: emulador VT/ANSI mínimo; `vnc.rs`: cliente RFB/VNC nativo.
 
@@ -167,7 +169,7 @@ cargo run --release -- preflight
 Notas:
 
 - `cargo test` ejecuta tests unitarios (incluidos los del frontend nativo en
-  `src/native/`) y de integración por dominio (`tests/[auth|topology|vms|uplink|plugins|mcp].rs`
+  `src/native/`) y de integración por dominio (`tests/[auth|topology|vms|uplink|plugins|mcp|resources].rs`
   sobre `tests/common/mod.rs`). Los de integración arrancan el binario real en
   un puerto libre con `NETLAB_HOME` temporal y crean labs descartables (bridges,
   veth, VLAN, VMs, snapshots y plugins). Si faltan `unshare -Urnm`, QEMU/KVM o

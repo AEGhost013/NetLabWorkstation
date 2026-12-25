@@ -53,6 +53,31 @@ curl -s -H "x-netlab-token: $TOKEN" http://127.0.0.1:8787/api/labs | jq .
 | `GET` | `/api/isos` | — | `{iso_dir, isos[], images[], recent[], error?}`; `isos`/`images` son `{name, path, size, exists}` |
 | `POST` | `/api/isos/upload?name=<archivo>[&overwrite=true]` | binario | Sube `.iso`/`.img`/`.qcow2` (máx. 64 GiB). Valida nombre y firma `QFI\xfb` en qcow2. Escribe temporal y renombra. Sin directorio configurado crea y guarda `<home>/isos`. |
 
+### Biblioteca de recursos
+
+Biblioteca local sandboxed en `<home>/recursos` con carpetas base protegidas
+`isos/`, `discos/` y `topologias/`. Las rutas (`path`, `from`, `to`, `dir`)
+son relativas a la raíz con separador `/` (`""` = raíz); se rechazan `..`,
+rutas absolutas, componentes vacíos/ocultos, enlaces simbólicos y cualquier
+resolución fuera de la raíz. Límites: ruta ≤ 512 caracteres y 16 niveles,
+nombre ≤ 120, extensiones `.iso`/`.img`/`.qcow2`/`.json`, JSON ≤ 16 MiB.
+Las categorías de primer nivel no se pueden renombrar, mover ni eliminar.
+
+| Método | Ruta | Cuerpo / query | Respuesta / notas |
+|---|---|---|---|
+| `GET` | `/api/resources?path=<rel>` | `path` opcional | `ResourceListing` = `{root, current, absolute, parent?, entries[]}`; `ResourceEntry` = `{name, path, kind, size, modified}`; `kind` ∈ `dir`, `iso`, `qcow2`, `img`, `topology`, `other` |
+| `GET` | `/api/resources/tree` | — | `{tree: ResourceNode[]}` (`{name, path, children[]}`); profundidad ≤ 6 y ≤ 1000 nodos |
+| `POST` | `/api/resources/mkdir` | `{path}` (ruta completa de la carpeta nueva) | `ResourceEntry` creado |
+| `POST` | `/api/resources/rename` | `{path, name}` | `ResourceEntry` renombrado en la misma carpeta |
+| `POST` | `/api/resources/move` | `{from, to}` | `ResourceEntry`; `to` es la carpeta destino existente |
+| `POST` | `/api/resources/copy` | `{from, to}` | `ResourceEntry`; copia recursiva a carpeta destino |
+| `POST` | `/api/resources/delete` | `{path}` | `{ok: true}`; borrado recursivo de carpeta o archivo |
+| `POST` | `/api/resources/upload?dir=<rel>&name=<archivo>[&overwrite=true]` | binario | `ResourceEntry`; escribe temporal + rename, valida extensión, JSON parseable y firma `QFI\xfb` en qcow2; sin `overwrite` falla si existe |
+| `GET` | `/api/resources/download?path=<rel>&token=…` | — | Binario del archivo con `Content-Disposition`; solo archivos (no carpetas) |
+| `POST` | `/api/resources/export-lab` | `{lab_id, path, overwrite?}` | `ResourceEntry` JSON; guarda la topología exportable del lab en `path` (escritura temporal + rename) |
+| `POST` | `/api/resources/import-topology` | `{path, name?}` | `{lab: LabSummary, warnings: string[]}`; crea un laboratorio nuevo desde el JSON de la biblioteca (nombre del archivo si `name` falta) |
+| `POST` | `/api/resources/install-disk` | `{lab, vm, path}` | `{ok: true, …}`; instala la imagen qcow2 de la biblioteca como disco de una VM detenida (reemplazo atómico) |
+
 ### Plugins
 
 | Método | Ruta | Cuerpo / query | Respuesta |

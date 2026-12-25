@@ -45,7 +45,8 @@ Backend Axum (usuario sin privilegios de red en el host)
 | `uplink.rs` | Helper root ejecutado vía `sudo -n`: veth host↔lab, subred `/30`, NAT opcional, modo L2 y limpieza |
 | `plugins.rs` | Descubrimiento de plugins, validación de manifiestos, ejecución como jobs, captura de salida, timeout y cancelación |
 | `mcp/` | Servidor MCP por stdio (JSON-RPC 2.0) que traduce herramientas a la API HTTP local: `mod.rs` (protocolo y errores) y `tools/` (catálogo y despacho por dominio) |
-| `client.rs` | Cliente HTTP local compartido con token y reintento 401; `native/api.rs` lo reexporta |
+| `client.rs` | Cliente HTTP local compartido con token y reintento 401, subida/descarga en streaming y operaciones de la biblioteca de recursos; `native/api.rs` lo reexporta |
+| `resources.rs` | Biblioteca local `<home>/recursos` (`isos/`, `discos/`, `topologias/`): validación y sandbox de rutas, listado, árbol, gestión de archivos/carpetas y escritura de topologías JSON |
 | `validate.rs` | Validadores compartidos de ids, componentes de ruta, nombres y archivos de subida |
 | `preflight.rs` | Comprobaciones del entorno sin efectos laterales |
 | `settings.rs` | Ajustes persistentes (`settings.json`): `iso_dir` y `recent_isos` |
@@ -71,7 +72,9 @@ mínimo; no depende de `assets/` ni de noVNC/xterm.js. La shell sigue el modelo 
 navegación por pestañas de Office 2013: cabecera azul con acciones rápidas y
 pestañas de ribbon (Archivo, Inicio, Topología, Simulación, Diagnóstico, Vista),
 cuerpo contextual con grupos e iconos, y pestañas de documento para topología,
-máquinas, red y recursos. El Workspace compone explorador, inspector, cajón
+máquinas, red y recursos (explorador clásico de la biblioteca `<home>/recursos`
+con árbol, migas, búsqueda, orden, tabla y panel de detalles/acciones). El
+Workspace compone explorador, inspector, cajón
 inferior (terminal, auditoría o «Bajo el capó») y barra de estado; Plugins y
 Ajustes se abren como destinos temporales, sin cambiar el cliente ni el contrato
 HTTP. Los colores, espaciados y estilos se centralizan en `app/theme.rs`.
@@ -102,8 +105,9 @@ framework:
 - `plugins/wireshark/`: plugin de referencia (`plugin.json` + `run`).
 - `tests/common/mod.rs`: helpers compartidos de las pruebas E2E (servidor real
   con `NETLAB_HOME` temporal, puerto libre, HTTP crudo y token de sesión).
-- `tests/{auth,topology,vms,uplink,plugins,mcp}.rs`: pruebas de integración por
-  dominio; cada una es una crate independiente que declara `mod common;`.
+- `tests/{auth,topology,vms,uplink,plugins,mcp,resources}.rs`: pruebas de
+  integración por dominio; cada una es una crate independiente que declara
+  `mod common;`.
 - `install.sh`: instalador/desinstalador (binario o servicio systemd).
 
 ## Comunicación entre procesos
@@ -209,7 +213,10 @@ El estado vive en `<home>` (por defecto `~/.netlab-workstation` en desarrollo,
 <home>/
 ├── session.token            # token vigente (0600)
 ├── settings.json            # iso_dir + recent_isos
-├── isos/                    # directorio por defecto de ISOs si no se configura otro
+├── recursos/                # biblioteca local de recursos (sandbox de rutas)
+│   ├── isos/                # directorio de ISOs por defecto
+│   ├── discos/              # imágenes qcow2/img
+│   └── topologias/          # topologías JSON exportadas
 ├── cache/wireshark-prefix/  # copia sin privilegios de wireshark/dumpcap
 ├── topology-snapshots/<lab>/<name>.json
 └── labs/<id>/
