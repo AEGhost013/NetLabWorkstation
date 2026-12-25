@@ -142,6 +142,7 @@ estado real del laboratorio (`lab` ignora el nombre). Lanzar un plugin registra
 | `POST` | `/api/labs/{id}/vms/{name}/attach` | `{bridge, nic?: usize}` | Mueve una NIC a otro bridge (VM detenida) |
 | `POST` | `/api/labs/{id}/vms/{name}/iso` | `{iso: string\|null}` | Fija o expulsa ISO (VM detenida); recuerda ISO |
 | `GET` | `/api/labs/{id}/vms/{name}/serial` | `?tail=<n>` (1024–200000, def. 20000) | Texto plano con el log serial |
+| `POST` | `/api/labs/{id}/vms/{name}/serial` | JSON `{"data":"texto\n"}` (1–8192 bytes) | Envía texto a la consola serial de la VM en ejecución; devuelve `{"ok":true,"bytes":n}` |
 | `GET` | `/api/labs/{id}/vms/{name}/disk` | `?token=…` | Descarga `disk.qcow2`; requiere VM detenida |
 | `PUT` | `/api/labs/{id}/vms/{name}/disk` | binario qcow2 | Restaura disco; requiere VM detenida, firma `QFI\xfb`, máx. 600 GiB |
 | `GET` | `/api/labs/{id}/vms/{name}/snapshots` | — | Lista instantáneas (QMP en caliente, `qemu-img` en frío) |

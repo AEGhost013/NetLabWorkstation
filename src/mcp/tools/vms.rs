@@ -100,6 +100,15 @@ pub(super) fn schemas() -> Vec<Value> {
             }), &["lab_id", "name"])
         }),
         json!({
+            "name": "netlab_send_vm_serial",
+            "description": "Envía texto a la consola serial de una VM en ejecución (bytes tal cual; incluye \\n para pulsar Enter). Útil para iniciar sesión o ejecutar comandos en la invitada. No registra la entrada en la auditoría del laboratorio.",
+            "inputSchema": schema(json!({
+                "lab_id": lab_id,
+                "name": vm_name,
+                "data": { "type": "string", "minLength": 1, "maxLength": 8192, "description": "Texto a enviar a la consola serial (incluye \\n si hace falta)" }
+            }), &["lab_id", "name", "data"])
+        }),
+        json!({
             "name": "netlab_list_snapshots",
             "description": "Lista las instantáneas de una VM.",
             "inputSchema": schema(json!({
@@ -214,6 +223,21 @@ pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, To
                 None => format!("/api/labs/{}/vms/{}/serial", enc(&lab), enc(&vm)),
             };
             api.call("GET", path, None)
+        }
+        "netlab_send_vm_serial" => {
+            let lab = req_str(args, "lab_id")?;
+            let vm = req_str(args, "name")?;
+            let data = req_str(args, "data")?;
+            if data.is_empty() {
+                return Err(ToolError::Failed(
+                    "el argumento «data» no puede estar vacío".into(),
+                ));
+            }
+            api.call(
+                "POST",
+                format!("/api/labs/{}/vms/{}/serial", enc(&lab), enc(&vm)),
+                Some(json!({ "data": data })),
+            )
         }
         "netlab_list_snapshots" => {
             let lab = req_str(args, "lab_id")?;

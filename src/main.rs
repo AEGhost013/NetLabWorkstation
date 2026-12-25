@@ -137,8 +137,10 @@ async fn main() -> anyhow::Result<()> {
             if !no_open {
                 open_browser_later(port);
             }
+            crate::client::ApiClient::write_backend_port(&home, port);
             let result = server::run(Arc::clone(&manager), auth, port).await;
             manager.shutdown_all().await;
+            crate::client::ApiClient::remove_backend_port(&home, port);
             result?;
             Ok(())
         }

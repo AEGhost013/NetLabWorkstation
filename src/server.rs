@@ -198,7 +198,10 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/labs/{id}/vms/{name}/stop", post(stop_vm))
         .route("/api/labs/{id}/vms/{name}/attach", post(attach_vm))
         .route("/api/labs/{id}/vms/{name}/iso", post(set_vm_iso))
-        .route("/api/labs/{id}/vms/{name}/serial", get(vm_serial))
+        .route(
+            "/api/labs/{id}/vms/{name}/serial",
+            get(vm_serial).post(send_vm_serial),
+        )
         .route("/api/labs/{id}/vms/{name}/disk", disk_route)
         .route(
             "/api/labs/{id}/vms/{name}/snapshots",
@@ -1768,6 +1771,26 @@ async fn vm_serial(
     let max = query.tail.unwrap_or(20_000).clamp(1_024, 200_000);
     let text = app.manager.serial_tail(&id, &name, max).await?;
     Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response())
+}
+
+#[derive(Deserialize)]
+struct SerialInputBody {
+    data: String,
+}
+
+/// Envía texto a la consola serial de una VM en ejecución.
+async fn send_vm_serial(
+    State(app): State<Arc<AppState>>,
+    Path((id, name)): Path<(String, String)>,
+    Json(body): Json<SerialInputBody>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    if !valid_vm_name(&name) {
+        return Err(anyhow::anyhow!("nombre de VM inválido").into());
+    }
+    app.auth.touch();
+    let bytes = app.manager.serial_send(&id, &name, &body.data).await?;
+    Ok(Json(json!({ "ok": true, "bytes": bytes })))
 }
 
 /* ---------------- snapshots de VM ---------------- */

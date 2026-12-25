@@ -53,6 +53,7 @@ fn mcp_stdio_expone_herramientas_y_habla_con_la_api() {
     let tools = list["result"]["tools"].as_array().expect("tools");
     assert!(tools.iter().any(|t| t["name"] == "netlab_create_lab"));
     assert!(tools.iter().any(|t| t["name"] == "netlab_add_vm"));
+    assert!(tools.iter().any(|t| t["name"] == "netlab_send_vm_serial"));
 
     let call_labs = exchange(
         &mut stdin,
@@ -129,4 +130,56 @@ fn mcp_stdio_expone_herramientas_y_habla_con_la_api() {
         status.success(),
         "el servidor MCP debe salir limpio al cerrar stdin"
     );
+}
+
+#[test]
+fn mcp_descubre_el_puerto_publicado_por_el_backend() {
+    use std::io::BufRead;
+
+    let server = Server::start("mcp-discovery");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if std::fs::read_to_string(server.home.join("backend.port"))
+            .ok()
+            .and_then(|v| v.trim().parse::<u16>().ok())
+            == Some(server.port)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "el backend no publicó <home>/backend.port a tiempo"
+        );
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
+    // El puerto configurado no corresponde al backend; el MCP debe usar
+    // backend.port del mismo NETLAB_HOME.
+    let mut child = Command::new(BIN)
+        .args(["mcp", "--port", "1"])
+        .env("NETLAB_HOME", &server.home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("lanzar servidor MCP con puerto incorrecto");
+    let mut stdin = child.stdin.take().expect("stdin MCP");
+    let mut stdout = std::io::BufReader::new(child.stdout.take().expect("stdout MCP"));
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": "netlab_list_labs", "arguments": {} }
+    });
+    writeln!(stdin, "{}", serde_json::to_string(&request).unwrap()).unwrap();
+    stdin.flush().unwrap();
+    let mut response = String::new();
+    stdout.read_line(&mut response).expect("respuesta MCP");
+    let response: Value = serde_json::from_str(&response).expect("JSON MCP");
+    assert_eq!(
+        response["result"]["isError"], false,
+        "el MCP no descubrió el backend: {response}"
+    );
+    drop(stdin);
+    assert!(child.wait().expect("esperar MCP").success());
 }

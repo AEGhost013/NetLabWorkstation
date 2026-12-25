@@ -271,8 +271,11 @@ Manifiesto completo, contexto, API (`/api/plugins`, `/api/plugins/jobs`), ejempl
 
 El subcomando `mcp` expone NetLab Workstation por **stdio** (JSON-RPC 2.0) y traduce
 cada herramienta `netlab_*` a la API HTTP local en `127.0.0.1:<puerto>`, autenticándose
-con `<home>/session.token`. Requiere un backend `serve` arrancado con el mismo
-`NETLAB_HOME` y usuario, y relee el token si rota (reintento único tras 401).
+con `<home>/session.token`. Requiere un backend `serve` (o la GUI con backend
+embebido) arrancado con el mismo `NETLAB_HOME` y usuario, y relee el token si rota
+(reintento único tras 401). El backend publica su puerto activo en
+`<home>/backend.port`; si `--port` no corresponde (puerto ocupado por otro home o
+puerto dinámico de la GUI), el MCP usa ese archivo automáticamente.
 
 ```json
 {

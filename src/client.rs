@@ -155,6 +155,39 @@ impl ApiClient {
         Ok(token)
     }
 
+    /// Escribe el puerto del backend activo en `<home>/backend.port` para que
+    /// el servidor MCP pueda descubrirlo cuando el puerto configurado no
+    /// coincide (por ejemplo, backend embebido de la GUI en un puerto libre).
+    pub fn write_backend_port(home: &Path, port: u16) {
+        let _ = fs::create_dir_all(home);
+        let path = home.join("backend.port");
+        let tmp = home.join(format!(".backend.port.{}", std::process::id()));
+        if fs::write(&tmp, format!("{port}\n")).is_ok() {
+            if fs::rename(&tmp, &path).is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
+        } else {
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+
+    /// Lee el puerto publicado por el backend activo en `<home>/backend.port`.
+    pub fn read_backend_port(home: &Path) -> Option<u16> {
+        fs::read_to_string(home.join("backend.port"))
+            .ok()?
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|port| *port != 0)
+    }
+
+    /// Borra `<home>/backend.port` solo si sigue apuntando a `port`.
+    pub fn remove_backend_port(home: &Path, port: u16) {
+        if Self::read_backend_port(home) == Some(port) {
+            let _ = fs::remove_file(home.join("backend.port"));
+        }
+    }
+
     /// Envía una petición HTTP y devuelve `(status, JSON)` sea cual sea el
     /// código; solo los fallos de transporte o de token son `Err`.
     fn send_once(
@@ -1127,6 +1160,19 @@ mod tests {
             "ws://127.0.0.1:8787/ws/host/shell?confirm=host&token=abc123"
         );
         let _ = fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn backend_port_se_publica_y_se_limpia_solo_si_coincide() {
+        let dir = std::env::temp_dir().join(format!("netlab-port-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        ApiClient::write_backend_port(&dir, 34349);
+        assert_eq!(ApiClient::read_backend_port(&dir), Some(34349));
+        ApiClient::remove_backend_port(&dir, 8787);
+        assert_eq!(ApiClient::read_backend_port(&dir), Some(34349));
+        ApiClient::remove_backend_port(&dir, 34349);
+        assert_eq!(ApiClient::read_backend_port(&dir), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

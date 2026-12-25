@@ -69,3 +69,9 @@
 - [x] 1. Traducir combinaciones directamente desde el teclado (Ctrl+tecla incluido Copy/Cut del backend, Alt+tecla/AltGr, Shift+Tab, parámetros xterm para flechas/navegación/F1–F12 con Shift/Alt/Ctrl y Ctrl+Retroceso).
 - [x] 2. Enfocar automáticamente la sesión al abrirse, recuperar el foco tras los botones rápidos y añadir tests unitarios de la traducción de eventos.
 - [x] 3. Actualizar la documentación del terminal (`docs/07-frontend.md`).
+
+## MCP: backend activo y consola serial
+
+- [x] 1. Publicar el puerto del backend activo en `<home>/backend.port` y hacer que el MCP lo descubra si `--port` no responde o rechaza el token; tests y documentación.
+- [x] 2. Añadir `POST /api/labs/{id}/vms/{name}/serial` y la herramienta MCP `netlab_send_vm_serial` para enviar entrada a la consola serial; tests y documentación.
+- [x] 3. Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release`) y diagnóstico en `test_mcp.md`.

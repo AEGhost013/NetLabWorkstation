@@ -364,6 +364,36 @@ impl LabManager {
         read_tail_result(&path, max)
     }
 
+    /// Envía bytes tal cual a la consola serial de una VM en ejecución y
+    /// devuelve cuántos bytes se escribieron en el socket `term.sock`.
+    ///
+    /// La entrada no se registra en la auditoría del laboratorio (igual que la
+    /// escritura desde la terminal interactiva). Límite: 8192 bytes.
+    pub async fn serial_send(&self, lab_id: &str, vm: &str, data: &str) -> Result<usize> {
+        if !valid_vm_name(vm) {
+            bail!("nombre de VM inválido");
+        }
+        if data.is_empty() {
+            bail!("la entrada serial está vacía");
+        }
+        if data.len() > 8_192 {
+            bail!("entrada serial demasiado larga (máximo 8192 bytes)");
+        }
+        let dir = self.lab_dir(lab_id).await?;
+        let sock = dir.join("vms").join(vm).join("term.sock");
+        let mut stream = tokio::time::timeout(Duration::from_secs(2), UnixStream::connect(&sock))
+            .await
+            .map_err(|_| anyhow!("tiempo agotado conectando a la consola serial de «{vm}»"))?
+            .with_context(|| format!("la consola serial de «{vm}» no está disponible"))?;
+        tokio::time::timeout(Duration::from_secs(2), stream.write_all(data.as_bytes()))
+            .await
+            .map_err(|_| anyhow!("tiempo agotado escribiendo en la consola serial de «{vm}»"))?
+            .context("escribiendo en la consola serial")?;
+        let _ = stream.flush().await;
+        let _ = stream.shutdown().await;
+        Ok(data.len())
+    }
+
     /* ---------------- export / import ---------------- */
 
     /// Exporta la topología lógica del laboratorio como JSON autodescriptivo.

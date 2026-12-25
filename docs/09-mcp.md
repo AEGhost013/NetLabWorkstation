@@ -10,6 +10,11 @@ local del backend `serve` en `127.0.0.1:<puerto>` y se autentica con el token de
 
 - El backend `netlab-workstation serve` debe estar arrancado con el mismo
   `NETLAB_HOME` y puerto (por defecto 8787).
+- El backend publica su puerto activo en `<home>/backend.port` (también la GUI
+  con backend embebido). Si el `--port` configurado no responde o rechaza el
+  token del `NETLAB_HOME` (por ejemplo, porque `8787` lo ocupa el servicio del
+  sistema con otro usuario/home), el MCP prueba el puerto de `backend.port`
+  antes de fallar. Así funciona aunque la GUI haya elegido un puerto libre.
 - El proceso MCP debe ejecutarse con el mismo usuario y `NETLAB_HOME` que el
   servicio para poder leer `session.token` (0600).
 - Si la sesión caduca y el token rota, el cliente MCP relee el archivo y
@@ -88,6 +93,7 @@ Todas las que operan sobre un laboratorio reciben `lab_id`.
 | `netlab_attach_vm` | `lab_id`, `name`, `bridge`, `nic?` | Mueve NIC (índice 0 = primera) a un bridge; VM detenida |
 | `netlab_set_vm_iso` | `lab_id`, `name`, `iso: string\|null` | Fija o expulsa ISO |
 | `netlab_get_vm_serial` | `lab_id`, `name`, `tail?` (1024–200000) | Último tramo del log serial |
+| `netlab_send_vm_serial` | `lab_id`, `name`, `data` (1–8192 bytes) | Envía texto a la consola serial de una VM en ejecución (incluye `\n` para Enter) |
 
 ### Instantáneas
 
