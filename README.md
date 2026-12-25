@@ -201,8 +201,10 @@ Detalle de red, nodos y persistencia: [`docs/06-supervisor-red.md`](docs/06-supe
   `<home>/settings.json` (`recent_isos`).
 - El modal de VM permite elegir ISO o escribir una ruta absoluta. Los archivos se suben
   en streaming a la biblioteca (`POST /api/resources/upload`, `.iso`/`.img`/`.qcow2`/
-  `.json`, firma `QFI\xfb` en qcow2, sin sobrescribir salvo `overwrite=true`); desde
-  *Recursos* pueden descargarse, abrirse en el gestor del sistema o usarse en VMs.
+  `.json`, firma `QFI\xfb` en qcow2, sin sobrescribir salvo `overwrite=true`); si la
+  carpeta actual no corresponde a la categoría del archivo, se guarda automáticamente
+  en la raíz de su categoría (`isos/`, `discos/` o `topologias/`). Desde *Recursos*
+  pueden descargarse, abrirse en el gestor del sistema o usarse en VMs.
 - Las topologías se exportan a `topologias/<nombre>.json` e importan como laboratorio
   nuevo desde *Recursos*; el JSON también se puede descargar a una ruta local.
 - **Cloud-init estándar (Debian/Ubuntu)**: seed NoCloud `cidata` con `xorriso` y

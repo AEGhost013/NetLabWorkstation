@@ -246,8 +246,11 @@ protegidas `isos/`, `discos/` y `topologias/`.
 - Listar, crear carpeta, renombrar, mover y copiar entradas (sin atravesar la
   raíz ni categorías protegidas).
 - Subir archivos en streaming y descargarlos a una ruta local decidida por el
-  cliente; exportar la topología de un laboratorio como JSON dentro de la
-  biblioteca e importar un JSON de la biblioteca como laboratorio nuevo.
+  cliente; si la carpeta indicada al subir no pertenece a la categoría del
+  archivo (`.iso`/`.img` → `isos`, `.qcow2` → `discos`, `.json` →
+  `topologias`, incluidas sus subcarpetas), se ubica automáticamente en la raíz
+  de esa categoría. Exportar la topología de un laboratorio como JSON dentro de
+  la biblioteca e importar un JSON de la biblioteca como laboratorio nuevo.
 - Instalar una imagen qcow2 de la biblioteca como disco de una VM detenida
   (validación y reemplazo atómico como en la restauración de discos).
 - El directorio de ISOs por defecto (`iso_dir`) apunta a

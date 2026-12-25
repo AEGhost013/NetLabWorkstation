@@ -216,6 +216,74 @@ fn sube_descarga_y_valida_archivos_de_la_biblioteca() {
 }
 
 #[test]
+fn reubica_subidas_fuera_de_su_categoria() {
+    let server = Server::start("resources-categoria");
+    let base = server.home.join("recursos");
+    let token = server.token.clone();
+    let upload = |dir: &str, name: &str, body: &[u8]| {
+        let path = format!("/api/resources/upload?dir={dir}&name={name}");
+        let (status, _, resp) = server
+            .request(
+                "POST",
+                &path,
+                Some(&token),
+                Some(body),
+                &[("Content-Type", "application/octet-stream")],
+            )
+            .expect("subida de recurso");
+        (
+            status,
+            serde_json::from_slice::<Value>(&resp).unwrap_or(Value::Null),
+        )
+    };
+
+    // qcow2 subido en la raíz se ubica en discos/.
+    let (status, entry) = upload("", "base.qcow2", b"QFI\xfbresto");
+    assert_eq!(status, 200, "qcow2 en raíz: {entry}");
+    assert_eq!(entry["path"], "discos/base.qcow2");
+    assert!(base.join("discos/base.qcow2").is_file());
+    assert!(!base.join("base.qcow2").exists());
+
+    // ISO subida desde otra categoría se ubica en isos/.
+    let (status, entry) = upload("discos", "debian.iso", b"ISO");
+    assert_eq!(status, 200, "iso en discos: {entry}");
+    assert_eq!(entry["path"], "isos/debian.iso");
+    assert!(base.join("isos/debian.iso").is_file());
+
+    // JSON desde una carpeta ajena se ubica en topologias/.
+    let (status, _) = server.api(
+        "POST",
+        "/api/resources/mkdir",
+        Some(json!({ "path": "varios" })),
+    );
+    assert_eq!(status, 200);
+    let (status, entry) = upload(
+        "varios",
+        "lab.json",
+        br#"{"format":"netlab-lab","config":{}}"#,
+    );
+    assert_eq!(status, 200, "json en varios: {entry}");
+    assert_eq!(entry["path"], "topologias/lab.json");
+    assert!(base.join("topologias/lab.json").is_file());
+
+    // Dentro de la categoría correcta se respeta la subcarpeta.
+    let (status, _) = server.api(
+        "POST",
+        "/api/resources/mkdir",
+        Some(json!({ "path": "discos/linux" })),
+    );
+    assert_eq!(status, 200);
+    let (status, entry) = upload("discos/linux", "otro.qcow2", b"QFI\xfbresto");
+    assert_eq!(status, 200, "qcow2 en subcarpeta: {entry}");
+    assert_eq!(entry["path"], "discos/linux/otro.qcow2");
+    assert!(base.join("discos/linux/otro.qcow2").is_file());
+
+    // Las colisiones se comprueban en la carpeta de categoría destino.
+    let (status, entry) = upload("isos", "base.qcow2", b"QFI\xfbresto");
+    assert_eq!(status, 400, "colisión en discos: {entry}");
+}
+
+#[test]
 fn exporta_e_importa_topologias_desde_la_biblioteca() {
     if !userns_available() {
         eprintln!("omitido: unshare -Urnm no está disponible en este entorno");

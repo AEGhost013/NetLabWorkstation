@@ -72,7 +72,7 @@ Las categorías de primer nivel no se pueden renombrar, mover ni eliminar.
 | `POST` | `/api/resources/move` | `{from, to}` | `ResourceEntry`; `to` es la carpeta destino existente |
 | `POST` | `/api/resources/copy` | `{from, to}` | `ResourceEntry`; copia recursiva a carpeta destino |
 | `POST` | `/api/resources/delete` | `{path}` | `{ok: true}`; borrado recursivo de carpeta o archivo |
-| `POST` | `/api/resources/upload?dir=<rel>&name=<archivo>[&overwrite=true]` | binario | `ResourceEntry`; escribe temporal + rename, valida extensión, JSON parseable y firma `QFI\xfb` en qcow2; sin `overwrite` falla si existe |
+| `POST` | `/api/resources/upload?dir=<rel>&name=<archivo>[&overwrite=true]` | binario | `ResourceEntry`; escribe temporal + rename, valida extensión, JSON parseable y firma `QFI\xfb` en qcow2; sin `overwrite` falla si existe. Si `dir` no pertenece a la categoría del archivo (`.iso`/`.img` → `isos`, `.qcow2` → `discos`, `.json` → `topologias`) lo guarda en la raíz de esa categoría; si `dir` es la categoría o una subcarpeta suya, conserva la ruta. El `path` devuelto refleja la ubicación final |
 | `GET` | `/api/resources/download?path=<rel>&token=…` | — | Binario del archivo con `Content-Disposition`; solo archivos (no carpetas) |
 | `POST` | `/api/resources/export-lab` | `{lab_id, path, overwrite?}` | `ResourceEntry` JSON; guarda la topología exportable del lab en `path` (escritura temporal + rename) |
 | `POST` | `/api/resources/import-topology` | `{path, name?}` | `{lab: LabSummary, warnings: string[]}`; crea un laboratorio nuevo desde el JSON de la biblioteca (nombre del archivo si `name` falta) |
