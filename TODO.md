@@ -25,4 +25,4 @@
 - [x] 8. Frontend nativo: diálogos y acciones (nueva carpeta, renombrar, mover/copiar, eliminar, subir, descargar, abrir en sistema, importar/exportar topología y acciones sobre VMs).
 - [x] 9. Frontend nativo: arrastrar y soltar archivos, integración con ribbon/menú/Inicio y retirada de la vista antigua de Recursos.
 - [x] 10. Documentación sincronizada: `README.md`, `docs/` y mapa de `AGENTS.md`.
-- [ ] 11. Verificación completa (`cargo fmt --check`, `cargo clippy`, `cargo test`, `node --check`, `bash -n`), limpieza y subida de rama.
+- [x] 11. Verificación completa (`cargo fmt --check`, `cargo clippy`, `cargo test`, `node --check`, `bash -n`), limpieza y subida de rama.
