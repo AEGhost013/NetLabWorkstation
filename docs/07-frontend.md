@@ -199,6 +199,9 @@ netlab-workstation gui --connect-only --port 8787
     confirmaciones y ejecución de acciones destructivas.
   - `format.rs`: etiquetas de estado/tipo/backend, tamaños, rutas, horas y recorte de
     etiquetas largas.
+  - `files.rs`: botones «Examinar…» con las ventanas nativas del sistema (`rfd`,
+    backend XDG Portal) para cargar archivos existentes o elegir destino de guardado,
+    con filtros por extensión y punto de partida derivado de la ruta escrita.
   - `theme.rs`: paleta Office 2013 Dark, tokens de espaciado/medidas, instalación de
     `Visuals`/tipografía y helpers de botones de cabecera, ribbon, primario y peligro.
   - `ui.rs`: bucle `eframe::App`, toasts y apertura de formularios.
@@ -230,11 +233,14 @@ netlab-workstation gui --connect-only --port 8787
   tarjetas, panel de detalles/acciones y ribbon contextual con navegación, filtrado y
   acciones), `settings.rs` (preflight y datos de ajustes) y `views/mod.rs`
   (helper de estado de carga compartido).
-- `dialogs/`: `lab.rs` (alta de laboratorio), `vm.rs` (VM, instantáneas e ISO),
+- `dialogs/`: `lab.rs` (alta de laboratorio), `vm.rs` (VM, instantáneas e ISO; los
+  campos de ISO e imagen qcow2, la edición de ISO y la subida/descarga de discos en
+  `views/machines.rs` usan el selector nativo «Examinar…»),
   `node.rs` (nodo lógico y router netns), `network.rs` (uplink y primitivas L2),
   `topology.rs` (instantáneas de topología: guardar y restaurar como lab nuevo),
-  `resources.rs` (nueva carpeta, renombrar, mover/copiar, subir, descargar, exportar lab,
-  importar topología, asignar ISO/instalar disco en VM y abrir en gestor del sistema),
+  `resources.rs` (nueva carpeta, renombrar, mover/copiar, subir con selector nativo de
+  archivo, descargar con selector nativo de guardado, exportar lab, importar topología,
+  asignar ISO/instalar disco en VM y abrir en gestor del sistema),
   `confirm.rs` (`egui::Modal` de confirmación de acciones destructivas), helpers comunes
   en `mod.rs` (`Escape` uniforme y pie de acciones primario/secundario) y `forms.rs`
   (builders puros de `VmSpec`/`NodeCreateRequest` con tests unitarios).
@@ -290,8 +296,8 @@ netlab-workstation gui --connect-only --port 8787
 #### Alcance y limitaciones
 
 - Cubre la paridad funcional: labs, topología lógica, «Bajo el capó», VMs/snapshots, red
-  L2, VNC nativo, terminal VT/ANSI, subida de ISOs, descarga/subida de discos, auditoría,
-  plugins y ajustes/preflight.
+  L2, VNC nativo, terminal VT/ANSI, subida de ISOs, descarga/subida de discos con
+  ventanas nativas de selección de archivos, auditoría, plugins y ajustes/preflight.
 - El emulador de terminal es deliberadamente mínimo: cubre shell, editores y programas
   con colores/cursor/pantalla alternativa, pero no implementa todos los modos DEC/xterm
   (ratón en la aplicación, bracketed paste, reflow al redimensionar, etc.).

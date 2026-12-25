@@ -360,6 +360,13 @@ impl NativeApp {
                             .desired_width(360.0)
                             .hint_text("/ruta/debian.iso"),
                     );
+                    browse_open_button(
+                        ui,
+                        &mut dialog.path,
+                        "Elegir archivo para subir",
+                        "Recursos admitidos",
+                        &["iso", "img", "qcow2", "json"],
+                    );
                 });
                 ui.checkbox(&mut dialog.overwrite, "Sobrescribir si ya existe");
                 if escape_pressed(ui) {
@@ -410,11 +417,27 @@ impl NativeApp {
                 );
                 ui.add_space(SPACE_SM);
                 ui.label("Guardar como:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut dialog.target)
-                        .desired_width(460.0)
-                        .hint_text("/ruta/debian.iso"),
-                );
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut dialog.target)
+                            .desired_width(360.0)
+                            .hint_text("/ruta/debian.iso"),
+                    );
+                    let suggested = dialog
+                        .path
+                        .rsplit('/')
+                        .next()
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or("recurso");
+                    browse_save_button(
+                        ui,
+                        &mut dialog.target,
+                        "Guardar recurso",
+                        suggested,
+                        "Todos los archivos",
+                        &[],
+                    );
+                });
                 ui.label(
                     egui::RichText::new(
                         "Si el archivo existe se reemplaza de forma atómica al terminar la descarga.",

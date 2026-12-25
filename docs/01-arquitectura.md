@@ -53,7 +53,7 @@ Backend Axum (usuario sin privilegios de red en el host)
 | `pty.rs` | PTY para shell del laboratorio y del host |
 | `protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
 | `assets.rs` | Assets embebidos con `rust-embed` |
-| `native/` | **Frontend principal** (egui/eframe): `api.rs` reexporta `client`, `app/` (estado, tema, shell modular Office 2013, barra de título/menús, ribbon, bienvenida, explorador, inspector, cajón inferior, barra de estado, tareas y actualización), `views/`, `dialogs/`, `topology.rs` (lienzo lógico), `terminal.rs`, `term_emu.rs`, `vnc.rs` y `mod.rs` (arranque del backend embebido o conexión a uno existente) |
+| `native/` | **Frontend principal** (egui/eframe): `api.rs` reexporta `client`, `app/` (estado, tema, shell modular Office 2013, barra de título/menús, ribbon, bienvenida, explorador, inspector, cajón inferior, barra de estado, tareas, actualización y selectores nativos de archivos en `files.rs`), `views/`, `dialogs/`, `topology.rs` (lienzo lógico), `terminal.rs`, `term_emu.rs`, `vnc.rs` y `mod.rs` (arranque del backend embebido o conexión a uno existente) |
 
 ### Frontend nativo (`src/native/`)
 

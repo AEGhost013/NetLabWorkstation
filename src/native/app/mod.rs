@@ -13,6 +13,7 @@
 
 mod bottom_drawer;
 mod explorer;
+mod files;
 mod format;
 mod inspector;
 mod menu_bar;
@@ -26,6 +27,7 @@ mod ui;
 mod update;
 mod welcome;
 
+pub(super) use files::*;
 pub(super) use format::*;
 pub(super) use state::*;
 pub(super) use theme::*;

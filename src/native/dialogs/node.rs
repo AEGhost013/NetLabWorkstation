@@ -181,6 +181,13 @@ impl NativeApp {
                                                     );
                                                 }
                                             });
+                                        browse_open_button(
+                                            ui,
+                                            &mut form.iso,
+                                            "Elegir ISO",
+                                            "Imágenes de disco",
+                                            &["iso", "img"],
+                                        );
                                     });
                                     ui.end_row();
                                     ui.label("Imagen qcow2");
@@ -202,6 +209,13 @@ impl NativeApp {
                                                     );
                                                 }
                                             });
+                                        browse_open_button(
+                                            ui,
+                                            &mut form.disk_image,
+                                            "Elegir imagen qcow2",
+                                            "Imágenes qcow2",
+                                            &["qcow2"],
+                                        );
                                     });
                                     ui.end_row();
                                 });

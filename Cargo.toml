@@ -23,6 +23,7 @@ eframe = { version = "0.38", default-features = false, features = ["default_font
 ureq = { version = "2.12", default-features = false, features = ["json"] }
 tungstenite = "0.29"
 egui-phosphor = "0.15.0"
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
 
 [profile.release]
 opt-level = "z"

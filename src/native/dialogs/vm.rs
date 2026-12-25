@@ -93,6 +93,13 @@ impl NativeApp {
                                                 }
                                             }
                                         });
+                                    browse_open_button(
+                                        ui,
+                                        &mut form.iso,
+                                        "Elegir ISO de arranque",
+                                        "Imágenes de disco",
+                                        &["iso", "img"],
+                                    );
                                 });
                                 ui.end_row();
                                 ui.label("Imagen qcow2 base");
@@ -127,6 +134,13 @@ impl NativeApp {
                                                 );
                                             }
                                         });
+                                    browse_open_button(
+                                        ui,
+                                        &mut form.disk_image,
+                                        "Elegir imagen qcow2 base",
+                                        "Imágenes qcow2",
+                                        &["qcow2"],
+                                    );
                                 });
                                 ui.end_row();
                             });
@@ -417,6 +431,13 @@ impl NativeApp {
                                 ui.selectable_value(&mut value, p.clone(), base_name(p));
                             }
                         });
+                    browse_open_button(
+                        ui,
+                        &mut value,
+                        "Elegir ISO de arranque",
+                        "Imágenes de disco",
+                        &["iso", "img"],
+                    );
                 });
                 if escape_pressed(ui) {
                     cancel = true;

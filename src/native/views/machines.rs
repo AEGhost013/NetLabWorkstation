@@ -268,8 +268,15 @@ impl NativeApp {
                 ui.label("Restaurar desde:");
                 ui.add(
                     egui::TextEdit::singleline(&mut upload)
-                        .desired_width(360.0)
+                        .desired_width(300.0)
                         .hint_text("/ruta/disco.qcow2"),
+                );
+                browse_open_button(
+                    ui,
+                    &mut upload,
+                    "Elegir disco qcow2 para restaurar",
+                    "Imágenes qcow2",
+                    &["qcow2"],
                 );
                 let path = upload.trim().to_string();
                 if ui
@@ -301,8 +308,16 @@ impl NativeApp {
                 ui.label("Descargar a:");
                 ui.add(
                     egui::TextEdit::singleline(&mut download)
-                        .desired_width(360.0)
+                        .desired_width(300.0)
                         .hint_text("/ruta/backup.qcow2"),
+                );
+                browse_save_button(
+                    ui,
+                    &mut download,
+                    "Guardar backup del disco",
+                    &format!("{vm_name}-backup.qcow2"),
+                    "Imágenes qcow2",
+                    &["qcow2"],
                 );
                 let path = download.trim().to_string();
                 if ui
