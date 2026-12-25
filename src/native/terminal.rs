@@ -103,6 +103,7 @@ pub(in crate::native) fn connect_terminal(
         screen,
         input,
         alive,
+        focus_pending: AtomicBool::new(true),
     }
 }
 
@@ -194,6 +195,8 @@ pub(in crate::native) fn draw_terminal_session(
     });
     let footer_height = 46.0;
     let term_height = (ui.available_height() - footer_height).max(160.0);
+    let input_id = ui.make_persistent_id(("terminal-input", &session.title));
+    let focus_pending = session.focus_pending.swap(false, Ordering::SeqCst);
     let mut typed: Vec<u8> = Vec::new();
     egui::Frame::group(ui.style()).fill(TERM_BG).show(ui, |ui| {
         egui::ScrollArea::both()
@@ -201,7 +204,7 @@ pub(in crate::native) fn draw_terminal_session(
             .max_height(term_height)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                typed = draw_terminal(ui, &session.screen);
+                typed = draw_terminal(ui, &session.screen, input_id, focus_pending);
             });
     });
     if !typed.is_empty() && alive {
@@ -214,30 +217,40 @@ pub(in crate::native) fn draw_terminal_session(
             let _ = session.input.send(TermCmd::Data(data.to_string()));
         }
     };
+    let mut quick_button_clicked = false;
     ui.horizontal(|ui| {
         if ui.button("Ctrl+C").clicked() {
             send("\x03");
+            quick_button_clicked = true;
         }
         if ui.button("Ctrl+D").clicked() {
             send("\x04");
+            quick_button_clicked = true;
         }
         if ui.button("Ctrl+L").clicked() {
             send("\x0c");
+            quick_button_clicked = true;
         }
         if ui.button("Tab").clicked() {
             send("\t");
+            quick_button_clicked = true;
         }
         if ui.button("Esc").clicked() {
             send("\x1b");
+            quick_button_clicked = true;
         }
         ui.label(
             egui::RichText::new(
-                "Haz clic en la pantalla y escribe; las teclas van directas al PTY.",
+                "Haz clic en la pantalla y escribe o pulsa combinaciones directas \
+                 (Ctrl+C/D/L, Ctrl+flechas, Shift+Tab, Alt+tecla…).",
             )
             .color(crate::native::app::MUTED)
             .small(),
         );
     });
+    if quick_button_clicked {
+        ui.memory_mut(|memory| memory.request_focus(input_id));
+    }
     if !alive {
         ui.label(
             egui::RichText::new("La sesión WebSocket está cerrada.")
@@ -250,7 +263,12 @@ pub(in crate::native) fn draw_terminal_session(
 
 /// Dibuja la rejilla de la terminal, captura teclado si tiene foco y devuelve
 /// los bytes que deben enviarse al PTY.
-fn draw_terminal(ui: &mut egui::Ui, screen: &Arc<Mutex<TermEmu>>) -> Vec<u8> {
+fn draw_terminal(
+    ui: &mut egui::Ui,
+    screen: &Arc<Mutex<TermEmu>>,
+    input_id: egui::Id,
+    focus_pending: bool,
+) -> Vec<u8> {
     let mut typed = Vec::new();
     let Ok(emu) = screen.lock() else {
         return typed;
@@ -260,7 +278,8 @@ fn draw_terminal(ui: &mut egui::Ui, screen: &Arc<Mutex<TermEmu>>) -> Vec<u8> {
         emu.cols as f32 * CELL_W + 8.0,
         emu.rows as f32 * CELL_H + 8.0,
     );
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let response = ui.interact(rect, input_id, egui::Sense::click());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 2.0, TERM_BG);
     let origin = rect.min + egui::vec2(4.0, 4.0);
@@ -330,37 +349,64 @@ fn draw_terminal(ui: &mut egui::Ui, screen: &Arc<Mutex<TermEmu>>) -> Vec<u8> {
             egui::StrokeKind::Inside,
         );
     }
-    if response.clicked() {
+    if response.clicked() || focus_pending {
         response.request_focus();
     }
     if response.has_focus() {
-        ui.input(|input| {
-            let mods = input.modifiers;
-            let text_blocked = mods.ctrl || mods.command || mods.alt;
-            for event in &input.events {
-                match event {
-                    egui::Event::Text(text) if !text_blocked => {
-                        typed.extend_from_slice(text.replace('\n', "\r").as_bytes());
-                    }
-                    egui::Event::Paste(text) => {
-                        typed.extend_from_slice(text.replace('\n', "\r").as_bytes());
-                    }
-                    egui::Event::Key {
-                        key,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } => {
-                        if let Some(bytes) = key_to_terminal_bytes(*key, *modifiers) {
-                            typed.extend_from_slice(&bytes);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        });
+        typed = ui.input(|input| terminal_events_to_bytes(&input.events, input.modifiers));
     }
     typed
+}
+
+/// Convierte los eventos de teclado de egui en bytes para el PTY.
+///
+/// Mantiene los modificadores del propio evento (no solo los globales del
+/// frame) para no perder combinaciones ni confundir AltGr con Ctrl; traduce
+/// `Copy`/`Cut` a Ctrl+C/Ctrl+X porque el backend de ventana intercepta esas
+/// teclas antes de entregarlas como `Event::Key`; y pega con Ctrl+V.
+pub(in crate::native) fn terminal_events_to_bytes(
+    events: &[egui::Event],
+    current_modifiers: egui::Modifiers,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut mods = current_modifiers;
+    for event in events {
+        match event {
+            egui::Event::ModifiersChanged(new_mods) => {
+                mods = *new_mods;
+            }
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                mods = *modifiers;
+                if let Some(bytes) = key_to_terminal_bytes(*key, *modifiers) {
+                    out.extend_from_slice(&bytes);
+                }
+            }
+            egui::Event::Text(text) => {
+                // Las combinaciones Ctrl+tecla ya se traducen en `Event::Key`
+                // y no deben duplicar texto; AltGr (Ctrl+Alt) sí escribe.
+                if (mods.ctrl || mods.command) && !mods.alt {
+                    continue;
+                }
+                if mods.alt && !mods.ctrl && !mods.command {
+                    // Alt+tecla imprimible = ESC + carácter (convención xterm).
+                    out.push(0x1b);
+                }
+                out.extend_from_slice(text.replace('\n', "\r").as_bytes());
+            }
+            egui::Event::Paste(text) => {
+                out.extend_from_slice(text.replace('\n', "\r").as_bytes());
+            }
+            egui::Event::Copy => out.push(0x03),
+            egui::Event::Cut => out.push(0x18),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn feed_screen(screen: &Arc<Mutex<TermEmu>>, bytes: &[u8], ctx: &egui::Context) {
@@ -372,13 +418,21 @@ fn feed_screen(screen: &Arc<Mutex<TermEmu>>, bytes: &[u8], ctx: &egui::Context) 
 
 /// Traduce una tecla egui a los bytes que espera una PTY/PowerShell/serial.
 /// Devuelve `None` para teclas de texto imprimible (las cubre `Event::Text`).
+///
+/// Admite Ctrl+tecla (incluidos `^@`, `^[`, `^\`, `^]`, `^^` y `^_`),
+/// Alt+tecla (prefijo ESC), Shift+Tab (backtab) y parámetros xterm estándar
+/// para flechas, Inicio/Fin, Insert/Supr, RePág/AvPág y F1–F12 con Shift, Alt
+/// y/o Ctrl. Ctrl+Alt se trata como AltGr y no como combinación de control.
 pub(in crate::native) fn key_to_terminal_bytes(
     key: egui::Key,
     modifiers: egui::Modifiers,
 ) -> Option<Vec<u8>> {
     use egui::Key::*;
     let ctrl = modifiers.ctrl || modifiers.command;
-    if ctrl {
+    let alt = modifiers.alt;
+    let shift = modifiers.shift;
+    let ctrl_combo = ctrl && !alt;
+    if ctrl_combo {
         if let Some(byte) = match key {
             A => Some(0x01),
             B => Some(0x02),
@@ -406,55 +460,92 @@ pub(in crate::native) fn key_to_terminal_bytes(
             X => Some(0x18),
             Y => Some(0x19),
             Z => Some(0x1a),
-            Space => Some(0x00),
+            Space | Num2 => Some(0x00),
+            Backspace => Some(0x08),
+            OpenBracket => Some(0x1b),
+            Backslash => Some(0x1c),
+            CloseBracket => Some(0x1d),
+            Backtick | Num6 => Some(0x1e),
+            Slash | Minus => Some(0x1f),
             _ => None,
         } {
             return Some(vec![byte]);
         }
-        if matches!(key, OpenBracket) {
-            return Some(vec![0x1b]);
+    }
+    // Backtab (Shift+Tab) sin Ctrl/Alt.
+    if key == Tab && shift && !ctrl && !alt {
+        return Some(b"\x1b[Z".to_vec());
+    }
+
+    // Parámetro xterm de modificadores: 1 + Shift + 2*Alt + 4*Ctrl.
+    let modifier_param = 1 + u8::from(shift) + 2 * u8::from(alt) + 4 * u8::from(ctrl);
+    let arrow = |final_ch: char| -> String {
+        if modifier_param == 1 {
+            format!("\x1b[{final_ch}")
+        } else {
+            format!("\x1b[1;{modifier_param}{final_ch}")
         }
-        if matches!(key, Backslash) {
-            return Some(vec![0x1c]);
+    };
+    let tilde = |code: u8| -> String {
+        if modifier_param == 1 {
+            format!("\x1b[{code}~")
+        } else {
+            format!("\x1b[{code};{modifier_param}~")
         }
-        if matches!(key, CloseBracket) {
-            return Some(vec![0x1d]);
-        }
-        if matches!(key, Backtick) {
-            return Some(vec![0x1e]);
-        }
+    };
+    let special = match key {
+        ArrowUp => Some(arrow('A')),
+        ArrowDown => Some(arrow('B')),
+        ArrowRight => Some(arrow('C')),
+        ArrowLeft => Some(arrow('D')),
+        Home => Some(arrow('H')),
+        End => Some(arrow('F')),
+        Insert => Some(tilde(2)),
+        Delete => Some(tilde(3)),
+        PageUp => Some(tilde(5)),
+        PageDown => Some(tilde(6)),
+        F1 => Some(if modifier_param == 1 {
+            "\x1bOP".into()
+        } else {
+            format!("\x1b[1;{modifier_param}P")
+        }),
+        F2 => Some(if modifier_param == 1 {
+            "\x1bOQ".into()
+        } else {
+            format!("\x1b[1;{modifier_param}Q")
+        }),
+        F3 => Some(if modifier_param == 1 {
+            "\x1bOR".into()
+        } else {
+            format!("\x1b[1;{modifier_param}R")
+        }),
+        F4 => Some(if modifier_param == 1 {
+            "\x1bOS".into()
+        } else {
+            format!("\x1b[1;{modifier_param}S")
+        }),
+        F5 => Some(tilde(15)),
+        F6 => Some(tilde(17)),
+        F7 => Some(tilde(18)),
+        F8 => Some(tilde(19)),
+        F9 => Some(tilde(20)),
+        F10 => Some(tilde(21)),
+        F11 => Some(tilde(23)),
+        F12 => Some(tilde(24)),
+        _ => None,
+    };
+    if let Some(seq) = special {
+        return Some(seq.into_bytes());
     }
     let seq = match key {
         Enter => Some("\r".to_string()),
         Tab => Some("\t".to_string()),
         Backspace => Some("\x7f".to_string()),
         Escape => Some("\x1b".to_string()),
-        Delete => Some("\x1b[3~".into()),
-        Insert => Some("\x1b[2~".into()),
-        ArrowUp => Some("\x1b[A".into()),
-        ArrowDown => Some("\x1b[B".into()),
-        ArrowRight => Some("\x1b[C".into()),
-        ArrowLeft => Some("\x1b[D".into()),
-        Home => Some("\x1b[H".into()),
-        End => Some("\x1b[F".into()),
-        PageUp => Some("\x1b[5~".into()),
-        PageDown => Some("\x1b[6~".into()),
-        F1 => Some("\x1bOP".into()),
-        F2 => Some("\x1bOQ".into()),
-        F3 => Some("\x1bOR".into()),
-        F4 => Some("\x1bOS".into()),
-        F5 => Some("\x1b[15~".into()),
-        F6 => Some("\x1b[17~".into()),
-        F7 => Some("\x1b[18~".into()),
-        F8 => Some("\x1b[19~".into()),
-        F9 => Some("\x1b[20~".into()),
-        F10 => Some("\x1b[21~".into()),
-        F11 => Some("\x1b[23~".into()),
-        F12 => Some("\x1b[24~".into()),
         _ => None,
     };
     let mut bytes = seq?.into_bytes();
-    if modifiers.alt {
+    if alt {
         let mut out = vec![0x1b];
         out.append(&mut bytes);
         bytes = out;
@@ -464,8 +555,18 @@ pub(in crate::native) fn key_to_terminal_bytes(
 
 #[cfg(test)]
 mod tests {
-    use super::key_to_terminal_bytes;
+    use super::{key_to_terminal_bytes, terminal_events_to_bytes};
     use eframe::egui;
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
 
     #[test]
     fn traduce_teclas_de_control_y_navegacion() {
@@ -485,5 +586,64 @@ mod tests {
             key_to_terminal_bytes(egui::Key::A, egui::Modifiers::NONE),
             None
         );
+    }
+
+    #[test]
+    fn traduce_combinaciones_con_modificadores() {
+        use egui::Key::*;
+        let ctrl = egui::Modifiers::CTRL;
+        let shift = egui::Modifiers::SHIFT;
+        let alt = egui::Modifiers::ALT;
+        assert_eq!(key_to_terminal_bytes(Tab, shift), Some(b"\x1b[Z".to_vec()));
+        assert_eq!(
+            key_to_terminal_bytes(ArrowUp, ctrl),
+            Some(b"\x1b[1;5A".to_vec())
+        );
+        assert_eq!(
+            key_to_terminal_bytes(ArrowRight, shift),
+            Some(b"\x1b[1;2C".to_vec())
+        );
+        assert_eq!(
+            key_to_terminal_bytes(ArrowLeft, alt),
+            Some(b"\x1b[1;3D".to_vec())
+        );
+        assert_eq!(
+            key_to_terminal_bytes(Delete, ctrl | shift),
+            Some(b"\x1b[3;6~".to_vec())
+        );
+        assert_eq!(key_to_terminal_bytes(Backspace, ctrl), Some(vec![0x08]));
+        assert_eq!(key_to_terminal_bytes(Minus, ctrl), Some(vec![0x1f]));
+        assert_eq!(key_to_terminal_bytes(Num2, ctrl), Some(vec![0x00]));
+        assert_eq!(
+            key_to_terminal_bytes(F5, ctrl),
+            Some(b"\x1b[15;5~".to_vec())
+        );
+        assert_eq!(key_to_terminal_bytes(C, ctrl | shift), Some(vec![0x03]));
+    }
+
+    #[test]
+    fn convierte_eventos_y_respeta_altgr() {
+        let ctrl = egui::Modifiers::CTRL;
+        let alt = egui::Modifiers::ALT;
+        let events = vec![egui::Event::Copy, egui::Event::Cut, key(egui::Key::C, ctrl)];
+        assert_eq!(
+            terminal_events_to_bytes(&events, egui::Modifiers::NONE),
+            vec![0x03, 0x18, 0x03]
+        );
+
+        // Alt+tecla imprimible: el Key no genera bytes y el Text lleva ESC.
+        let events = vec![key(egui::Key::A, alt), egui::Event::Text("a".into())];
+        assert_eq!(
+            terminal_events_to_bytes(&events, egui::Modifiers::NONE),
+            b"\x1ba".to_vec()
+        );
+
+        // AltGr (Ctrl+Alt) debe escribir el carácter sin prefijo ESC.
+        let events = vec![egui::Event::Text("@".into())];
+        assert_eq!(terminal_events_to_bytes(&events, ctrl | alt), b"@".to_vec());
+
+        // Ctrl+tecla no duplica el texto que emite el backend de ventana.
+        let events = vec![key(egui::Key::C, ctrl), egui::Event::Text("c".into())];
+        assert_eq!(terminal_events_to_bytes(&events, ctrl), vec![0x03]);
     }
 }

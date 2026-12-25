@@ -63,3 +63,9 @@
 - [x] 2. Añadir menús contextuales reutilizables en Topología (nodos, cables y lienzo vacío), Máquinas, Red, Bajo el capó y Recursos.
 - [x] 3. Tests unitarios de navegación/atajos y documentación sincronizada (`docs/07-frontend.md`, `AGENTS.md` si cambia el mapa).
 - [ ] 4. Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `node --check`, `bash -n`) y limpieza.
+
+## Teclado directo en la terminal (TTY)
+
+- [x] 1. Traducir combinaciones directamente desde el teclado (Ctrl+tecla incluido Copy/Cut del backend, Alt+tecla/AltGr, Shift+Tab, parámetros xterm para flechas/navegación/F1–F12 con Shift/Alt/Ctrl y Ctrl+Retroceso).
+- [x] 2. Enfocar automáticamente la sesión al abrirse, recuperar el foco tras los botones rápidos y añadir tests unitarios de la traducción de eventos.
+- [x] 3. Actualizar la documentación del terminal (`docs/07-frontend.md`).

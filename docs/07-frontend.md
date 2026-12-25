@@ -258,9 +258,14 @@ netlab-workstation gui --connect-only --port 8787
   que mantiene rejilla, cursor visible, pantalla alternativa, región de scroll, SGR
   16/256/true color y secuencias CSI habituales. `draw_terminal_session` dibuja tanto los
   shells del cajón inferior (lab/host/router) como las ventanas de consola serial. El
-  teclado se reenvía directo al PTY (texto, flechas, Tab, Enter, Backspace, Supr,
-  Home/End, F1–F12, Ctrl+tecla y Alt) con foco al hacer clic en la pantalla; botones
-  rápidos Ctrl+C/D/L, Tab y Esc.
+  teclado se reenvía directo al PTY sin depender de los botones: texto, flechas, Tab,
+  Shift+Tab (backtab), Enter, Backspace, Supr, Home/End, F1–F12, Ctrl+tecla (incluidos
+  `^@`, `^[`, `^\`, `^]`, `^^`, `^_` y Ctrl+Retroceso), Alt+tecla y combinaciones con
+  Shift/Alt/Ctrl en flechas, navegación y funciones (parámetros xterm); `Copy`/`Cut`
+  del backend de ventana se traducen a Ctrl+C/Ctrl+X, Ctrl+V pega y AltGr escribe
+  caracteres. La sesión toma el foco al abrirse y al pulsar un botón rápido
+  (Ctrl+C/D/L, Tab y Esc) vuelve a enfocar la pantalla; hacer clic en ella también
+  la enfoca.
 - `vnc.rs`: cliente RFB 3.8 mínimo sobre el WebSocket `/ws/labs/{id}/vms/{name}/vnc`
   con codificación `Raw`, formato de píxel BGRX de 32 bits y textura egui
   (`connect_vnc`/`draw_vnc_session`); reenvía ratón (botones, rueda) y teclado (keysyms

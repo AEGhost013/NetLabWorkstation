@@ -426,6 +426,8 @@ pub(in crate::native) struct TerminalSession {
     pub(in crate::native) screen: Arc<Mutex<crate::native::term_emu::TermEmu>>,
     pub(in crate::native) input: Sender<TermCmd>,
     pub(in crate::native) alive: Arc<AtomicBool>,
+    /// Pide el foco de teclado en el primer dibujo de la sesión.
+    pub(in crate::native) focus_pending: AtomicBool,
 }
 
 /// Contenido vivo de una ventana de terminal remoto (serial o VNC).
