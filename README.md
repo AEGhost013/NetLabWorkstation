@@ -61,12 +61,42 @@ El README es la guía rápida. El detalle de cada subsistema está en [`docs/`](
   `iptables` para el NAT opcional.
 - Opcional (plugin Wireshark): `tcpdump`, `nsenter`, `python3`, `ip` y `wireshark`.
 - Gráficos para el frontend nativo (`DISPLAY` o `WAYLAND_DISPLAY`, X11/Wayland/EGL).
+- Rust estable y Cargo (edition 2021), más un enlazador/C instalado
+  (por ejemplo `build-essential` y `pkg-config` en Debian/Ubuntu).
 
 Comprueba todo con:
 
 ```bash
 cargo run --release -- preflight
 ```
+
+## Compilación y ejecución
+
+Desde la raíz del repositorio:
+
+```bash
+# 1. Comprobar el entorno (no modifica el sistema)
+cargo run --release -- preflight
+
+# 2. Compilar el binario de release (incluye el backend, la GUI nativa y los assets embebidos)
+cargo build --release
+
+# 3. Ejecutar el frontend nativo principal con backend embebido y estado aislado
+NETLAB_HOME=/tmp/opencode/netlab-dev ./target/release/netlab-workstation gui --port 8787
+```
+
+También se puede compilar y ejecutar en un solo paso:
+
+```bash
+NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- gui --port 8787
+```
+
+> **Importante tras cambiar código:** `src/native/` (GUI), `assets/` y el backend
+> se compilan dentro del binario. Cierra cualquier instancia abierta, vuelve a
+> ejecutar `cargo build --release` (o `cargo run --release`) y lanza el binario
+> recién compilado. Si usas una instalación previa en `/usr/local/bin/netlab-workstation`,
+> esa copia no se actualiza sola: vuelve a ejecutar `sudo ./install.sh` o lanza
+> directamente `./target/release/netlab-workstation`.
 
 ## Uso rápido (desarrollo)
 
