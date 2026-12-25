@@ -66,6 +66,37 @@ pub(in crate::native) fn base_name(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
+/// Ruta por defecto para exportar la topología de un laboratorio a la
+/// biblioteca (`topologias/<nombre-saneado>.json`).
+pub(in crate::native) fn resource_export_path(lab_name: &str) -> String {
+    let mut stem = String::new();
+    for ch in lab_name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            stem.push(ch.to_ascii_lowercase());
+        } else if !stem.is_empty() && !stem.ends_with('-') {
+            stem.push('-');
+        }
+    }
+    while stem.ends_with('-') {
+        stem.pop();
+    }
+    let stem: String = stem.chars().take(48).collect();
+    let stem = if stem.is_empty() {
+        "laboratorio".to_string()
+    } else {
+        stem
+    };
+    format!("topologias/{stem}.json")
+}
+
+/// Ruta local por defecto para descargar un recurso (`<home>/descargas/<nombre>`).
+pub(in crate::native) fn resource_download_path(home: &std::path::Path, name: &str) -> String {
+    home.join("descargas")
+        .join(name)
+        .to_string_lossy()
+        .to_string()
+}
+
 pub(in crate::native) fn fmt_bytes(n: u64) -> String {
     if n < 1024 {
         format!("{n} B")
@@ -159,5 +190,19 @@ mod tests {
         );
         assert_eq!(shorten_label("ñandú", 0), "ñandú");
         assert_eq!(shorten_label("", 4), "");
+    }
+
+    #[test]
+    fn rutas_por_defecto_de_exportacion_y_descarga() {
+        assert_eq!(
+            resource_export_path("Lab Red 1"),
+            "topologias/lab-red-1.json"
+        );
+        assert_eq!(
+            resource_export_path("  ///  "),
+            "topologias/laboratorio.json"
+        );
+        let target = resource_download_path(std::path::Path::new("/tmp/home"), "debian.iso");
+        assert_eq!(target, "/tmp/home/descargas/debian.iso");
     }
 }

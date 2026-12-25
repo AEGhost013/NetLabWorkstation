@@ -142,6 +142,57 @@ pub(in crate::native) enum Msg {
     ResourceTree(Result<Vec<ResourceNode>, String>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::native) enum ResourceTransferMode {
+    Move,
+    Copy,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::native) enum ResourceVmAction {
+    AssignIso,
+    InstallDisk,
+}
+
+pub(in crate::native) struct ResourceNewFolderDialog {
+    pub(in crate::native) parent: String,
+    pub(in crate::native) name: String,
+}
+
+pub(in crate::native) struct ResourceTransferDialog {
+    pub(in crate::native) from: String,
+    pub(in crate::native) mode: ResourceTransferMode,
+    pub(in crate::native) dest: String,
+}
+
+pub(in crate::native) struct ResourceUploadDialog {
+    pub(in crate::native) dir: String,
+    pub(in crate::native) path: String,
+    pub(in crate::native) overwrite: bool,
+}
+
+pub(in crate::native) struct ResourceDownloadDialog {
+    pub(in crate::native) path: String,
+    pub(in crate::native) target: String,
+}
+
+pub(in crate::native) struct ResourceExportDialog {
+    pub(in crate::native) lab_id: String,
+    pub(in crate::native) path: String,
+    pub(in crate::native) overwrite: bool,
+}
+
+pub(in crate::native) struct ResourceImportDialog {
+    pub(in crate::native) path: String,
+    pub(in crate::native) name: String,
+}
+
+pub(in crate::native) struct ResourceVmDialog {
+    pub(in crate::native) path: String,
+    pub(in crate::native) action: ResourceVmAction,
+    pub(in crate::native) vm: String,
+}
+
 pub(in crate::native) struct Toast {
     pub(in crate::native) text: String,
     pub(in crate::native) error: bool,
@@ -274,6 +325,11 @@ pub(in crate::native) enum ConfirmAction {
         vm: String,
         snap: String,
     },
+    DeleteResource {
+        path: String,
+        name: String,
+        is_dir: bool,
+    },
 }
 
 pub(in crate::native) struct ConfirmDialog {
@@ -296,6 +352,13 @@ impl ConfirmDialog {
             ConfirmAction::DisconnectCable { .. } => "Desconectar cable",
             ConfirmAction::RestoreSnapshot { .. } => "Restaurar instantánea",
             ConfirmAction::DeleteSnapshot { .. } => "Borrar instantánea",
+            ConfirmAction::DeleteResource { is_dir, .. } => {
+                if is_dir {
+                    "Eliminar carpeta"
+                } else {
+                    "Eliminar archivo"
+                }
+            }
         }
     }
 }
@@ -382,6 +445,14 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) resource_initialized: bool,
     pub(in crate::native) resource_error: Option<String>,
     pub(in crate::native) resource_expanded: HashSet<String>,
+    pub(in crate::native) resource_new_folder: Option<ResourceNewFolderDialog>,
+    pub(in crate::native) resource_rename: Option<(String, String)>,
+    pub(in crate::native) resource_transfer: Option<ResourceTransferDialog>,
+    pub(in crate::native) resource_upload: Option<ResourceUploadDialog>,
+    pub(in crate::native) resource_download: Option<ResourceDownloadDialog>,
+    pub(in crate::native) resource_export: Option<ResourceExportDialog>,
+    pub(in crate::native) resource_import: Option<ResourceImportDialog>,
+    pub(in crate::native) resource_vm: Option<ResourceVmDialog>,
     pub(in crate::native) disk_upload_paths: HashMap<String, String>,
     pub(in crate::native) disk_download_paths: HashMap<String, String>,
     pub(in crate::native) export_path: String,
@@ -498,6 +569,14 @@ impl NativeApp {
             resource_initialized: false,
             resource_error: None,
             resource_expanded: HashSet::new(),
+            resource_new_folder: None,
+            resource_rename: None,
+            resource_transfer: None,
+            resource_upload: None,
+            resource_download: None,
+            resource_export: None,
+            resource_import: None,
+            resource_vm: None,
             disk_upload_paths: HashMap::new(),
             disk_download_paths: HashMap::new(),
             export_path: String::new(),

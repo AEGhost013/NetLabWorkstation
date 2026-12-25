@@ -74,6 +74,12 @@ pub(in crate::native) fn filter_and_sort_resources(
     out
 }
 
+/// Indica si la ruta corresponde a una de las carpetas base protegidas de la
+/// biblioteca (`isos`, `discos` o `topologias`).
+pub(in crate::native) fn is_protected_resource_path(path: &str) -> bool {
+    !path.contains('/') && matches!(path, "isos" | "discos" | "topologias")
+}
+
 /// Ruta del directorio padre de `path` (`None` en la raíz).
 fn parent_rel(path: &str) -> Option<String> {
     if path.is_empty() {
@@ -314,6 +320,50 @@ impl NativeApp {
                 .clicked()
             {
                 self.resource_sort_asc = !self.resource_sort_asc;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button(format!(
+                    "{} Nueva carpeta",
+                    egui_phosphor::regular::FOLDER_PLUS
+                ))
+                .on_hover_text("Crear una carpeta en la ubicación actual")
+                .clicked()
+            {
+                self.resource_new_folder = Some(ResourceNewFolderDialog {
+                    parent: self.resource_current.clone(),
+                    name: String::new(),
+                });
+            }
+            if ui
+                .button(format!(
+                    "{} Subir archivo…",
+                    egui_phosphor::regular::UPLOAD_SIMPLE
+                ))
+                .on_hover_text("Subir una ISO, imagen qcow2, disco img o topología JSON")
+                .clicked()
+            {
+                self.resource_upload = Some(ResourceUploadDialog {
+                    dir: self.resource_current.clone(),
+                    path: String::new(),
+                    overwrite: false,
+                });
+            }
+            let has_lab = self.current_lab.is_some();
+            if ui
+                .add_enabled(
+                    has_lab,
+                    egui::Button::new(format!(
+                        "{} Exportar lab actual…",
+                        egui_phosphor::regular::EXPORT
+                    )),
+                )
+                .on_hover_text("Guardar la topología del laboratorio activo en la biblioteca")
+                .on_disabled_hover_text("Abre un laboratorio para exportar su topología")
+                .clicked()
+            {
+                self.open_resource_export_dialog();
             }
         });
         ui.separator();
@@ -559,6 +609,168 @@ impl NativeApp {
                         );
                         ui.end_row();
                     });
+                ui.separator();
+                ui.strong("Acciones");
+                ui.add_space(SPACE_XS);
+                let protected = is_protected_resource_path(&entry.path);
+                if entry.kind == ResourceKind::Dir {
+                    if ui
+                        .button(format!(
+                            "{} Abrir carpeta",
+                            egui_phosphor::regular::FOLDER_OPEN
+                        ))
+                        .clicked()
+                    {
+                        self.open_resource_dir(entry.path.clone());
+                    }
+                } else {
+                    if ui
+                        .button(format!(
+                            "{} Descargar…",
+                            egui_phosphor::regular::DOWNLOAD_SIMPLE
+                        ))
+                        .on_hover_text("Guardar una copia en el sistema de archivos local")
+                        .clicked()
+                    {
+                        self.open_resource_download_dialog(&entry.path, &entry.name);
+                    }
+                    match entry.kind {
+                        ResourceKind::Iso => {
+                            if primary_button(
+                                ui,
+                                &format!(
+                                    "{} Asignar ISO a VM…",
+                                    egui_phosphor::regular::DESKTOP
+                                ),
+                            )
+                            .clicked()
+                            {
+                                self.open_resource_vm_dialog(
+                                    &entry.path,
+                                    ResourceVmAction::AssignIso,
+                                );
+                            }
+                            if ui
+                                .button(format!(
+                                    "{} Crear VM con esta ISO…",
+                                    egui_phosphor::regular::PLUS
+                                ))
+                                .clicked()
+                            {
+                                self.create_vm_from_resource(&entry);
+                            }
+                        }
+                        ResourceKind::Qcow2 => {
+                            if primary_button(
+                                ui,
+                                &format!(
+                                    "{} Crear VM con este disco…",
+                                    egui_phosphor::regular::PLUS
+                                ),
+                            )
+                            .clicked()
+                            {
+                                self.create_vm_from_resource(&entry);
+                            }
+                            if ui
+                                .button(format!(
+                                    "{} Instalar disco en VM…",
+                                    egui_phosphor::regular::HARD_DRIVES
+                                ))
+                                .on_hover_text("Reemplazar el disco qcow2 de una VM detenida")
+                                .clicked()
+                            {
+                                self.open_resource_vm_dialog(
+                                    &entry.path,
+                                    ResourceVmAction::InstallDisk,
+                                );
+                            }
+                        }
+                        ResourceKind::Topology
+                            if primary_button(
+                                ui,
+                                &format!(
+                                    "{} Importar como laboratorio…",
+                                    egui_phosphor::regular::SHARE_NETWORK
+                                ),
+                            )
+                            .clicked() =>
+                        {
+                            self.open_resource_import_dialog(&entry.path);
+                        }
+                        _ => {}
+                    }
+                }
+                if ui
+                    .button(format!(
+                        "{} Abrir en gestor del sistema",
+                        egui_phosphor::regular::FOLDER_OPEN
+                    ))
+                    .on_hover_text("Mostrar el recurso en el gestor de archivos del sistema")
+                    .clicked()
+                {
+                    self.open_resource_in_manager(absolute.clone());
+                }
+                if protected {
+                    ui.label(
+                        egui::RichText::new(
+                            "Las carpetas base de la biblioteca están protegidas: no se pueden renombrar, mover ni eliminar.",
+                        )
+                        .small()
+                        .color(MUTED),
+                    );
+                } else {
+                    ui.separator();
+                    if ui
+                        .button(format!(
+                            "{} Renombrar…",
+                            egui_phosphor::regular::PENCIL_SIMPLE
+                        ))
+                        .clicked()
+                    {
+                        self.resource_rename =
+                            Some((entry.path.clone(), entry.name.clone()));
+                    }
+                    if ui
+                        .button(format!(
+                            "{} Mover a otra carpeta…",
+                            egui_phosphor::regular::FOLDER
+                        ))
+                        .clicked()
+                    {
+                        self.resource_transfer = Some(ResourceTransferDialog {
+                            from: entry.path.clone(),
+                            mode: ResourceTransferMode::Move,
+                            dest: String::new(),
+                        });
+                    }
+                    if ui
+                        .button(format!(
+                            "{} Copiar a otra carpeta…",
+                            egui_phosphor::regular::COPY
+                        ))
+                        .clicked()
+                    {
+                        self.resource_transfer = Some(ResourceTransferDialog {
+                            from: entry.path.clone(),
+                            mode: ResourceTransferMode::Copy,
+                            dest: String::new(),
+                        });
+                    }
+                    ui.add_space(SPACE_XS);
+                    if danger_button(
+                        ui,
+                        &format!("{} Eliminar…", egui_phosphor::regular::TRASH),
+                    )
+                    .clicked()
+                    {
+                        self.confirm_action(ConfirmAction::DeleteResource {
+                            path: entry.path.clone(),
+                            name: entry.name.clone(),
+                            is_dir: entry.kind == ResourceKind::Dir,
+                        });
+                    }
+                }
             });
     }
 }
@@ -626,6 +838,16 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["carpeta", "c.qcow2", "b.iso", "a.iso"]
         );
+    }
+
+    #[test]
+    fn protege_solo_las_carpetas_base() {
+        for base in ["isos", "discos", "topologias"] {
+            assert!(is_protected_resource_path(base));
+        }
+        assert!(!is_protected_resource_path("isos/debian"));
+        assert!(!is_protected_resource_path(""));
+        assert!(!is_protected_resource_path("otra"));
     }
 
     #[test]

@@ -315,6 +315,25 @@ impl NativeApp {
                 format!("Se borrará la instantánea «{snap}» de «{vm}»."),
                 false,
             ),
+            ConfirmAction::DeleteResource { name, is_dir, .. } => {
+                if *is_dir {
+                    (
+                        "Eliminar carpeta",
+                        format!(
+                            "Se eliminará la carpeta «{name}» y todo su contenido de la biblioteca de recursos. Esta acción no se puede deshacer."
+                        ),
+                        false,
+                    )
+                } else {
+                    (
+                        "Eliminar archivo",
+                        format!(
+                            "Se eliminará el archivo «{name}» de la biblioteca de recursos. Esta acción no se puede deshacer."
+                        ),
+                        false,
+                    )
+                }
+            }
         };
         self.confirm = Some(ConfirmDialog {
             title: title.to_string(),
@@ -387,6 +406,18 @@ impl NativeApp {
                         result: c.snapshots(&lab2, &vm3),
                     });
                 }
+            }
+            ConfirmAction::DeleteResource { path, is_dir, .. } => {
+                let label = if is_dir {
+                    "Eliminar carpeta"
+                } else {
+                    "Eliminar archivo"
+                };
+                self.spawn_action(label, move |c| {
+                    c.resource_delete(&path)?;
+                    let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+                    Ok(name)
+                });
             }
         }
     }
