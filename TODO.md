@@ -59,7 +59,7 @@
 >   `Ctrl+F` (enfocar búsqueda), `Ctrl+1..5` y `Ctrl+RePág/AvPág` (pestañas de
 >   documento) y zoom `Ctrl++`/`Ctrl+-`/`Ctrl+0` en los lienzos.
 
-- [ ] 1. Centralizar los atajos globales en `shell.rs`, añadir los atajos nuevos y enfocar las búsquedas de Recursos/Inicio.
+- [x] 1. Centralizar los atajos globales en `shell.rs`, añadir los atajos nuevos y enfocar las búsquedas de Recursos/Inicio.
 - [ ] 2. Añadir menús contextuales reutilizables en Topología (nodos, cables y lienzo vacío), Máquinas, Red, Bajo el capó y Recursos.
 - [ ] 3. Tests unitarios de navegación/atajos y documentación sincronizada (`docs/07-frontend.md`, `AGENTS.md` si cambia el mapa).
 - [ ] 4. Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `node --check`, `bash -n`) y limpieza.

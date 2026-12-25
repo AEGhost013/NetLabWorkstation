@@ -84,7 +84,12 @@ impl NativeApp {
                     _ => (egui_phosphor::regular::CIRCLE, view.label().to_string()),
                 };
                 let tooltip = if enabled {
-                    format!("Ir a {}", view.label())
+                    match view.document_number() {
+                        Some(number) if number <= 5 => {
+                            format!("Ir a {} (Ctrl+{number})", view.label())
+                        }
+                        _ => format!("Ir a {}", view.label()),
+                    }
                 } else {
                     "Abre un laboratorio para ver esta vista".to_string()
                 };
@@ -282,11 +287,16 @@ impl NativeApp {
                         .small()
                         .color(MUTED),
                     );
-                    ui.add(
+                    let search = ui.add(
                         egui::TextEdit::singleline(&mut self.resource_search)
                             .desired_width(170.0)
                             .hint_text("Nombre o ruta"),
                     );
+                    if self.focus_resource_search {
+                        search.request_focus();
+                        self.focus_resource_search = false;
+                    }
+                    search.on_hover_text("Buscar por nombre o ruta (Ctrl+F)");
                     if !self.resource_search.is_empty()
                         && ui
                             .small_button(egui_phosphor::regular::X)
