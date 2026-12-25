@@ -15,6 +15,7 @@ mod topology;
 mod views;
 mod vnc;
 mod window_layout;
+mod windows;
 
 use anyhow::{anyhow, bail, Context};
 use app::NativeApp;

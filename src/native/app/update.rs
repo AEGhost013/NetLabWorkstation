@@ -35,7 +35,7 @@ impl NativeApp {
         self.hood_zoom = 1.0;
         self.hood_pan = egui::Vec2::ZERO;
         self.close_terminal();
-        self.close_vnc();
+        self.close_all_windows();
         self.jobs.clear();
         self.topo_snaps.clear();
         self.refresh_state();
@@ -61,6 +61,8 @@ impl NativeApp {
                         self.current_lab = None;
                         self.lab_state = None;
                         self.view = View::Welcome;
+                        self.close_terminal();
+                        self.close_all_windows();
                     }
                 }
             }

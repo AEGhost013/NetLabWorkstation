@@ -1,6 +1,7 @@
 //! Estado local, tipos de mensajes y formularios del frontend nativo.
 
 use crate::native::api::*;
+use crate::native::window_layout::{WindowGeometry, WindowKind, WindowPrefs};
 use crate::protocol::*;
 use crate::resources::{ResourceListing, ResourceNode};
 use eframe::egui;
@@ -373,6 +374,25 @@ pub(in crate::native) struct TerminalSession {
     pub(in crate::native) alive: Arc<AtomicBool>,
 }
 
+/// Contenido vivo de una ventana de terminal remoto (serial o VNC).
+pub(in crate::native) enum WindowContent {
+    Serial(TerminalSession),
+    Vnc(crate::native::vnc::VncSession),
+}
+
+/// Ventana flotante o nativa de una consola serial o pantalla VNC.
+pub(in crate::native) struct TerminalWindow {
+    /// Clave estable `tipo:lab/vm` usada también en el archivo de preferencias.
+    pub(in crate::native) key: String,
+    pub(in crate::native) kind: WindowKind,
+    pub(in crate::native) title: String,
+    pub(in crate::native) content: WindowContent,
+    pub(in crate::native) geometry: WindowGeometry,
+    /// Aplica la geometría en el siguiente dibujo (apertura, plantilla o cambio de modo).
+    pub(in crate::native) pending_geometry: bool,
+    pub(in crate::native) focus_requested: bool,
+}
+
 pub(in crate::native) struct NativeApp {
     pub(in crate::native) client: ApiClient,
     pub(in crate::native) home: PathBuf,
@@ -456,9 +476,12 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) host_confirm: bool,
     pub(in crate::native) vm_attach_bridge: HashMap<String, String>,
     pub(in crate::native) master_edit: HashMap<String, String>,
-    // terminal y VNC
-    pub(in crate::native) vnc: Option<crate::native::vnc::VncSession>,
+    // terminal del cajón y ventanas de consola serial / VNC
     pub(in crate::native) terminal: Option<TerminalSession>,
+    pub(in crate::native) windows: Vec<TerminalWindow>,
+    pub(in crate::native) window_prefs: WindowPrefs,
+    pub(in crate::native) window_prefs_dirty: bool,
+    pub(in crate::native) last_window_prefs_save: Instant,
     // diálogos
     pub(in crate::native) show_new_lab: bool,
     pub(in crate::native) new_lab_name: String,
@@ -496,6 +519,7 @@ impl NativeApp {
         super::theme::install_fonts(&cc.egui_ctx);
         super::theme::install_style(&cc.egui_ctx);
         let (tx, rx) = channel();
+        let window_prefs = WindowPrefs::load(&home);
         let mut app = Self {
             client,
             home,
@@ -575,8 +599,11 @@ impl NativeApp {
             host_confirm: false,
             vm_attach_bridge: HashMap::new(),
             master_edit: HashMap::new(),
-            vnc: None,
             terminal: None,
+            windows: Vec::new(),
+            window_prefs,
+            window_prefs_dirty: false,
+            last_window_prefs_save: Instant::now(),
             show_new_lab: false,
             new_lab_name: String::new(),
             show_vm_form: false,

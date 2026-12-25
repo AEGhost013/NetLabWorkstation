@@ -1,6 +1,7 @@
 //! Pestañas del ribbon, cuerpo contextual y pestañas de documento Office 2013.
 
 use super::*;
+use crate::native::window_layout::{LayoutTemplate, WindowKind, WindowMode};
 use eframe::egui;
 
 impl NativeApp {
@@ -8,6 +9,8 @@ impl NativeApp {
     pub(super) fn show_ribbon_tabs(&mut self, ui: &mut egui::Ui) {
         ui.add_space(SPACE_XS);
         self.show_file_menu(ui);
+        ui.add_space(SPACE_XS);
+        self.show_windows_menu(ui);
         ui.add_space(SPACE_XS);
         if self.view == View::Resources {
             // Pestaña contextual del explorador de recursos: sustituye a las
@@ -815,6 +818,119 @@ impl NativeApp {
             ) {
                 self.bottom_drawer_visible = !drawer;
             }
+        });
+        Self::ribbon_separator(ui);
+        let ctx = ui.ctx().clone();
+        Self::ribbon_group(ui, "Ventanas", |ui| {
+            let has_lab = self.lab_ready();
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::TERMINAL_WINDOW,
+                "Seriales",
+                has_lab,
+                "Abrir las consolas seriales de todas las VMs en marcha",
+            ) {
+                self.open_running_vm_windows(&ctx, WindowKind::Serial);
+            }
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::MONITOR,
+                "VNC",
+                has_lab,
+                "Abrir las pantallas VNC de todas las VMs en marcha con salida VNC",
+            ) {
+                self.open_running_vm_windows(&ctx, WindowKind::Vnc);
+            }
+            let has_windows = !self.windows.is_empty();
+            ui.vertical(|ui| {
+                if ribbon_small(
+                    ui,
+                    egui_phosphor::regular::GRID_FOUR,
+                    "Mosaico",
+                    has_windows,
+                    "Colocar las ventanas en mosaico (cuadrícula)",
+                ) {
+                    self.apply_layout_template(&ctx, LayoutTemplate::Grid);
+                }
+                if ribbon_small(
+                    ui,
+                    egui_phosphor::regular::COLUMNS,
+                    "Columnas",
+                    has_windows,
+                    "Colocar las ventanas en columnas",
+                ) {
+                    self.apply_layout_template(&ctx, LayoutTemplate::Columns);
+                }
+            });
+            ui.vertical(|ui| {
+                if ribbon_small(
+                    ui,
+                    egui_phosphor::regular::ROWS,
+                    "Filas",
+                    has_windows,
+                    "Colocar las ventanas en filas",
+                ) {
+                    self.apply_layout_template(&ctx, LayoutTemplate::Rows);
+                }
+                if ribbon_small(
+                    ui,
+                    egui_phosphor::regular::STACK,
+                    "Cascada",
+                    has_windows,
+                    "Colocar las ventanas en cascada",
+                ) {
+                    self.apply_layout_template(&ctx, LayoutTemplate::Cascade);
+                }
+            });
+            ui.vertical(|ui| {
+                if ribbon_small(
+                    ui,
+                    egui_phosphor::regular::FLOPPY_DISK,
+                    "Guardar",
+                    has_windows,
+                    "Guardar la disposición actual de las ventanas",
+                ) {
+                    self.save_window_layout();
+                }
+                if ribbon_small(
+                    ui,
+                    egui_phosphor::regular::FOLDER_OPEN,
+                    "Aplicar",
+                    has_windows && !self.window_prefs.saved_layout.is_empty(),
+                    "Aplicar la disposición guardada a las ventanas abiertas",
+                ) {
+                    self.apply_saved_window_layout(&ctx);
+                }
+            });
+            ui.vertical(|ui| {
+                if ribbon_small(
+                    ui,
+                    egui_phosphor::regular::CLOCK_COUNTER_CLOCKWISE,
+                    "Restablecer",
+                    has_windows,
+                    "Recolocar las ventanas en cascada con su tamaño inicial",
+                ) {
+                    self.reset_window_layout(&ctx);
+                }
+                let mode = self.window_prefs.mode;
+                let next_mode = match mode {
+                    WindowMode::Floating => WindowMode::Native,
+                    WindowMode::Native => WindowMode::Floating,
+                };
+                if ribbon_small(
+                    ui,
+                    egui_phosphor::regular::APP_WINDOW,
+                    mode.short_label(),
+                    true,
+                    &format!(
+                        "Modo actual: {}. Clic para cambiar a {}",
+                        mode.label(),
+                        next_mode.label()
+                    ),
+                ) {
+                    self.set_window_mode(next_mode);
+                }
+            });
         });
         Self::ribbon_separator(ui);
         Self::ribbon_group(ui, "Presentación", |ui| {
