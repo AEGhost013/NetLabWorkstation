@@ -164,6 +164,7 @@ pub async fn run(home: PathBuf, port: u16, connect_only: bool) -> anyhow::Result
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 840.0])
             .with_min_inner_size([920.0, 620.0])
+            .with_decorations(false)
             .with_title("NetLab Workstation"),
         ..Default::default()
     };

@@ -125,6 +125,37 @@ pub(in crate::native) fn install_style(ctx: &egui::Context) {
     });
 }
 
+/// Ancho del borde invisible que inicia el redimensionado de la ventana.
+pub(in crate::native) const WINDOW_RESIZE_BORDER: f32 = 4.0;
+
+/// Dirección de redimensionado que corresponde a un punto del borde de la
+/// ventana, o `None` si el punto está fuera de la ventana o en su interior.
+pub(in crate::native) fn window_resize_direction(
+    pos: egui::Pos2,
+    screen: egui::Rect,
+    border: f32,
+) -> Option<egui::ResizeDirection> {
+    if !screen.contains(pos) {
+        return None;
+    }
+    let left = pos.x <= screen.left() + border;
+    let right = pos.x >= screen.right() - border;
+    let top = pos.y <= screen.top() + border;
+    let bottom = pos.y >= screen.bottom() - border;
+    use egui::ResizeDirection as Dir;
+    match (left, right, top, bottom) {
+        (true, _, true, _) => Some(Dir::NorthWest),
+        (_, true, true, _) => Some(Dir::NorthEast),
+        (true, _, _, true) => Some(Dir::SouthWest),
+        (_, true, _, true) => Some(Dir::SouthEast),
+        (true, _, _, _) => Some(Dir::West),
+        (_, true, _, _) => Some(Dir::East),
+        (_, _, true, _) => Some(Dir::North),
+        (_, _, _, true) => Some(Dir::South),
+        _ => None,
+    }
+}
+
 /// Botón de icono plano para la cabecera azul (QAT y acciones de pestañas).
 pub(in crate::native) fn header_icon_button(ui: &mut egui::Ui, icon: &str, tooltip: &str) -> bool {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(28.0, 24.0), egui::Sense::click());
@@ -141,6 +172,43 @@ pub(in crate::native) fn header_icon_button(ui: &mut egui::Ui, icon: &str, toolt
         egui::Align2::CENTER_CENTER,
         icon,
         egui::FontId::proportional(15.0),
+        HEADER_TEXT,
+    );
+    response.on_hover_text(tooltip).clicked()
+}
+
+/// Botón de control de la ventana principal (minimizar, maximizar/restaurar y
+/// cerrar) integrado en la cabecera azul del ribbon.
+pub(in crate::native) fn window_control_button(
+    ui: &mut egui::Ui,
+    icon: &str,
+    tooltip: &str,
+    close: bool,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(38.0, 24.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    if hovered || pressed {
+        let fill = if close {
+            if pressed {
+                egui::Color32::from_rgb(170, 20, 20)
+            } else {
+                egui::Color32::from_rgb(196, 43, 28)
+            }
+        } else if pressed {
+            HEADER_DARK
+        } else {
+            TAB_HOVER
+        };
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(RADIUS_SM), fill);
+    }
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        icon,
+        egui::FontId::proportional(13.0),
         HEADER_TEXT,
     );
     response.on_hover_text(tooltip).clicked()
@@ -380,6 +448,7 @@ mod tests {
             icon::KEYBOARD,
             icon::LAYOUT,
             icon::LINK,
+            icon::MINUS,
             icon::LINK_SIMPLE_HORIZONTAL,
             icon::LIST_CHECKS,
             icon::MAGNIFYING_GLASS,
@@ -393,6 +462,7 @@ mod tests {
             icon::RECTANGLE,
             icon::SHARE_NETWORK,
             icon::SIDEBAR,
+            icon::SQUARE,
             icon::STOP,
             icon::TAG,
             icon::TERMINAL,
@@ -400,6 +470,7 @@ mod tests {
             icon::UPLOAD_SIMPLE,
             icon::WARNING,
             icon::WRENCH,
+            icon::X,
             icon::X_CIRCLE,
         ];
         for glyph in icons {
@@ -409,5 +480,23 @@ mod tests {
                 glyph.chars().next().unwrap() as u32
             );
         }
+    }
+
+    #[test]
+    fn bordes_de_ventana_resuelven_direccion_de_redimensionado() {
+        let screen = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(800.0, 600.0));
+        let border = 4.0;
+        let dir = |x: f32, y: f32| window_resize_direction(egui::pos2(x, y), screen, border);
+        assert_eq!(dir(10.0, 20.0), Some(egui::ResizeDirection::NorthWest));
+        assert_eq!(dir(810.0, 20.0), Some(egui::ResizeDirection::NorthEast));
+        assert_eq!(dir(10.0, 620.0), Some(egui::ResizeDirection::SouthWest));
+        assert_eq!(dir(810.0, 620.0), Some(egui::ResizeDirection::SouthEast));
+        assert_eq!(dir(400.0, 21.0), Some(egui::ResizeDirection::North));
+        assert_eq!(dir(400.0, 619.0), Some(egui::ResizeDirection::South));
+        assert_eq!(dir(11.0, 300.0), Some(egui::ResizeDirection::West));
+        assert_eq!(dir(809.0, 300.0), Some(egui::ResizeDirection::East));
+        assert_eq!(dir(400.0, 300.0), None);
+        assert_eq!(dir(9.0, 300.0), None);
+        assert_eq!(dir(400.0, 621.0), None);
     }
 }
