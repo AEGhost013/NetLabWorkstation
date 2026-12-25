@@ -46,3 +46,20 @@
 - [x] 3. Ventanas flotantes integradas y nativas para serial/VNC de todas las VMs, con apertura, foco, cierre y limpieza al cambiar de laboratorio.
 - [x] 4. Menú «Ventanas» en cabecera y ribbon Vista: abrir consolas/pantallas, disposición, guardar/aplicar layout y modo de ventana; retirar serial/VNC del cajón Terminal.
 - [x] 5. Documentación sincronizada (`docs/07-frontend.md`, `docs/01-arquitectura.md`, `AGENTS.md`) y verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`).
+
+## Menús contextuales y atajos de teclado
+
+> Decisiones acordadas con el usuario:
+> - Menús contextuales (clic derecho) reutilizando las mismas acciones y
+>   confirmaciones que los botones de cada vista.
+> - Mapa centralizado de atajos que alimente tanto el manejo de teclado como
+>   el diálogo «Atajos de teclado», sin duplicar listas.
+> - Atajos nuevos: `Escape` (cancelar cableado/deseleccionar), `Supr` (eliminar
+>   la selección contextual con confirmación), `F2` (renombrar recurso),
+>   `Ctrl+F` (enfocar búsqueda), `Ctrl+1..5` y `Ctrl+RePág/AvPág` (pestañas de
+>   documento) y zoom `Ctrl++`/`Ctrl+-`/`Ctrl+0` en los lienzos.
+
+- [ ] 1. Centralizar los atajos globales en `shell.rs`, añadir los atajos nuevos y enfocar las búsquedas de Recursos/Inicio.
+- [ ] 2. Añadir menús contextuales reutilizables en Topología (nodos, cables y lienzo vacío), Máquinas, Red, Bajo el capó y Recursos.
+- [ ] 3. Tests unitarios de navegación/atajos y documentación sincronizada (`docs/07-frontend.md`, `AGENTS.md` si cambia el mapa).
+- [ ] 4. Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `node --check`, `bash -n`) y limpieza.
