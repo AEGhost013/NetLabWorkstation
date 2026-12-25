@@ -203,13 +203,17 @@ impl NativeApp {
         ui.horizontal(|ui| {
             ui.heading("Topología lógica");
             ui.separator();
-            if ui.button("−").on_hover_text("Alejar").clicked() {
+            if ui.button("−").on_hover_text("Alejar (Ctrl+-)").clicked() {
                 self.topo_zoom = (self.topo_zoom * 0.85).max(0.4);
             }
-            if ui.button("+").on_hover_text("Acercar").clicked() {
+            if ui.button("+").on_hover_text("Acercar (Ctrl++)").clicked() {
                 self.topo_zoom = (self.topo_zoom * 1.15).min(2.4);
             }
-            if ui.button("Centrar").clicked() {
+            if ui
+                .button("Centrar")
+                .on_hover_text("Centrar vista (Ctrl+0)")
+                .clicked()
+            {
                 self.topo_zoom = 1.0;
                 self.topo_pan = Vec2::ZERO;
             }
@@ -406,6 +410,50 @@ impl NativeApp {
             }
         }
 
+        // Clic derecho: fija el objetivo contextual y la selección asociada.
+        if response.secondary_clicked() {
+            if let Some(ptr) = pointer.filter(|ptr| rect.contains(*ptr)) {
+                let mut node_hit = None;
+                for node in lab.logical.nodes.iter().rev() {
+                    if let Some(g) = geoms.get(&node.id) {
+                        if g.rect.expand(8.0).contains(ptr) {
+                            node_hit = Some(node.id.clone());
+                            break;
+                        }
+                    }
+                }
+                if let Some(node_id) = node_hit {
+                    self.selected_node = Some(node_id.clone());
+                    self.selected_cable = None;
+                    self.hood_selected = None;
+                    self.topology_context = Some(TopologyContextTarget::Node(node_id));
+                } else {
+                    let mut cable_hit = None;
+                    for cable in &lab.logical.cables {
+                        let pa = port_screen(&lab, &geoms, &cable.a);
+                        let pb = port_screen(&lab, &geoms, &cable.b);
+                        if let (Some(a), Some(b)) = (pa, pb) {
+                            if point_cubic_distance(ptr, cable_curve(a, b, zoom)) <= 9.0 {
+                                cable_hit = Some(cable.id.clone());
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(cable_id) = cable_hit {
+                        self.selected_cable = Some(cable_id.clone());
+                        self.selected_node = None;
+                        self.hood_selected = None;
+                        self.topology_context = Some(TopologyContextTarget::Cable(cable_id));
+                    } else {
+                        self.selected_node = None;
+                        self.selected_cable = None;
+                        self.hood_selected = None;
+                        self.topology_context = Some(TopologyContextTarget::Canvas);
+                    }
+                }
+            }
+        }
+
         // Aplicar el arrastre en curso también en el frame de soltar, cuando
         // `primary_down` ya es false pero `primary_released` es true; si no,
         // el nodo se dibujaría y guardaría en su posición original.
@@ -528,69 +576,6 @@ impl NativeApp {
             let Some(g) = geoms.get(&node.id) else {
                 continue;
             };
-            let node_response = ui.interact(
-                g.rect,
-                ui.make_persistent_id(("topology-node-context", &lab.lab_id, &node.id)),
-                Sense::hover(),
-            );
-            node_response.context_menu(|ui| {
-                if ui.button("Inspeccionar").clicked() {
-                    self.selected_node = Some(node.id.clone());
-                    self.selected_cable = None;
-                    self.hood_selected = None;
-                    ui.close();
-                }
-                ui.separator();
-                if node.backend == NodeBackend::Vm {
-                    if let Some(vm) = lab.vms.iter().find(|vm| vm.name == node.ref_name) {
-                        let running = vm.state == "running";
-                        if ui
-                            .button(if running { "Detener VM" } else { "Iniciar VM" })
-                            .clicked()
-                        {
-                            if let Some(lab_id) = self.current_lab.clone() {
-                                let vm_name = vm.name.clone();
-                                let action = if running { "stop" } else { "start" };
-                                self.spawn_action(
-                                    if running { "Detener VM" } else { "Iniciar VM" },
-                                    move |client| {
-                                        client.vm_action(&lab_id, &vm_name, action)?;
-                                        Ok(vm_name)
-                                    },
-                                );
-                            }
-                            ui.close();
-                        }
-                        if ui
-                            .add_enabled(running, egui::Button::new("Abrir terminal"))
-                            .on_disabled_hover_text("Inicia la VM para abrir su consola serial")
-                            .clicked()
-                        {
-                            let ctx = ui.ctx().clone();
-                            self.open_vm_serial_ws(&ctx, &vm.name);
-                            ui.close();
-                        }
-                    }
-                } else if node.backend == NodeBackend::Netns
-                    && ui.button("Abrir terminal").clicked()
-                {
-                    let ctx = ui.ctx().clone();
-                    self.open_router_shell(&ctx, &node.ref_name);
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Eliminar nodo…").clicked() {
-                    if let Some(lab_id) = self.current_lab.clone() {
-                        self.confirm_action(ConfirmAction::DeleteNode {
-                            lab: lab_id,
-                            node: node.id.clone(),
-                            name: node.name.clone(),
-                        });
-                    }
-                    ui.close();
-                }
-            });
-
             let selected = self.selected_node.as_deref() == Some(node.id.as_str());
             let accent = node_color(node.kind);
             let active = node_is_up(node, &lab);
@@ -775,11 +760,145 @@ impl NativeApp {
             );
             x += 118.0;
         }
-        // Guardar contexto para shells abiertos desde el inspector.
-        if let Some(sel) = self.selected_node.clone() {
-            let referenced = lab.logical.nodes.iter().find(|n| n.id == sel);
-            if let Some(node) = referenced {
-                let _ = node;
+        response.context_menu(|ui| self.topology_context_menu(ui, &lab));
+    }
+
+    /// Menú contextual del lienzo lógico según el objetivo del clic derecho.
+    fn topology_context_menu(&mut self, ui: &mut egui::Ui, lab: &LabState) {
+        let target = self
+            .topology_context
+            .clone()
+            .unwrap_or(TopologyContextTarget::Canvas);
+        match target {
+            TopologyContextTarget::Canvas => {
+                if menu_item(ui, egui_phosphor::regular::PLUS, "Nuevo nodo…", None, true) {
+                    self.open_node_form();
+                    ui.close();
+                }
+                if menu_item(
+                    ui,
+                    egui_phosphor::regular::BRIDGE,
+                    "Nuevo bridge…",
+                    None,
+                    true,
+                ) {
+                    self.bridge_name.clear();
+                    self.show_new_bridge = true;
+                    ui.close();
+                }
+                if menu_item(ui, egui_phosphor::regular::LINK, "Nuevo veth…", None, true) {
+                    self.link_name.clear();
+                    self.link_peer.clear();
+                    self.show_new_link = true;
+                    ui.close();
+                }
+                if menu_item(ui, egui_phosphor::regular::TAG, "Nueva VLAN…", None, true) {
+                    self.vlan_parent = lab
+                        .interfaces
+                        .first()
+                        .map(|iface| iface.name.clone())
+                        .unwrap_or_default();
+                    self.vlan_id = 10;
+                    self.show_new_vlan = true;
+                    ui.close();
+                }
+                ui.separator();
+                if menu_item(
+                    ui,
+                    egui_phosphor::regular::CROSSHAIR,
+                    "Centrar vista",
+                    Some("Ctrl+0"),
+                    true,
+                ) {
+                    self.topo_zoom = 1.0;
+                    self.topo_pan = Vec2::ZERO;
+                    ui.close();
+                }
+            }
+            TopologyContextTarget::Node(node_id) => {
+                let Some(node) = lab
+                    .logical
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == node_id)
+                    .cloned()
+                else {
+                    return;
+                };
+                if menu_item(ui, egui_phosphor::regular::INFO, "Inspeccionar", None, true) {
+                    self.selected_node = Some(node.id.clone());
+                    self.selected_cable = None;
+                    self.hood_selected = None;
+                    ui.close();
+                }
+                ui.separator();
+                match node.backend {
+                    NodeBackend::Vm => {
+                        if let Some(vm) =
+                            lab.vms.iter().find(|vm| vm.name == node.ref_name).cloned()
+                        {
+                            self.vm_context_menu(ui, &vm, false);
+                        }
+                    }
+                    NodeBackend::Netns => {
+                        if menu_item(
+                            ui,
+                            egui_phosphor::regular::TERMINAL_WINDOW,
+                            "Abrir terminal",
+                            None,
+                            true,
+                        ) {
+                            let ctx = ui.ctx().clone();
+                            self.open_router_shell(&ctx, &node.ref_name);
+                            ui.close();
+                        }
+                        if menu_item(
+                            ui,
+                            egui_phosphor::regular::WRENCH,
+                            "Configurar router",
+                            None,
+                            true,
+                        ) {
+                            self.open_router_form(&node.id);
+                            ui.close();
+                        }
+                    }
+                    _ => {}
+                }
+                ui.separator();
+                if danger_menu_item(
+                    ui,
+                    egui_phosphor::regular::TRASH,
+                    "Eliminar nodo…",
+                    Some("Supr"),
+                    true,
+                ) {
+                    if let Some(lab_id) = self.current_lab.clone() {
+                        self.confirm_action(ConfirmAction::DeleteNode {
+                            lab: lab_id,
+                            node: node.id.clone(),
+                            name: node.name.clone(),
+                        });
+                    }
+                    ui.close();
+                }
+            }
+            TopologyContextTarget::Cable(cable_id) => {
+                if danger_menu_item(
+                    ui,
+                    egui_phosphor::regular::TRASH,
+                    "Desconectar cable…",
+                    Some("Supr"),
+                    true,
+                ) {
+                    if let Some(lab_id) = self.current_lab.clone() {
+                        self.confirm_action(ConfirmAction::DisconnectCable {
+                            lab: lab_id,
+                            cable: cable_id,
+                        });
+                    }
+                    ui.close();
+                }
             }
         }
     }

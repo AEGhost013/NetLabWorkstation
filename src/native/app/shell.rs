@@ -429,6 +429,7 @@ impl NativeApp {
             | self.selected_cable.take().is_some()
             | self.hood_selected.take().is_some()
             | self.resource_selected.take().is_some();
+        self.topology_context = None;
         if had_selection {
             self.drag_node = None;
             self.hood_drag = None;

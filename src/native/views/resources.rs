@@ -228,17 +228,55 @@ impl NativeApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let root_selected = self.resource_current.is_empty();
-                if ui
+                let root_response = ui
                     .selectable_label(
                         root_selected,
                         format!("{} Biblioteca", egui_phosphor::regular::FOLDER_OPEN),
                     )
-                    .on_hover_text("Raíz de la biblioteca de recursos")
-                    .clicked()
-                    && !root_selected
-                {
+                    .on_hover_text("Raíz de la biblioteca de recursos");
+                if root_response.clicked() && !root_selected {
                     self.open_resource_dir(String::new());
                 }
+                root_response.context_menu(|ui| {
+                    if menu_item(
+                        ui,
+                        egui_phosphor::regular::FOLDER_PLUS,
+                        "Nueva carpeta en la raíz…",
+                        None,
+                        true,
+                    ) {
+                        self.resource_new_folder = Some(ResourceNewFolderDialog {
+                            parent: String::new(),
+                            name: String::new(),
+                        });
+                        ui.close();
+                    }
+                    if menu_item(
+                        ui,
+                        egui_phosphor::regular::UPLOAD_SIMPLE,
+                        "Subir archivo a la raíz…",
+                        None,
+                        true,
+                    ) {
+                        self.resource_upload = Some(ResourceUploadDialog {
+                            dir: String::new(),
+                            path: String::new(),
+                            overwrite: false,
+                        });
+                        ui.close();
+                    }
+                    ui.separator();
+                    if menu_item(
+                        ui,
+                        egui_phosphor::regular::ARROWS_CLOCKWISE,
+                        "Actualizar árbol",
+                        None,
+                        true,
+                    ) {
+                        self.refresh_resource_tree();
+                        ui.close();
+                    }
+                });
                 let tree = self.resource_tree.clone();
                 for node in &tree {
                     self.resource_tree_node(ui, node, 0);
@@ -279,13 +317,22 @@ impl NativeApp {
                 egui_phosphor::regular::FOLDER
             };
             let selected = self.resource_current == node.path;
-            if ui
+            let response = ui
                 .selectable_label(selected, format!("{icon} {}", node.name))
-                .on_hover_text(&node.path)
-                .clicked()
-            {
+                .on_hover_text(&node.path);
+            if response.clicked() {
                 navigate = true;
             }
+            response.context_menu(|ui| {
+                let entry = ResourceEntry {
+                    name: node.name.clone(),
+                    path: node.path.clone(),
+                    kind: ResourceKind::Dir,
+                    size: 0,
+                    modified: 0,
+                };
+                self.resource_context_menu(ui, &entry);
+            });
         });
         if toggle {
             if expanded {
@@ -388,12 +435,13 @@ impl NativeApp {
                         for (index, entry) in entries.iter().enumerate() {
                             let is_selected = selected.as_deref() == Some(entry.path.as_str());
                             let response = resource_card(ui, entry, card_width, is_selected);
-                            if response.clicked() {
+                            if response.clicked() || response.secondary_clicked() {
                                 clicked_entry = Some(entry.clone());
                             }
                             if response.double_clicked() {
                                 open_entry = Some(entry.clone());
                             }
+                            response.context_menu(|ui| self.resource_context_menu(ui, entry));
                             if (index + 1) % cols == 0 {
                                 ui.end_row();
                             }
@@ -412,6 +460,177 @@ impl NativeApp {
             } else {
                 self.resource_selected = Some(entry.path);
             }
+        }
+    }
+
+    /// Menú contextual de una tarjeta, carpeta del árbol o recurso: reutiliza
+    /// los mismos diálogos y confirmaciones que el panel de detalles y respeta
+    /// las carpetas base protegidas de la biblioteca.
+    pub(in crate::native) fn resource_context_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        entry: &ResourceEntry,
+    ) {
+        let protected = is_protected_resource_path(&entry.path);
+        if entry.kind == ResourceKind::Dir {
+            if menu_item(
+                ui,
+                egui_phosphor::regular::FOLDER_OPEN,
+                "Abrir carpeta",
+                None,
+                true,
+            ) {
+                self.open_resource_dir(entry.path.clone());
+                ui.close();
+            }
+        } else {
+            if menu_item(
+                ui,
+                egui_phosphor::regular::DOWNLOAD_SIMPLE,
+                "Descargar…",
+                None,
+                true,
+            ) {
+                self.open_resource_download_dialog(&entry.path, &entry.name);
+                ui.close();
+            }
+            match entry.kind {
+                ResourceKind::Iso => {
+                    if menu_item(
+                        ui,
+                        egui_phosphor::regular::DESKTOP,
+                        "Asignar ISO a VM…",
+                        None,
+                        true,
+                    ) {
+                        self.open_resource_vm_dialog(&entry.path, ResourceVmAction::AssignIso);
+                        ui.close();
+                    }
+                    if menu_item(
+                        ui,
+                        egui_phosphor::regular::PLUS,
+                        "Crear VM con esta ISO…",
+                        None,
+                        true,
+                    ) {
+                        self.create_vm_from_resource(entry);
+                        ui.close();
+                    }
+                }
+                ResourceKind::Qcow2 => {
+                    if menu_item(
+                        ui,
+                        egui_phosphor::regular::PLUS,
+                        "Crear VM con este disco…",
+                        None,
+                        true,
+                    ) {
+                        self.create_vm_from_resource(entry);
+                        ui.close();
+                    }
+                    if menu_item(
+                        ui,
+                        egui_phosphor::regular::HARD_DRIVES,
+                        "Instalar disco en VM…",
+                        None,
+                        true,
+                    ) {
+                        self.open_resource_vm_dialog(&entry.path, ResourceVmAction::InstallDisk);
+                        ui.close();
+                    }
+                }
+                ResourceKind::Topology => {
+                    if menu_item(
+                        ui,
+                        egui_phosphor::regular::SHARE_NETWORK,
+                        "Importar como laboratorio…",
+                        None,
+                        true,
+                    ) {
+                        self.open_resource_import_dialog(&entry.path);
+                        ui.close();
+                    }
+                }
+                _ => {}
+            }
+        }
+        if menu_item(
+            ui,
+            egui_phosphor::regular::FOLDER_OPEN,
+            "Abrir en gestor del sistema",
+            None,
+            true,
+        ) {
+            let abs = self
+                .home
+                .join(crate::resources::LIBRARY_DIR)
+                .join(&entry.path);
+            self.open_resource_in_manager(abs);
+            ui.close();
+        }
+        ui.separator();
+        if protected {
+            menu_item(
+                ui,
+                egui_phosphor::regular::INFO,
+                "Carpeta base protegida",
+                None,
+                false,
+            );
+            return;
+        }
+        if menu_item(
+            ui,
+            egui_phosphor::regular::PENCIL_SIMPLE,
+            "Renombrar…",
+            Some("F2"),
+            true,
+        ) {
+            self.resource_rename = Some((entry.path.clone(), entry.name.clone()));
+            ui.close();
+        }
+        if menu_item(
+            ui,
+            egui_phosphor::regular::FOLDER,
+            "Mover a otra carpeta…",
+            None,
+            true,
+        ) {
+            self.resource_transfer = Some(ResourceTransferDialog {
+                from: entry.path.clone(),
+                mode: ResourceTransferMode::Move,
+                dest: String::new(),
+            });
+            ui.close();
+        }
+        if menu_item(
+            ui,
+            egui_phosphor::regular::COPY,
+            "Copiar a otra carpeta…",
+            None,
+            true,
+        ) {
+            self.resource_transfer = Some(ResourceTransferDialog {
+                from: entry.path.clone(),
+                mode: ResourceTransferMode::Copy,
+                dest: String::new(),
+            });
+            ui.close();
+        }
+        ui.separator();
+        if danger_menu_item(
+            ui,
+            egui_phosphor::regular::TRASH,
+            "Eliminar…",
+            Some("Supr"),
+            true,
+        ) {
+            self.confirm_action(ConfirmAction::DeleteResource {
+                path: entry.path.clone(),
+                name: entry.name.clone(),
+                is_dir: entry.kind == ResourceKind::Dir,
+            });
+            ui.close();
         }
     }
 

@@ -83,7 +83,7 @@ impl NativeApp {
         lab: &crate::protocol::LabState,
         vm: &crate::protocol::VmInfo,
     ) {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        let card = egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading(&vm.name);
                 let color = match vm.state.as_str() {
@@ -245,6 +245,119 @@ impl NativeApp {
                 });
             }
         });
+        card.response
+            .context_menu(|ui| self.vm_context_menu(ui, vm, true));
+    }
+
+    /// Menú contextual reutilizable de una VM (Máquinas, Bajo el capó y
+    /// topología). Las acciones destructivas siempre piden confirmación.
+    pub(in crate::native) fn vm_context_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        vm: &crate::protocol::VmInfo,
+        include_delete: bool,
+    ) {
+        let running = vm.state == "running";
+        let Some(lab_id) = self.current_lab.clone() else {
+            return;
+        };
+        if menu_item(
+            ui,
+            if running {
+                egui_phosphor::regular::STOP
+            } else {
+                egui_phosphor::regular::PLAY
+            },
+            if running { "Detener VM" } else { "Iniciar VM" },
+            None,
+            true,
+        ) {
+            let name = vm.name.clone();
+            let action = if running { "stop" } else { "start" };
+            let label = if running { "Detener VM" } else { "Iniciar VM" };
+            let lab_id = lab_id.clone();
+            self.spawn_action(label, move |c| {
+                c.vm_action(&lab_id, &name, action)?;
+                Ok(name)
+            });
+            ui.close();
+        }
+        if running
+            && menu_item(
+                ui,
+                egui_phosphor::regular::WARNING,
+                "Forzar parada",
+                None,
+                true,
+            )
+        {
+            let name = vm.name.clone();
+            let lab_id = lab_id.clone();
+            self.spawn_action("Forzar parada", move |c| {
+                c.stop_vm_force(&lab_id, &name)?;
+                Ok(name)
+            });
+            ui.close();
+        }
+        ui.separator();
+        if menu_item(
+            ui,
+            egui_phosphor::regular::TERMINAL_WINDOW,
+            "Consola serial",
+            None,
+            running,
+        ) {
+            let ctx = ui.ctx().clone();
+            self.open_vm_serial_ws(&ctx, &vm.name);
+            ui.close();
+        }
+        if menu_item(
+            ui,
+            egui_phosphor::regular::MONITOR,
+            "Pantalla VNC",
+            None,
+            running && vm.vnc,
+        ) {
+            let ctx = ui.ctx().clone();
+            self.open_vnc(&ctx, &vm.name);
+            ui.close();
+        }
+        if menu_item(
+            ui,
+            egui_phosphor::regular::CAMERA,
+            "Instantáneas…",
+            None,
+            true,
+        ) {
+            self.open_snapshots(&vm.name);
+            ui.close();
+        }
+        if menu_item(
+            ui,
+            egui_phosphor::regular::DISC,
+            "Cambiar ISO…",
+            None,
+            !running,
+        ) {
+            self.open_iso_editor(&vm.name, vm.iso.as_deref());
+            ui.close();
+        }
+        if include_delete {
+            ui.separator();
+            if danger_menu_item(
+                ui,
+                egui_phosphor::regular::TRASH,
+                "Eliminar VM…",
+                Some("Supr"),
+                true,
+            ) {
+                self.confirm_action(ConfirmAction::DeleteVm {
+                    lab: lab_id,
+                    name: vm.name.clone(),
+                });
+                ui.close();
+            }
+        }
     }
 }
 

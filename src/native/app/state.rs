@@ -91,6 +91,14 @@ impl View {
     }
 }
 
+/// Objetivo del menú contextual de la topología lógica.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(in crate::native) enum TopologyContextTarget {
+    Canvas,
+    Node(String),
+    Cable(String),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::native) enum RibbonTab {
     Home,
@@ -462,6 +470,7 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) show_about: bool,
     pub(in crate::native) selected_node: Option<String>,
     pub(in crate::native) selected_cable: Option<String>,
+    pub(in crate::native) topology_context: Option<TopologyContextTarget>,
     pub(in crate::native) port_pick: Option<CableEndpoint>,
     pub(in crate::native) toasts: Vec<Toast>,
     pub(in crate::native) connection_error: Option<String>,
@@ -591,6 +600,7 @@ impl NativeApp {
             show_about: false,
             selected_node: None,
             selected_cable: None,
+            topology_context: None,
             port_pick: None,
             toasts: Vec::new(),
             connection_error: None,
