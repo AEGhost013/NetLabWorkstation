@@ -204,14 +204,19 @@ netlab-workstation gui --connect-only --port 8787
     backend XDG Portal) para cargar archivos existentes o elegir destino de guardado,
     con filtros por extensión y punto de partida derivado de la ruta escrita.
   - `theme.rs`: paleta Office 2013 Dark, tokens de espaciado/medidas, instalación de
-    `Visuals`/tipografía y helpers de botones de cabecera, ribbon, primario, peligro y
-    filas de menú contextual (`menu_item`/`danger_menu_item`).
-  - `ui.rs`: bucle `eframe::App`, toasts y apertura de formularios.
+    `Visuals`/tipografía y helpers de botones de cabecera (incluidos los controles de
+    ventana del ribbon), ribbon, primario, peligro y filas de menú contextual
+    (`menu_item`/`danger_menu_item`), además del cálculo puro del borde de
+    redimensionado (`window_resize_direction`).
+  - `ui.rs`: bucle `eframe::App`, toasts, apertura de formularios y detección del borde
+    para redimensionar la ventana sin decoraciones nativas.
   - `shell.rs`: composición de la cabecera azul (título + pestañas), cuerpo del ribbon,
     pestañas de documento, paneles, vista central y mapa único `SHORTCUTS` de atajos
     globales que alimenta tanto el manejador como el diálogo «Atajos de teclado».
-  - `menu_bar.rs`: barra de título con acciones rápidas/estado y menús «Archivo»,
-    «Ventanas» (junto a Archivo) y «Ayuda».
+  - `menu_bar.rs`: barra de título con acciones rápidas/estado, botones de ventana
+    (minimizar, maximizar/restaurar y cerrar) integrados en el ribbon, arrastre por la
+    cabecera con doble clic para maximizar/restaurar y menús «Archivo», «Ventanas»
+    (junto a Archivo) y «Ayuda».
   - `ribbon.rs`: pestañas del ribbon (Archivo, Inicio, Topología, Simulación, Diagnóstico,
     Vista), cuerpo contextual con grupos e iconos grandes (incluido el grupo «Ventanas»
     de la pestaña Vista) y pestañas de documento.
@@ -279,7 +284,8 @@ netlab-workstation gui --connect-only --port 8787
   con `ViewportBuilder`/`ViewportCommand`) y acciones de plantillas/guardado/aplicación
   de disposición usadas por el menú y el ribbon.
 - `mod.rs`: detección de backend existente, arranque embebido, bucle `eframe::run_native`
-  y registro de `term_emu`, `vnc`, `window_layout` y `windows`.
+  con la ventana principal sin decoraciones nativas (los controles viven en el ribbon) y
+  registro de `term_emu`, `vnc`, `window_layout` y `windows`.
 
 #### Menús contextuales y atajos de teclado (frontend nativo)
 

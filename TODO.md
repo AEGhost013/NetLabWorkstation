@@ -80,5 +80,5 @@
 
 - [x] 1. Retirar las decoraciones nativas de la ventana principal y añadir minimizar, maximizar/restaurar y cerrar en la cabecera azul del ribbon, con arrastre, doble clic y redimensionado por bordes.
 - [x] 2. Tests unitarios de la geometría de redimensionado y de los glifos de los botones.
-- [ ] 3. Documentar la cabecera personalizada en `docs/07-frontend.md`.
-- [ ] 4. Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `node --check`, `bash -n`) y limpieza.
+- [x] 3. Documentar la cabecera personalizada en `docs/07-frontend.md`.
+- [x] 4. Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `node --check`, `bash -n`) y limpieza.
