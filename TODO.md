@@ -90,3 +90,8 @@
 - [x] 3. Mejorar lanzadores y menú: frontend nativo (`gui`) en modo binario y espera/diagnóstico con error visible en el lanzador de servicio.
 - [x] 4. Desinstalación segura (marcador de usuario creado, respeto de usuario preexistente, limpieza de `/run/netlab-uplink`), opciones `--help`/error de argumento y documentación sincronizada.
 - [x] 5. Verificación (`bash -n install.sh plugins/wireshark/run`, pruebas de ayuda/argumentos, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `node --check assets/*.js`).
+
+## CLI: subcomando por defecto
+
+- [x] 1. Hacer que `netlab-workstation` sin subcomando abra el frontend nativo (`gui --port 8787`) en lugar de `serve`, con test unitario y documentación actualizada.
+- [x] 2. Actualizar las copias antiguas del binario en `~/.local/bin` y `~/bin` del usuario que invoca `sudo` (enlace a `/usr/local/bin/netlab-workstation`) para que `PATH` no tape la versión instalada, con aviso si hay archivos ajenos y limpieza del enlace al desinstalar.
