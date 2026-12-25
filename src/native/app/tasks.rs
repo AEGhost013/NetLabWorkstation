@@ -150,7 +150,6 @@ impl NativeApp {
     }
 
     /// Navega a un directorio de la biblioteca limpiando búsqueda y selección.
-    #[allow(dead_code)]
     pub(in crate::native) fn open_resource_dir(&mut self, path: String) {
         self.resource_selected = None;
         self.resource_search.clear();

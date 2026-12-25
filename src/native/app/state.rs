@@ -73,7 +73,6 @@ impl RibbonTab {
     }
 }
 
-#[allow(dead_code)] // se usa en la vista del explorador (siguiente tarea)
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::native) enum ResourceSort {
     Name,
@@ -81,7 +80,6 @@ pub(in crate::native) enum ResourceSort {
     Modified,
 }
 
-#[allow(dead_code)]
 impl ResourceSort {
     pub(in crate::native) fn label(self) -> &'static str {
         match self {
@@ -376,11 +374,8 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) resource_tree: Vec<ResourceNode>,
     pub(in crate::native) resource_current: String,
     pub(in crate::native) resource_selected: Option<String>,
-    #[allow(dead_code)]
     pub(in crate::native) resource_search: String,
-    #[allow(dead_code)]
     pub(in crate::native) resource_sort: ResourceSort,
-    #[allow(dead_code)]
     pub(in crate::native) resource_sort_asc: bool,
     pub(in crate::native) resource_inflight: bool,
     pub(in crate::native) resource_tree_inflight: bool,

@@ -21,7 +21,7 @@
 - [x] 4. Backend: subida/descarga en streaming, exportar/importar topologías, instalar disco qcow2 en VM y sincronización con `/api/isos` y ajustes.
 - [x] 5. Cliente HTTP (`src/client.rs`) y tipos para todas las operaciones del explorador, con tests unitarios.
 - [x] 6. Frontend nativo: estado, mensajes, tareas y refresco del explorador de recursos.
-- [ ] 7. Frontend nativo: vista «Recursos» estilo explorador (árbol, migas, búsqueda/orden, tabla, panel de detalles y estados).
+- [x] 7. Frontend nativo: vista «Recursos» estilo explorador (árbol, migas, búsqueda/orden, tabla, panel de detalles y estados).
 - [ ] 8. Frontend nativo: diálogos y acciones (nueva carpeta, renombrar, mover/copiar, eliminar, subir, descargar, abrir en sistema, importar/exportar topología y acciones sobre VMs).
 - [ ] 9. Frontend nativo: arrastrar y soltar archivos, integración con ribbon/menú/Inicio y retirada de la vista antigua de Recursos.
 - [ ] 10. Documentación sincronizada: `README.md`, `docs/` y mapa de `AGENTS.md`.

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 impl NativeApp {
     /// Archivos e imágenes disponibles para los laboratorios.
+    #[allow(dead_code)] // se retira en la integración final del explorador
     pub(in crate::native) fn view_resources(&mut self, ui: &mut egui::Ui) {
         let current_lab = self.current_lab.clone();
         let isos = self.isos.clone();
