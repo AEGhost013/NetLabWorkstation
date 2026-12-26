@@ -124,6 +124,13 @@ para poder reinstalar sin fallos si el servicio está en marcha y sin dejar
 archivos a medias si algo falla. Los plugins se copian de forma atómica por
 directorio.
 
+Si el usuario que invocó `sudo` (`SUDO_USER`) tiene una copia antigua en
+`~/.local/bin/netlab-workstation` o `~/bin/netlab-workstation`, esa ruta suele ir
+antes que `/usr/local/bin` en `PATH` y hace que `netlab-workstation` siga
+ejecutando la versión vieja. Si el archivo es un binario de NetLab Workstation,
+el instalador lo sustituye por un enlace simbólico a `/usr/local/bin/netlab-workstation`
+(y solo elimina ese enlace al desinstalar); si es otro archivo, avisa sin tocarlo.
+
 En ambos modos se añade:
 - `/usr/share/applications/netlab-workstation.desktop`
 - `/usr/share/icons/hicolor/scalable/apps/netlab-workstation.svg`
