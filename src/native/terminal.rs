@@ -353,7 +353,27 @@ fn draw_terminal(
         response.request_focus();
     }
     if response.has_focus() {
-        typed = ui.input(|input| terminal_events_to_bytes(&input.events, input.modifiers));
+        let cursor_keys_app = emu.cursor_keys_app;
+        let bracketed_paste = emu.bracketed_paste;
+        ui.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                input_id,
+                egui::EventFilter {
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                },
+            );
+        });
+        typed = ui.input(|input| {
+            terminal_events_to_bytes_with_modes(
+                &input.events,
+                input.modifiers,
+                cursor_keys_app,
+                bracketed_paste,
+            )
+        });
     }
     typed
 }
@@ -364,9 +384,21 @@ fn draw_terminal(
 /// frame) para no perder combinaciones ni confundir AltGr con Ctrl; traduce
 /// `Copy`/`Cut` a Ctrl+C/Ctrl+X porque el backend de ventana intercepta esas
 /// teclas antes de entregarlas como `Event::Key`; y pega con Ctrl+V.
+#[cfg(test)]
 pub(in crate::native) fn terminal_events_to_bytes(
     events: &[egui::Event],
     current_modifiers: egui::Modifiers,
+) -> Vec<u8> {
+    terminal_events_to_bytes_with_modes(events, current_modifiers, false, false)
+}
+
+/// Variante de `terminal_events_to_bytes` que respeta los modos activos del
+/// emulador (`DECCKM` para flechas en aplicación y `bracketed paste`).
+pub(in crate::native) fn terminal_events_to_bytes_with_modes(
+    events: &[egui::Event],
+    current_modifiers: egui::Modifiers,
+    cursor_keys_app: bool,
+    bracketed_paste: bool,
 ) -> Vec<u8> {
     let mut out = Vec::new();
     let mut mods = current_modifiers;
@@ -382,7 +414,8 @@ pub(in crate::native) fn terminal_events_to_bytes(
                 ..
             } => {
                 mods = *modifiers;
-                if let Some(bytes) = key_to_terminal_bytes(*key, *modifiers) {
+                if let Some(bytes) = key_to_terminal_bytes_with_mode(*key, *modifiers, cursor_keys_app)
+                {
                     out.extend_from_slice(&bytes);
                 }
             }
@@ -396,10 +429,17 @@ pub(in crate::native) fn terminal_events_to_bytes(
                     // Alt+tecla imprimible = ESC + carácter (convención xterm).
                     out.push(0x1b);
                 }
-                out.extend_from_slice(text.replace('\n', "\r").as_bytes());
+                out.extend_from_slice(text.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
             }
             egui::Event::Paste(text) => {
-                out.extend_from_slice(text.replace('\n', "\r").as_bytes());
+                let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
+                if bracketed_paste {
+                    out.extend_from_slice(b"\x1b[200~");
+                    out.extend_from_slice(normalized.as_bytes());
+                    out.extend_from_slice(b"\x1b[201~");
+                } else {
+                    out.extend_from_slice(normalized.as_bytes());
+                }
             }
             egui::Event::Copy => out.push(0x03),
             egui::Event::Cut => out.push(0x18),
@@ -423,9 +463,19 @@ fn feed_screen(screen: &Arc<Mutex<TermEmu>>, bytes: &[u8], ctx: &egui::Context) 
 /// Alt+tecla (prefijo ESC), Shift+Tab (backtab) y parámetros xterm estándar
 /// para flechas, Inicio/Fin, Insert/Supr, RePág/AvPág y F1–F12 con Shift, Alt
 /// y/o Ctrl. Ctrl+Alt se trata como AltGr y no como combinación de control.
+#[cfg(test)]
 pub(in crate::native) fn key_to_terminal_bytes(
     key: egui::Key,
     modifiers: egui::Modifiers,
+) -> Option<Vec<u8>> {
+    key_to_terminal_bytes_with_mode(key, modifiers, false)
+}
+
+/// Traduce una tecla egui teniendo en cuenta si DECCKM (`CSI ? 1 h`) está activo.
+pub(in crate::native) fn key_to_terminal_bytes_with_mode(
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+    cursor_keys_app: bool,
 ) -> Option<Vec<u8>> {
     use egui::Key::*;
     let ctrl = modifiers.ctrl || modifiers.command;
@@ -481,7 +531,11 @@ pub(in crate::native) fn key_to_terminal_bytes(
     let modifier_param = 1 + u8::from(shift) + 2 * u8::from(alt) + 4 * u8::from(ctrl);
     let arrow = |final_ch: char| -> String {
         if modifier_param == 1 {
-            format!("\x1b[{final_ch}")
+            if cursor_keys_app {
+                format!("\x1bO{final_ch}")
+            } else {
+                format!("\x1b[{final_ch}")
+            }
         } else {
             format!("\x1b[1;{modifier_param}{final_ch}")
         }
@@ -645,5 +699,23 @@ mod tests {
         // Ctrl+tecla no duplica el texto que emite el backend de ventana.
         let events = vec![key(egui::Key::C, ctrl), egui::Event::Text("c".into())];
         assert_eq!(terminal_events_to_bytes(&events, ctrl), vec![0x03]);
+    }
+
+    #[test]
+    fn respeta_modo_decckm_y_bracketed_paste() {
+        use super::{key_to_terminal_bytes_with_mode, terminal_events_to_bytes_with_modes};
+        assert_eq!(
+            key_to_terminal_bytes_with_mode(egui::Key::ArrowUp, egui::Modifiers::NONE, true),
+            Some(b"\x1bOA".to_vec())
+        );
+        assert_eq!(
+            key_to_terminal_bytes_with_mode(egui::Key::ArrowLeft, egui::Modifiers::CTRL, true),
+            Some(b"\x1b[1;5D".to_vec())
+        );
+        let events = vec![egui::Event::Paste("echo 1\r\necho 2".into())];
+        assert_eq!(
+            terminal_events_to_bytes_with_modes(&events, egui::Modifiers::NONE, false, true),
+            b"\x1b[200~echo 1\recho 2\x1b[201~".to_vec()
+        );
     }
 }
