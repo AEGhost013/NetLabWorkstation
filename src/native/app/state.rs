@@ -421,6 +421,13 @@ pub(in crate::native) enum TermCmd {
     Close,
 }
 
+/// Rango de selección de texto `(fila, columna)` en la rejilla de la terminal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::native) struct TermSelection {
+    pub(in crate::native) anchor: (usize, usize),
+    pub(in crate::native) head: (usize, usize),
+}
+
 pub(in crate::native) struct TerminalSession {
     pub(in crate::native) title: String,
     pub(in crate::native) screen: Arc<Mutex<crate::native::term_emu::TermEmu>>,
@@ -428,6 +435,8 @@ pub(in crate::native) struct TerminalSession {
     pub(in crate::native) alive: Arc<AtomicBool>,
     /// Pide el foco de teclado en el primer dibujo de la sesión.
     pub(in crate::native) focus_pending: AtomicBool,
+    /// Selección activa con el ratón sobre la rejilla de la terminal.
+    pub(in crate::native) selection: Mutex<Option<TermSelection>>,
 }
 
 /// Contenido vivo de una ventana de terminal remoto (serial o VNC).

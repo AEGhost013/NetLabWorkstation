@@ -9,7 +9,7 @@
 //! el cajón inferior como en las ventanas flotantes/nativas.
 
 use crate::native::api::{enc, ApiClient};
-use crate::native::app::{DrawerTab, NativeApp, TermCmd, TerminalSession};
+use crate::native::app::{DrawerTab, NativeApp, TermCmd, TermSelection, TerminalSession};
 use crate::native::term_emu::TermEmu;
 use crate::native::window_layout::WindowKind;
 use eframe::egui::{self, Color32};
@@ -104,6 +104,7 @@ pub(in crate::native) fn connect_terminal(
         input,
         alive,
         focus_pending: AtomicBool::new(true),
+        selection: Mutex::new(None),
     }
 }
 
@@ -188,6 +189,9 @@ pub(in crate::native) fn draw_terminal_session(
             if let Ok(mut guard) = session.screen.lock() {
                 guard.reset();
             }
+            if let Ok(mut sel) = session.selection.lock() {
+                *sel = None;
+            }
         }
         if show_close && ui.small_button("Cerrar").clicked() {
             close = true;
@@ -204,7 +208,13 @@ pub(in crate::native) fn draw_terminal_session(
             .max_height(term_height)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                typed = draw_terminal(ui, &session.screen, input_id, focus_pending);
+                typed = draw_terminal(
+                    ui,
+                    &session.screen,
+                    &session.selection,
+                    input_id,
+                    focus_pending,
+                );
             });
     });
     if !typed.is_empty() && alive {
@@ -217,8 +227,25 @@ pub(in crate::native) fn draw_terminal_session(
             let _ = session.input.send(TermCmd::Data(data.to_string()));
         }
     };
+    let has_selection = session
+        .selection
+        .lock()
+        .map(|sel| sel.is_some())
+        .unwrap_or(false);
     let mut quick_button_clicked = false;
     ui.horizontal(|ui| {
+        if ui
+            .add_enabled(has_selection, egui::Button::new("Copiar"))
+            .clicked()
+        {
+            copy_terminal_selection(ui.ctx(), &session.screen, &session.selection);
+            quick_button_clicked = true;
+        }
+        if ui.button("Pegar").clicked() {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            quick_button_clicked = true;
+        }
         if ui.button("Ctrl+C").clicked() {
             send("\x03");
             quick_button_clicked = true;
@@ -241,8 +268,8 @@ pub(in crate::native) fn draw_terminal_session(
         }
         ui.label(
             egui::RichText::new(
-                "Haz clic en la pantalla y escribe o pulsa combinaciones directas \
-                 (Ctrl+C/D/L, Ctrl+flechas, Shift+Tab, Alt+tecla…).",
+                "Clic para enfocar · Arrastra para seleccionar · Ctrl+Shift+C/V copiar/pegar · \
+                 Tab y flechas directas.",
             )
             .color(crate::native::app::MUTED)
             .small(),
@@ -261,11 +288,40 @@ pub(in crate::native) fn draw_terminal_session(
     close
 }
 
-/// Dibuja la rejilla de la terminal, captura teclado si tiene foco y devuelve
-/// los bytes que deben enviarse al PTY.
+const TERM_SEL_BG: Color32 = Color32::from_rgba_premultiplied(50, 95, 160, 140);
+
+fn pos_to_cell(pos: egui::Pos2, origin: egui::Pos2, rows: usize, cols: usize) -> (usize, usize) {
+    let col = ((pos.x - origin.x) / CELL_W).floor().max(0.0) as usize;
+    let row = ((pos.y - origin.y) / CELL_H).floor().max(0.0) as usize;
+    (row.min(rows.saturating_sub(1)), col.min(cols.saturating_sub(1)))
+}
+
+fn copy_terminal_selection(
+    ctx: &egui::Context,
+    screen: &Arc<Mutex<TermEmu>>,
+    selection: &Mutex<Option<TermSelection>>,
+) {
+    let Ok(mut sel_guard) = selection.lock() else {
+        return;
+    };
+    let Some(sel) = *sel_guard else {
+        return;
+    };
+    if let Ok(emu) = screen.lock() {
+        let text = emu.selected_text(sel.anchor, sel.head);
+        if !text.is_empty() {
+            ctx.copy_text(text);
+        }
+    }
+    *sel_guard = None;
+}
+
+/// Dibuja la rejilla de la terminal, captura teclado y selección si tiene foco
+/// y devuelve los bytes que deben enviarse al PTY.
 fn draw_terminal(
     ui: &mut egui::Ui,
     screen: &Arc<Mutex<TermEmu>>,
+    selection: &Mutex<Option<TermSelection>>,
     input_id: egui::Id,
     focus_pending: bool,
 ) -> Vec<u8> {
@@ -279,10 +335,48 @@ fn draw_terminal(
         emu.rows as f32 * CELL_H + 8.0,
     );
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let response = ui.interact(rect, input_id, egui::Sense::click());
+    let response = ui.interact(rect, input_id, egui::Sense::click_and_drag());
+    let origin = rect.min + egui::vec2(4.0, 4.0);
+
+    // Selección con ratón: doble clic selecciona palabra, arrastre selecciona rango, clic simple limpia.
+    if let Ok(mut sel_guard) = selection.lock() {
+        if response.double_clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let (row, col) = pos_to_cell(pos, origin, emu.rows, emu.cols);
+                *sel_guard = emu
+                    .word_range_at(row, col)
+                    .map(|(anchor, head)| TermSelection { anchor, head });
+            }
+        } else if response.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let cell = pos_to_cell(pos, origin, emu.rows, emu.cols);
+                *sel_guard = Some(TermSelection {
+                    anchor: cell,
+                    head: cell,
+                });
+            }
+        } else if response.dragged_by(egui::PointerButton::Primary) {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let cell = pos_to_cell(pos, origin, emu.rows, emu.cols);
+                if let Some(sel) = sel_guard.as_mut() {
+                    sel.head = cell;
+                } else {
+                    *sel_guard = Some(TermSelection {
+                        anchor: cell,
+                        head: cell,
+                    });
+                }
+            }
+        } else if response.clicked_by(egui::PointerButton::Primary) {
+            *sel_guard = None;
+        }
+    }
+
+    let current_selection = selection.lock().ok().and_then(|s| *s);
+    let norm_sel = current_selection.map(|s| TermEmu::normalize_selection(s.anchor, s.head));
+
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 2.0, TERM_BG);
-    let origin = rect.min + egui::vec2(4.0, 4.0);
     for row in 0..emu.rows {
         let y = origin.y + row as f32 * CELL_H;
         // Fondos de celda (SGR 40-47, 100-107 y 48;...).
@@ -293,6 +387,20 @@ fn draw_terminal(
                     egui::vec2(CELL_W, CELL_H),
                 );
                 painter.rect_filled(cell_rect, 0.0, bg);
+            }
+        }
+        // Resaltado de selección de texto en esta fila.
+        if let Some(((r0, c0), (r1, c1))) = norm_sel {
+            if row >= r0 && row <= r1 {
+                let col_start = if row == r0 { c0 } else { 0 };
+                let col_end = if row == r1 { c1 } else { emu.cols - 1 };
+                if col_start <= col_end {
+                    let sel_rect = egui::Rect::from_min_size(
+                        egui::pos2(origin.x + col_start as f32 * CELL_W, y),
+                        egui::vec2((col_end - col_start + 1) as f32 * CELL_W, CELL_H),
+                    );
+                    painter.rect_filled(sel_rect, 0.0, TERM_SEL_BG);
+                }
             }
         }
         // Agrupa caracteres consecutivos con el mismo estilo en una sola
@@ -349,12 +457,16 @@ fn draw_terminal(
             egui::StrokeKind::Inside,
         );
     }
-    if response.clicked() || focus_pending {
+    if response.clicked() || response.drag_started() || focus_pending {
         response.request_focus();
     }
+    let cursor_keys_app = emu.cursor_keys_app;
+    let bracketed_paste = emu.bracketed_paste;
+    let rows = emu.rows;
+    let cols = emu.cols;
+    drop(emu);
+
     if response.has_focus() {
-        let cursor_keys_app = emu.cursor_keys_app;
-        let bracketed_paste = emu.bracketed_paste;
         ui.memory_mut(|memory| {
             memory.set_focus_lock_filter(
                 input_id,
@@ -366,16 +478,74 @@ fn draw_terminal(
                 },
             );
         });
-        typed = ui.input(|input| {
-            terminal_events_to_bytes_with_modes(
+        let has_selection = current_selection.is_some();
+        let actions = ui.input(|input| {
+            process_terminal_events(
                 &input.events,
                 input.modifiers,
                 cursor_keys_app,
                 bracketed_paste,
+                has_selection,
             )
         });
+        typed = actions.bytes;
+        if actions.copy {
+            copy_terminal_selection(ui.ctx(), screen, selection);
+        }
+        if actions.paste_request {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        }
     }
+
+    response.context_menu(|ui| {
+        let has_selection = selection.lock().map(|s| s.is_some()).unwrap_or(false);
+        if ui
+            .add_enabled(has_selection, egui::Button::new("Copiar (Ctrl+Shift+C)"))
+            .clicked()
+        {
+            copy_terminal_selection(ui.ctx(), screen, selection);
+            ui.memory_mut(|m| m.request_focus(input_id));
+            ui.close();
+        }
+        if ui.button("Pegar (Ctrl+Shift+V)").clicked() {
+            ui.memory_mut(|m| m.request_focus(input_id));
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Seleccionar todo").clicked() {
+            if let Ok(mut sel_guard) = selection.lock() {
+                *sel_guard = Some(TermSelection {
+                    anchor: (0, 0),
+                    head: (rows.saturating_sub(1), cols.saturating_sub(1)),
+                });
+            }
+            ui.memory_mut(|m| m.request_focus(input_id));
+            ui.close();
+        }
+        if ui.button("Limpiar pantalla").clicked() {
+            if let Ok(mut guard) = screen.lock() {
+                guard.reset();
+            }
+            if let Ok(mut sel_guard) = selection.lock() {
+                *sel_guard = None;
+            }
+            ui.memory_mut(|m| m.request_focus(input_id));
+            ui.close();
+        }
+    });
+
     typed
+}
+
+/// Resultado de procesar los eventos de entrada de egui sobre la terminal.
+#[derive(Default, PartialEq, Eq, Debug)]
+pub(in crate::native) struct TerminalInputActions {
+    pub bytes: Vec<u8>,
+    pub copy: bool,
+    pub paste_request: bool,
 }
 
 /// Convierte los eventos de teclado de egui en bytes para el PTY.
@@ -389,18 +559,38 @@ pub(in crate::native) fn terminal_events_to_bytes(
     events: &[egui::Event],
     current_modifiers: egui::Modifiers,
 ) -> Vec<u8> {
-    terminal_events_to_bytes_with_modes(events, current_modifiers, false, false)
+    process_terminal_events(events, current_modifiers, false, false, false).bytes
 }
 
 /// Variante de `terminal_events_to_bytes` que respeta los modos activos del
 /// emulador (`DECCKM` para flechas en aplicación y `bracketed paste`).
+#[cfg(test)]
 pub(in crate::native) fn terminal_events_to_bytes_with_modes(
     events: &[egui::Event],
     current_modifiers: egui::Modifiers,
     cursor_keys_app: bool,
     bracketed_paste: bool,
 ) -> Vec<u8> {
-    let mut out = Vec::new();
+    process_terminal_events(
+        events,
+        current_modifiers,
+        cursor_keys_app,
+        bracketed_paste,
+        false,
+    )
+    .bytes
+}
+
+/// Procesa eventos de entrada para la terminal, separando los bytes para el
+/// PTY de las acciones de portapapeles (`Ctrl+Shift+C/V` y `Ctrl+C` con selección).
+pub(in crate::native) fn process_terminal_events(
+    events: &[egui::Event],
+    current_modifiers: egui::Modifiers,
+    cursor_keys_app: bool,
+    bracketed_paste: bool,
+    has_selection: bool,
+) -> TerminalInputActions {
+    let mut actions = TerminalInputActions::default();
     let mut mods = current_modifiers;
     for event in events {
         match event {
@@ -414,9 +604,26 @@ pub(in crate::native) fn terminal_events_to_bytes_with_modes(
                 ..
             } => {
                 mods = *modifiers;
-                if let Some(bytes) = key_to_terminal_bytes_with_mode(*key, *modifiers, cursor_keys_app)
+                let ctrl = modifiers.ctrl || modifiers.command;
+                if ctrl && modifiers.shift && !modifiers.alt {
+                    if *key == egui::Key::C {
+                        actions.copy = true;
+                        continue;
+                    }
+                    if *key == egui::Key::V {
+                        actions.paste_request = true;
+                        continue;
+                    }
+                }
+                if ctrl && !modifiers.shift && !modifiers.alt && *key == egui::Key::C && has_selection
                 {
-                    out.extend_from_slice(&bytes);
+                    actions.copy = true;
+                    continue;
+                }
+                if let Some(bytes) =
+                    key_to_terminal_bytes_with_mode(*key, *modifiers, cursor_keys_app)
+                {
+                    actions.bytes.extend_from_slice(&bytes);
                 }
             }
             egui::Event::Text(text) => {
@@ -427,26 +634,34 @@ pub(in crate::native) fn terminal_events_to_bytes_with_modes(
                 }
                 if mods.alt && !mods.ctrl && !mods.command {
                     // Alt+tecla imprimible = ESC + carácter (convención xterm).
-                    out.push(0x1b);
+                    actions.bytes.push(0x1b);
                 }
-                out.extend_from_slice(text.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
+                actions
+                    .bytes
+                    .extend_from_slice(text.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
             }
             egui::Event::Paste(text) => {
                 let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
                 if bracketed_paste {
-                    out.extend_from_slice(b"\x1b[200~");
-                    out.extend_from_slice(normalized.as_bytes());
-                    out.extend_from_slice(b"\x1b[201~");
+                    actions.bytes.extend_from_slice(b"\x1b[200~");
+                    actions.bytes.extend_from_slice(normalized.as_bytes());
+                    actions.bytes.extend_from_slice(b"\x1b[201~");
                 } else {
-                    out.extend_from_slice(normalized.as_bytes());
+                    actions.bytes.extend_from_slice(normalized.as_bytes());
                 }
             }
-            egui::Event::Copy => out.push(0x03),
-            egui::Event::Cut => out.push(0x18),
+            egui::Event::Copy => {
+                if has_selection {
+                    actions.copy = true;
+                } else {
+                    actions.bytes.push(0x03);
+                }
+            }
+            egui::Event::Cut => actions.bytes.push(0x18),
             _ => {}
         }
     }
-    out
+    actions
 }
 
 fn feed_screen(screen: &Arc<Mutex<TermEmu>>, bytes: &[u8], ctx: &egui::Context) {
@@ -717,5 +932,54 @@ mod tests {
             terminal_events_to_bytes_with_modes(&events, egui::Modifiers::NONE, false, true),
             b"\x1b[200~echo 1\recho 2\x1b[201~".to_vec()
         );
+    }
+
+    #[test]
+    fn gestiona_copiar_y_pegar_con_y_sin_seleccion() {
+        use super::process_terminal_events;
+        let ctrl_shift = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
+
+        // Ctrl+Shift+C pide copiar sin enviar SIGINT.
+        let res = process_terminal_events(
+            &[key(egui::Key::C, ctrl_shift)],
+            egui::Modifiers::NONE,
+            false,
+            false,
+            false,
+        );
+        assert!(res.copy);
+        assert!(res.bytes.is_empty());
+
+        // Ctrl+Shift+V pide pegar sin enviar 0x16.
+        let res = process_terminal_events(
+            &[key(egui::Key::V, ctrl_shift)],
+            egui::Modifiers::NONE,
+            false,
+            false,
+            false,
+        );
+        assert!(res.paste_request);
+        assert!(res.bytes.is_empty());
+
+        // Event::Copy con selección copia; sin selección envía SIGINT (0x03).
+        let res_sel = process_terminal_events(
+            &[egui::Event::Copy],
+            egui::Modifiers::NONE,
+            false,
+            false,
+            true,
+        );
+        assert!(res_sel.copy);
+        assert!(res_sel.bytes.is_empty());
+
+        let res_nosel = process_terminal_events(
+            &[egui::Event::Copy],
+            egui::Modifiers::NONE,
+            false,
+            false,
+            false,
+        );
+        assert!(!res_nosel.copy);
+        assert_eq!(res_nosel.bytes, vec![0x03]);
     }
 }
