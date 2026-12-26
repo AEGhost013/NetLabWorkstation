@@ -1,5 +1,4 @@
-# TODO — Explorador de recursos
-
+# TODO
 > Seguimiento del trabajo en curso. Cada tarea completada se marca como hecha
 > **en el mismo commit** en el que se entrega. Ver la regla en `AGENTS.md`.
 >
@@ -29,6 +28,9 @@
 - [x] 12. Layout de «Recursos»: ocultar paneles laterales del laboratorio, llevar navegación/búsqueda/orden/acciones al ribbon contextual y sustituir la lista por cuadrícula de tarjetas.
 - [x] 13. Sincronizar documentación y verificar la nueva vista.
 - [x] 14. Backend: al subir un recurso desde una carpeta que no corresponde a su categoría, ubicarlo automáticamente en la raíz de su categoría (`isos/`, `discos/` o `topologias/`) con tests y documentación.
+- [x] Bloquear la navegación de foco de `egui` (`Tab`, flechas y `Esc`) cuando la terminal tiene foco y añadir soporte DECCKM (`CSI ? 1 h/l`) y bracketed paste (`CSI ? 2004 h/l`) en `TermEmu`.
+- [x] Añadir selección de texto con ratón (arrastre, doble clic y menú contextual), copia (`Ctrl+Shift+C`, `Ctrl+C` con selección, botón Copiar) y pegado (`Ctrl+V`, `Ctrl+Shift+V`, botón Pegar) en la terminal nativa.
+- [x] Añadir pruebas unitarias y verificar `cargo fmt`, `cargo clippy` y `cargo test`.
 
 ## Ventanas flotantes de consola serial y VNC
 

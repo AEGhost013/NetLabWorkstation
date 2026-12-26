@@ -36,6 +36,8 @@ pub(in crate::native) struct TermEmu {
     pub cursor_row: usize,
     pub cursor_col: usize,
     pub cursor_visible: bool,
+    pub cursor_keys_app: bool,
+    pub bracketed_paste: bool,
     pub scroll_top: usize,
     pub scroll_bottom: usize,
     fg: Option<Color32>,
@@ -61,6 +63,8 @@ impl TermEmu {
             cursor_row: 0,
             cursor_col: 0,
             cursor_visible: true,
+            cursor_keys_app: false,
+            bracketed_paste: false,
             scroll_top: 0,
             scroll_bottom: rows - 1,
             fg: None,
@@ -242,6 +246,7 @@ impl TermEmu {
             if final_ch == 'h' || final_ch == 'l' {
                 for &n in &params {
                     match n {
+                        1 => self.cursor_keys_app = enable,
                         25 => self.cursor_visible = enable,
                         47 | 1047 | 1049 => {
                             if enable {
@@ -257,6 +262,7 @@ impl TermEmu {
                                 self.restore_cursor();
                             }
                         }
+                        2004 => self.bracketed_paste = enable,
                         _ => {}
                     }
                 }
@@ -601,6 +607,8 @@ impl TermEmu {
         self.cursor_row = 0;
         self.cursor_col = 0;
         self.cursor_visible = true;
+        self.cursor_keys_app = false;
+        self.bracketed_paste = false;
         self.scroll_top = 0;
         self.scroll_bottom = self.rows - 1;
         self.fg = None;
@@ -613,6 +621,70 @@ impl TermEmu {
         self.pending_utf8.clear();
         self.csi_params.clear();
         self.csi_private = false;
+    }
+
+    /// Normaliza dos coordenadas `(fila, columna)` en orden `(inicio, fin)`.
+    pub(in crate::native) fn normalize_selection(
+        a: (usize, usize),
+        b: (usize, usize),
+    ) -> ((usize, usize), (usize, usize)) {
+        if a <= b {
+            (a, b)
+        } else {
+            (b, a)
+        }
+    }
+
+    /// Extrae el texto plano comprendido entre dos coordenadas `(fila, columna)`.
+    pub(in crate::native) fn selected_text(&self, a: (usize, usize), b: (usize, usize)) -> String {
+        if self.rows == 0 || self.cols == 0 {
+            return String::new();
+        }
+        let ((r0, c0), (r1, c1)) = Self::normalize_selection(a, b);
+        let r0 = r0.min(self.rows - 1);
+        let r1 = r1.min(self.rows - 1);
+        let c0 = c0.min(self.cols - 1);
+        let c1 = c1.min(self.cols - 1);
+        let mut lines = Vec::with_capacity(r1 - r0 + 1);
+        for row in r0..=r1 {
+            let start_col = if row == r0 { c0 } else { 0 };
+            let end_col = if row == r1 { c1 } else { self.cols - 1 };
+            if start_col > end_col {
+                lines.push(String::new());
+                continue;
+            }
+            let base = row * self.cols;
+            let line: String = self.grid[base + start_col..=base + end_col]
+                .iter()
+                .map(|c| c.ch)
+                .collect();
+            lines.push(line.trim_end_matches(' ').to_string());
+        }
+        lines.join("\n")
+    }
+
+    /// Devuelve el rango `(inicio, fin)` de la palabra no-blanca bajo `(row, col)`.
+    pub(in crate::native) fn word_range_at(
+        &self,
+        row: usize,
+        col: usize,
+    ) -> Option<((usize, usize), (usize, usize))> {
+        if row >= self.rows || col >= self.cols {
+            return None;
+        }
+        let base = row * self.cols;
+        if self.grid[base + col].ch.is_whitespace() {
+            return None;
+        }
+        let mut start = col;
+        while start > 0 && !self.grid[base + start - 1].ch.is_whitespace() {
+            start -= 1;
+        }
+        let mut end = col;
+        while end + 1 < self.cols && !self.grid[base + end + 1].ch.is_whitespace() {
+            end += 1;
+        }
+        Some(((row, start), (row, end)))
     }
 
     /// Línea completa como texto plano (para pruebas y copia).
@@ -724,5 +796,34 @@ mod tests {
         assert_eq!(t.grid[0].fg, Some(indexed_color(196)));
         assert_eq!(t.line_text(0), "B");
         assert_eq!(t.line_text(1), "C");
+    }
+
+    #[test]
+    fn modos_privados_decckm_y_bracketed_paste() {
+        let mut t = TermEmu::new(8, 2);
+        assert!(!t.cursor_keys_app);
+        assert!(!t.bracketed_paste);
+        t.feed_str("\x1b[?1h\x1b[?2004h");
+        assert!(t.cursor_keys_app);
+        assert!(t.bracketed_paste);
+        t.feed_str("\x1b[?1l\x1b[?2004l");
+        assert!(!t.cursor_keys_app);
+        assert!(!t.bracketed_paste);
+        t.feed_str("\x1b[?1;2004h");
+        assert!(t.cursor_keys_app);
+        assert!(t.bracketed_paste);
+        t.reset();
+        assert!(!t.cursor_keys_app);
+        assert!(!t.bracketed_paste);
+    }
+
+    #[test]
+    fn extrae_seleccion_y_palabra_bajo_cursor() {
+        let mut t = TermEmu::new(20, 3);
+        t.feed_str("ping 192.168.1.10\r\nok");
+        assert_eq!(t.selected_text((0, 16), (0, 5)), "192.168.1.10");
+        assert_eq!(t.selected_text((0, 5), (1, 1)), "192.168.1.10\nok");
+        assert_eq!(t.word_range_at(0, 8), Some(((0, 5), (0, 16))));
+        assert_eq!(t.word_range_at(0, 4), None);
     }
 }
