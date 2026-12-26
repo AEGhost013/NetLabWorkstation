@@ -293,7 +293,10 @@ const TERM_SEL_BG: Color32 = Color32::from_rgba_premultiplied(50, 95, 160, 140);
 fn pos_to_cell(pos: egui::Pos2, origin: egui::Pos2, rows: usize, cols: usize) -> (usize, usize) {
     let col = ((pos.x - origin.x) / CELL_W).floor().max(0.0) as usize;
     let row = ((pos.y - origin.y) / CELL_H).floor().max(0.0) as usize;
-    (row.min(rows.saturating_sub(1)), col.min(cols.saturating_sub(1)))
+    (
+        row.min(rows.saturating_sub(1)),
+        col.min(cols.saturating_sub(1)),
+    )
 }
 
 fn copy_terminal_selection(
@@ -615,7 +618,11 @@ pub(in crate::native) fn process_terminal_events(
                         continue;
                     }
                 }
-                if ctrl && !modifiers.shift && !modifiers.alt && *key == egui::Key::C && has_selection
+                if ctrl
+                    && !modifiers.shift
+                    && !modifiers.alt
+                    && *key == egui::Key::C
+                    && has_selection
                 {
                     actions.copy = true;
                     continue;
