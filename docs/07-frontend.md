@@ -203,11 +203,14 @@ netlab-workstation gui --connect-only --port 8787
   - `files.rs`: botones «Examinar…» con las ventanas nativas del sistema (`rfd`,
     backend XDG Portal) para cargar archivos existentes o elegir destino de guardado,
     con filtros por extensión y punto de partida derivado de la ruta escrita.
-  - `theme.rs`: paleta Office 2013 Dark, tokens de espaciado/medidas, instalación de
-    `Visuals`/tipografía y helpers de botones de cabecera (incluidos los controles de
-    ventana del ribbon), ribbon, primario, peligro y filas de menú contextual
-    (`menu_item`/`danger_menu_item`), además del cálculo puro del borde de
-    redimensionado (`window_resize_direction`).
+  - `theme.rs`: sistema de temas y paleta semántica en tiempo de ejecución
+    (`palette()` devuelve la `ThemePalette` activa), tokens de espaciado/medidas,
+    temas integrados (`dark`, `light`, `system`, `contrast`, `contrast-dark`), carga y
+    validación de temas personalizados (`<home>/temas/*.json`), acento configurable,
+    aplicación de `Visuals`/tipografía a todos los estilos de egui y helpers de
+    botones de cabecera (incluidos los controles de ventana del ribbon), ribbon,
+    primario, peligro y filas de menú contextual (`menu_item`/`danger_menu_item`),
+    además del cálculo puro del borde de redimensionado (`window_resize_direction`).
   - `ui.rs`: bucle `eframe::App`, toasts, apertura de formularios y detección del borde
     para redimensionar la ventana sin decoraciones nativas.
   - `shell.rs`: composición de la cabecera azul (título + pestañas), cuerpo del ribbon,
@@ -215,8 +218,8 @@ netlab-workstation gui --connect-only --port 8787
     globales que alimenta tanto el manejador como el diálogo «Atajos de teclado».
   - `menu_bar.rs`: barra de título con acciones rápidas/estado, botones de ventana
     (minimizar, maximizar/restaurar y cerrar) integrados en el ribbon, arrastre por la
-    cabecera con doble clic para maximizar/restaurar y menús «Archivo», «Ventanas»
-    (junto a Archivo) y «Ayuda».
+    cabecera con doble clic para maximizar/restaurar y menús «Archivo», «Ventanas»,
+    «Ver» (temas, acento y visibilidad de paneles) y «Ayuda».
   - `ribbon.rs`: pestañas del ribbon (Archivo, Inicio, Topología, Simulación, Diagnóstico,
     Vista), cuerpo contextual con grupos e iconos grandes (incluido el grupo «Ventanas»
     de la pestaña Vista) y pestañas de documento.
@@ -321,9 +324,32 @@ netlab-workstation gui --connect-only --port 8787
   Ajustes, `Ctrl+R` Recursos, `Ctrl+F` enfocar búsqueda de Recursos o Inicio,
   `Ctrl+RePág`/`Ctrl+AvPág` documento anterior/siguiente, `Ctrl+1..5` documento directo,
   `F5`/`Shift+F5` iniciar/detener todas las VMs, `Ctrl++`/`Ctrl+-`/`Ctrl+0` zoom del
-  lienzo activo, `Supr` eliminar la selección con confirmación, `F2` renombrar recurso y
-  `Esc` cancelar cableado, cerrar un menú/diálogo o deseleccionar. Los atajos no se
-  disparan mientras se escribe en un campo, terminal o hay un diálogo/menú abierto.
+  lienzo activo, `Supr` eliminar la selección con confirmación, `F2` renombrar recurso,
+  `Ctrl+Mayús+T` siguiente tema y `Esc` cancelar cableado, cerrar un menú/diálogo o
+  deseleccionar. Los atajos no se disparan mientras se escribe en un campo, terminal o
+  hay un diálogo/menú abierto.
+
+#### Temas y apariencia
+
+- Temas integrados: **Oscuro (Office 2013)** por defecto, **Claro (Office 2013)**,
+  **Sistema** (alterna claro/oscuro siguiendo `egui::Context::system_theme()`),
+  **Alto contraste** y **Alto contraste oscuro**.
+- Toda la interfaz nativa (shell, vistas, diálogos, lienzos, consola y barra de estado)
+  lee los colores de `palette()`; no hay literales de color fuera de `app/theme.rs`
+  salvo en el emulador VNC/terminal y los preajustes de nodos.
+- **Acento**: color `#RRGGBB` que sobrescribe `palette.accent`; vacío usa el acento
+  propio del tema. Se edita en Ajustes → Apariencia con selector de color, preajustes
+  y botón «Usar acento del tema».
+- **Acceso**: Ajustes → Apariencia (selector, vista previa y diagnóstico de temas
+  personalizados), menú **Ver → Tema**, selector rápido en la barra de estado y atajo
+  `Ctrl+Mayús+T` (siguiente tema del catálogo).
+- **Persistencia**: el cambio se aplica al instante y se guarda con un pequeño
+  debounce en `<home>/settings.json` vía `POST /api/settings` (`theme`, `accent`); al
+  cerrar la ventana se guarda de forma síncrona si quedaba algún cambio pendiente.
+- **Temas personalizados**: archivos JSON en `<home>/temas/*.json` con `id`, `name`,
+  `dark` o `base` (`dark`/`light`/`contrast`/`contrast-dark`) y `colors` con overrides
+  de la paleta. Los archivos inválidos o con `id` duplicado no rompen la UI y se
+  listan como avisos en Ajustes.
 
 #### Explorador de recursos (`views/resources.rs` y `dialogs/resources.rs`)
 

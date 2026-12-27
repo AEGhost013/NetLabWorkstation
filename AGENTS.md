@@ -35,7 +35,7 @@ esos assets.
 | `src/manager.rs` | Ciclo de vida de labs, autoguardado/restauración (`labs/<id>/lab.json`), RPC al supervisor, ajustes/ISOs, topologías, uplink |
 | `src/supervisor/` | Netns, L2 (`l2.rs`), VMs/QEMU (`vms.rs`, `qemu.rs`), serial y terminales (`terminal.rs`), nodos lógicos/cables (`logical.rs` y cálculos puros en `logical_model.rs`), routers netns (`routers.rs`), uplink (`uplink.rs`) y helpers (`netns.rs`); `mod.rs` concentra arranque, RPC y estado |
 | `src/uplink.rs` | Helper root (vía `sudo -n`) para uplink L2/L3 y NAT autorizado |
-| `src/settings.rs` | Ajustes persistentes (`<home>/settings.json`) |
+| `src/settings.rs` | Ajustes persistentes (`<home>/settings.json`): `iso_dir`, ISOs recientes, `theme` y `accent` |
 | `src/pty.rs` | PTY para shell del laboratorio y del host |
 | `src/protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
 | `src/preflight.rs` | Comprobaciones del entorno (unshare, KVM, módulos, QEMU...) |

@@ -57,7 +57,7 @@ Todas las que operan sobre un laboratorio reciben `lab_id`.
 | Herramienta | Argumentos | Uso |
 |---|---|---|
 | `netlab_preflight` | — | Comprobaciones del entorno |
-| `netlab_get_settings` | — | Ajustes actuales y nº de ISOs recientes |
+| `netlab_get_settings` | — | Ajustes actuales (`iso_dir`, `theme`, `accent`) y nº de ISOs recientes |
 | `netlab_set_iso_dir` | `iso_dir: string\|null` | Cambia el directorio de ISOs |
 | `netlab_list_isos` | — | ISOs detectadas y recientes |
 

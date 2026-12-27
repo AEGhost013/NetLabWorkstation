@@ -49,7 +49,7 @@ Backend Axum (usuario sin privilegios de red en el host)
 | `resources.rs` | Biblioteca local `<home>/recursos` (`isos/`, `discos/`, `topologias/`): validación y sandbox de rutas, listado, árbol, gestión de archivos/carpetas y escritura de topologías JSON |
 | `validate.rs` | Validadores compartidos de ids, componentes de ruta, nombres y archivos de subida |
 | `preflight.rs` | Comprobaciones del entorno sin efectos laterales |
-| `settings.rs` | Ajustes persistentes (`settings.json`): `iso_dir` y `recent_isos` |
+| `settings.rs` | Ajustes persistentes (`settings.json`): `iso_dir`, `recent_isos`, `theme` y `accent`, con validadores de tema y acento |
 | `pty.rs` | PTY para shell del laboratorio y del host |
 | `protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
 | `assets.rs` | Assets embebidos con `rust-embed` |
@@ -82,7 +82,9 @@ consolas seriales y pantallas VNC se abren en ventanas flotantes integradas o na
 SO (configurable) con plantillas y disposición persistente en `<home>/native-windows.json`;
 Plugins
 y Ajustes se abren como destinos temporales, sin cambiar el cliente ni el
-contrato HTTP. Los colores, espaciados y estilos se centralizan en `app/theme.rs`.
+contrato HTTP. Los colores, espaciados, estilos y el sistema de temas (integrados,
+modo sistema, alto contraste, acento y temas personalizados en `<home>/temas/*.json`)
+se centralizan en `app/theme.rs`; la apariencia se persiste en `settings.json` vía la API.
 
 ### Frontend web (`assets/`) — legacy congelado
 
@@ -217,7 +219,8 @@ El estado vive en `<home>` (por defecto `~/.netlab-workstation` en desarrollo,
 ```
 <home>/
 ├── session.token            # token vigente (0600)
-├── settings.json            # iso_dir + recent_isos
+├── settings.json            # iso_dir, recent_isos, theme y accent
+├── temas/                   # temas personalizados del frontend nativo (*.json)
 ├── recursos/                # biblioteca local de recursos (sandbox de rutas)
 │   ├── isos/                # directorio de ISOs por defecto
 │   ├── discos/              # imágenes qcow2/img
