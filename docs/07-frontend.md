@@ -222,7 +222,9 @@ netlab-workstation gui --connect-only --port 8787
     «Ver» (temas, acento y visibilidad de paneles) y «Ayuda».
   - `ribbon.rs`: pestañas del ribbon (Archivo, Inicio, Topología, Simulación, Diagnóstico,
     Vista), cuerpo contextual con grupos e iconos grandes (incluido el grupo «Ventanas»
-    de la pestaña Vista) y pestañas de documento.
+    de la pestaña Vista), pestañas contextuales propias de Recursos, Ajustes y Plugins
+    (que sustituyen a las del laboratorio) y pestañas de documento (las vistas
+    temporales Ajustes/Plugins muestran solo su pestaña y «Volver al espacio de trabajo»).
   - `welcome.rs`, `explorer.rs`, `inspector.rs`, `bottom_drawer.rs` y `status_bar.rs`:
     módulos de presentación de cada zona de la shell; Inicio consume la lista real y el
     preflight, y el Workspace solo inventaría el laboratorio seleccionado.
@@ -361,9 +363,10 @@ netlab-workstation gui --connect-only --port 8787
 - Biblioteca única `<home>/recursos` con tres carpetas base protegidas:
   `isos/`, `discos/` y `topologias/`. Todas las peticiones pasan por
   `client.rs`; ninguna vista hace HTTP ni E/S bloqueante.
-- Mientras la vista activa es **Recursos**, la shell oculta los paneles laterales
-  del laboratorio (explorador izquierdo e inspector derecho) para que el árbol de
-  carpetas quede pegado al borde izquierdo y el panel de detalles al borde derecho.
+- Mientras la vista activa es **Recursos** (igual que en **Ajustes** y **Plugins**),
+  la shell oculta los paneles laterales del laboratorio (explorador izquierdo e
+  inspector derecho) para que el árbol de carpetas quede pegado al borde izquierdo y
+  el panel de detalles al borde derecho.
 - El ribbon muestra una pestaña contextual **Recursos** (en lugar de las pestañas
   del laboratorio) con tres grupos:
   - **Navegación**: subir a la carpeta superior, migas desplazables desde
@@ -392,6 +395,11 @@ netlab-workstation gui --connect-only --port 8787
   resultados. Los toasts de las acciones refrescan listado y árbol.
 - Rutas por defecto: exportar el lab activo a `topologias/<nombre>.json` y
   descargar a `<home>/descargas/<nombre>`.
+- **Ajustes** y **Plugins** son vistas temporales con la misma adaptación al contexto:
+  ocultan los paneles laterales del laboratorio, muestran una pestaña contextual
+  propia en el ribbon (Ajustes: apariencia, preflight y navegación; Plugins: refresco
+  de plugins/ejecuciones y navegación) y en la barra de documentos dejan solo su
+  pestaña activa junto a «Volver al espacio de trabajo».
 
 #### Ventanas de consola serial y VNC (`windows.rs`, `window_layout.rs`)
 

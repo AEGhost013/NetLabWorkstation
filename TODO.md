@@ -119,3 +119,7 @@
 - [x] 4. Documentación sincronizada (`README.md`, `docs/`, `AGENTS.md`).
 - [x] 5. Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `node --check`, `bash -n`) y limpieza.
 - [x] 6. Hacer que las barras superior (cabecera/ribbon) e inferior (estado) cambien de color con cada tema, incluidos los temas claros y de alto contraste, con pruebas de contraste.
+
+## Contexto de paneles y pestañas
+
+- [x] 1. Ocultar los paneles laterales del laboratorio en Recursos, Ajustes y Plugins; mostrar pestañas contextuales propias en el ribbon y en la barra de documentos de las vistas temporales, con ribbon contextual para Ajustes y Plugins y documentación/tests actualizados.

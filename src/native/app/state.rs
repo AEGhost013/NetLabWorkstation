@@ -58,6 +58,24 @@ impl View {
         has_lab || matches!(self, View::Welcome | View::Resources)
     }
 
+    /// `true` en las vistas que usan el espacio de trabajo del laboratorio y,
+    /// por tanto, sus paneles laterales (explorador e inspector).
+    pub(in crate::native) fn uses_lab_workspace(self) -> bool {
+        matches!(self, View::Topology | View::Machines | View::Network)
+    }
+
+    /// `true` en las vistas con ribbon contextual propio que sustituye a las
+    /// pestañas del laboratorio.
+    pub(in crate::native) fn has_contextual_ribbon(self) -> bool {
+        matches!(self, View::Resources | View::Settings | View::Plugins)
+    }
+
+    /// `true` en las vistas temporales abiertas desde herramientas, que
+    /// muestran solo su pestaña de documento y el botón de volver.
+    pub(in crate::native) fn is_temporary(self) -> bool {
+        matches!(self, View::Settings | View::Plugins)
+    }
+
     /// Vista de documento a partir de su número de atajo `Ctrl+1..5`.
     pub(in crate::native) fn from_document_number(number: usize) -> Option<Self> {
         Self::DOCUMENTS.get(number.checked_sub(1)?).copied()
@@ -811,6 +829,35 @@ mod tests {
             DrawerTab::ALL.map(DrawerTab::label),
             ["Terminal", "Auditoría", "Bajo el capó"]
         );
+    }
+
+    #[test]
+    fn vistas_adaptan_paneles_y_ribbon_al_contexto() {
+        use super::View;
+        for view in [View::Topology, View::Machines, View::Network] {
+            assert!(
+                view.uses_lab_workspace(),
+                "{view:?} debe usar paneles del lab"
+            );
+            assert!(
+                !view.has_contextual_ribbon(),
+                "{view:?} usa el ribbon del lab"
+            );
+        }
+        for view in [View::Resources, View::Settings, View::Plugins] {
+            assert!(
+                !view.uses_lab_workspace(),
+                "{view:?} no debe mostrar paneles del lab"
+            );
+            assert!(
+                view.has_contextual_ribbon(),
+                "{view:?} debe mostrar ribbon contextual"
+            );
+        }
+        assert!(!View::Welcome.uses_lab_workspace());
+        assert!(!View::Welcome.has_contextual_ribbon());
+        assert!(View::Settings.is_temporary() && View::Plugins.is_temporary());
+        assert!(!View::Resources.is_temporary());
     }
 
     #[test]
