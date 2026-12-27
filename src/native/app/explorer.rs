@@ -61,15 +61,15 @@ impl NativeApp {
                         } else {
                             &node.status
                         };
-                        let custom_color = parse_node_color(&node.color);
-                        let color = if let Some(color) = custom_color {
+                        let visual = NodeVisual::from_node(node);
+                        let color = if let Some(color) = visual.custom_color {
                             color
                         } else if running || status.eq_ignore_ascii_case("up") {
                             RUNNING_COLOR
                         } else {
                             MUTED
                         };
-                        let icon = resolved_node_icon(node);
+                        let icon = visual.glyph(node.kind);
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(icon).color(color));
                             if ui

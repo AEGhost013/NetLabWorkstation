@@ -57,101 +57,168 @@ pub(in crate::native) fn backend_label(backend: NodeBackend) -> &'static str {
     }
 }
 
-/// Opción del catálogo de iconos para personalizar nodos lógicos.
-pub(in crate::native) struct NodeIconChoice {
-    pub key: &'static str,
-    pub label: &'static str,
-    pub glyph: &'static str,
+/// Icono del catálogo para personalizar nodos lógicos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::native) enum NodeIcon {
+    Desktop,
+    Laptop,
+    Server,
+    Router,
+    Switch,
+    Internet,
+    Wifi,
+    Firewall,
+    Database,
+    Printer,
+    Mobile,
+    Terminal,
 }
 
-/// Catálogo de iconos seleccionables (claves compartidas con el validador).
-pub(in crate::native) const NODE_ICON_CHOICES: &[NodeIconChoice] = &[
-    NodeIconChoice {
-        key: "desktop",
-        label: "Equipo",
-        glyph: egui_phosphor::regular::DESKTOP,
-    },
-    NodeIconChoice {
-        key: "laptop",
-        label: "Portátil",
-        glyph: egui_phosphor::regular::LAPTOP,
-    },
-    NodeIconChoice {
-        key: "server",
-        label: "Servidor",
-        glyph: egui_phosphor::regular::HARD_DRIVES,
-    },
-    NodeIconChoice {
-        key: "router",
-        label: "Router",
-        glyph: egui_phosphor::regular::SHARE_NETWORK,
-    },
-    NodeIconChoice {
-        key: "switch",
-        label: "Switch",
-        glyph: egui_phosphor::regular::BRIDGE,
-    },
-    NodeIconChoice {
-        key: "internet",
-        label: "Internet",
-        glyph: egui_phosphor::regular::CLOUD,
-    },
-    NodeIconChoice {
-        key: "wifi",
-        label: "Wi-Fi",
-        glyph: egui_phosphor::regular::WIFI_HIGH,
-    },
-    NodeIconChoice {
-        key: "firewall",
-        label: "Cortafuegos",
-        glyph: egui_phosphor::regular::SHIELD_CHECK,
-    },
-    NodeIconChoice {
-        key: "database",
-        label: "Base de datos",
-        glyph: egui_phosphor::regular::DATABASE,
-    },
-    NodeIconChoice {
-        key: "printer",
-        label: "Impresora",
-        glyph: egui_phosphor::regular::PRINTER,
-    },
-    NodeIconChoice {
-        key: "mobile",
-        label: "Móvil",
-        glyph: egui_phosphor::regular::DEVICE_MOBILE,
-    },
-    NodeIconChoice {
-        key: "terminal",
-        label: "Terminal",
-        glyph: egui_phosphor::regular::TERMINAL_WINDOW,
-    },
-];
+impl NodeIcon {
+    /// Todas las opciones en el orden del catálogo compartido con el backend.
+    pub(in crate::native) const ALL: [NodeIcon; 12] = [
+        NodeIcon::Desktop,
+        NodeIcon::Laptop,
+        NodeIcon::Server,
+        NodeIcon::Router,
+        NodeIcon::Switch,
+        NodeIcon::Internet,
+        NodeIcon::Wifi,
+        NodeIcon::Firewall,
+        NodeIcon::Database,
+        NodeIcon::Printer,
+        NodeIcon::Mobile,
+        NodeIcon::Terminal,
+    ];
 
-/// Paleta de atajos de color para el editor de apariencia de nodos.
+    /// Clave estable compartida con `validate::NODE_ICONS`.
+    pub(in crate::native) fn key(self) -> &'static str {
+        match self {
+            NodeIcon::Desktop => "desktop",
+            NodeIcon::Laptop => "laptop",
+            NodeIcon::Server => "server",
+            NodeIcon::Router => "router",
+            NodeIcon::Switch => "switch",
+            NodeIcon::Internet => "internet",
+            NodeIcon::Wifi => "wifi",
+            NodeIcon::Firewall => "firewall",
+            NodeIcon::Database => "database",
+            NodeIcon::Printer => "printer",
+            NodeIcon::Mobile => "mobile",
+            NodeIcon::Terminal => "terminal",
+        }
+    }
+
+    /// Etiqueta breve en español para tooltips y menús.
+    pub(in crate::native) fn label(self) -> &'static str {
+        match self {
+            NodeIcon::Desktop => "PC",
+            NodeIcon::Laptop => "Portátil",
+            NodeIcon::Server => "Servidor",
+            NodeIcon::Router => "Router",
+            NodeIcon::Switch => "Switch",
+            NodeIcon::Internet => "Internet",
+            NodeIcon::Wifi => "Wi-Fi",
+            NodeIcon::Firewall => "Cortafuegos",
+            NodeIcon::Database => "Base de datos",
+            NodeIcon::Printer => "Impresora",
+            NodeIcon::Mobile => "Móvil",
+            NodeIcon::Terminal => "Terminal",
+        }
+    }
+
+    /// Glifo Phosphor correspondiente.
+    pub(in crate::native) fn glyph(self) -> &'static str {
+        match self {
+            NodeIcon::Desktop => egui_phosphor::regular::DESKTOP,
+            NodeIcon::Laptop => egui_phosphor::regular::LAPTOP,
+            NodeIcon::Server => egui_phosphor::regular::HARD_DRIVES,
+            NodeIcon::Router => egui_phosphor::regular::SHARE_NETWORK,
+            NodeIcon::Switch => egui_phosphor::regular::BRIDGE,
+            NodeIcon::Internet => egui_phosphor::regular::CLOUD,
+            NodeIcon::Wifi => egui_phosphor::regular::WIFI_HIGH,
+            NodeIcon::Firewall => egui_phosphor::regular::SHIELD_CHECK,
+            NodeIcon::Database => egui_phosphor::regular::DATABASE,
+            NodeIcon::Printer => egui_phosphor::regular::PRINTER,
+            NodeIcon::Mobile => egui_phosphor::regular::DEVICE_MOBILE,
+            NodeIcon::Terminal => egui_phosphor::regular::TERMINAL_WINDOW,
+        }
+    }
+
+    /// Busca una opción por su clave; ignora espacios y mayúsculas.
+    pub(in crate::native) fn from_key(raw: &str) -> Option<Self> {
+        let key = raw.trim();
+        if key.is_empty() {
+            return None;
+        }
+        Self::ALL
+            .into_iter()
+            .find(|icon| icon.key().eq_ignore_ascii_case(key))
+    }
+}
+
+/// Modelo visual resuelto de un nodo lógico.
+///
+/// Los campos opcionales son `None` cuando el nodo usa la apariencia
+/// predeterminada de su [`NodeKind`]; si están presentes, el lienzo, el
+/// explorador y el inspector los aplican al instante.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::native) struct NodeVisual {
+    pub custom_color: Option<Color32>,
+    pub custom_icon: Option<NodeIcon>,
+}
+
+impl NodeVisual {
+    /// Construye el modelo visual a partir de los campos persistidos del nodo.
+    pub(in crate::native) fn from_node(node: &LogicalNode) -> Self {
+        Self {
+            custom_color: parse_node_color(&node.color),
+            custom_icon: NodeIcon::from_key(&node.icon),
+        }
+    }
+
+    /// Color de acento efectivo del nodo.
+    pub(in crate::native) fn resolved_color(self, kind: NodeKind) -> Color32 {
+        self.custom_color
+            .unwrap_or_else(|| default_node_color(kind))
+    }
+
+    /// Icono efectivo del nodo.
+    pub(in crate::native) fn resolved_icon(self, kind: NodeKind) -> NodeIcon {
+        self.custom_icon
+            .unwrap_or_else(|| default_node_icon_choice(kind))
+    }
+
+    /// Glifo Phosphor del icono efectivo del nodo.
+    pub(in crate::native) fn glyph(self, kind: NodeKind) -> &'static str {
+        self.resolved_icon(kind).glyph()
+    }
+}
+
+/// Paleta compacta de atajos de color para el editor de apariencia de nodos.
 pub(in crate::native) const NODE_COLOR_PRESETS: &[(&str, &str)] = &[
     ("#60A5FA", "Azul"),
-    ("#38BDF8", "Cielo"),
     ("#22C55E", "Verde"),
-    ("#14B8A6", "Turquesa"),
-    ("#EAB308", "Amarillo"),
     ("#F59E0B", "Ámbar"),
-    ("#F97316", "Naranja"),
+    ("#A855F7", "Violeta"),
     ("#EF4444", "Rojo"),
-    ("#EC4899", "Rosa"),
-    ("#A855F7", "Morado"),
+    ("#22D3EE", "Cian"),
     ("#94A3B8", "Gris"),
 ];
 
-/// Icono predeterminado según el tipo de nodo.
-pub(in crate::native) fn default_node_icon(kind: NodeKind) -> &'static str {
-    use egui_phosphor::regular::{BRIDGE, CLOUD, DESKTOP, SHARE_NETWORK};
+/// Icono predeterminado (opción del catálogo) según el tipo de nodo.
+pub(in crate::native) fn default_node_icon_choice(kind: NodeKind) -> NodeIcon {
     match kind {
-        NodeKind::Equipment => DESKTOP,
-        NodeKind::Router => SHARE_NETWORK,
-        NodeKind::Switch => BRIDGE,
-        NodeKind::Internet => CLOUD,
+        NodeKind::Equipment => NodeIcon::Desktop,
+        NodeKind::Router => NodeIcon::Router,
+        NodeKind::Switch => NodeIcon::Switch,
+        NodeKind::Internet => NodeIcon::Internet,
     }
+}
+
+/// Glifo del icono predeterminado según el tipo de nodo.
+pub(in crate::native) fn default_node_icon(kind: NodeKind) -> &'static str {
+    default_node_icon_choice(kind).glyph()
 }
 
 /// Color de acento predeterminado según el tipo de nodo.
@@ -179,21 +246,6 @@ pub(in crate::native) fn parse_node_color(raw: &str) -> Option<Color32> {
 /// Formatea un color como `#RRGGBB`.
 pub(in crate::native) fn format_node_color(color: Color32) -> String {
     format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b())
-}
-
-/// Glifo del icono de un nodo, respetando el icono personalizado si es válido.
-pub(in crate::native) fn resolved_node_icon(node: &LogicalNode) -> &'static str {
-    let key = node.icon.trim();
-    NODE_ICON_CHOICES
-        .iter()
-        .find(|choice| choice.key == key)
-        .map(|choice| choice.glyph)
-        .unwrap_or_else(|| default_node_icon(node.kind))
-}
-
-/// Color de acento de un nodo, respetando el color personalizado si es válido.
-pub(in crate::native) fn resolved_node_color(node: &LogicalNode) -> Color32 {
-    parse_node_color(&node.color).unwrap_or_else(|| default_node_color(node.kind))
 }
 
 pub(in crate::native) fn base_name(path: &str) -> String {
@@ -319,10 +371,15 @@ mod tests {
     fn iconos_y_colores_de_nodo_se_resuelven_con_respaldo() {
         use crate::validate::NODE_ICONS;
         for key in NODE_ICONS {
-            assert!(
-                NODE_ICON_CHOICES.iter().any(|choice| choice.key == key),
+            assert_eq!(
+                NodeIcon::from_key(key).map(NodeIcon::key),
+                Some(key),
                 "falta el icono {key} en el catálogo nativo"
             );
+        }
+        for icon in NodeIcon::ALL {
+            assert!(!icon.label().is_empty());
+            assert!(!icon.glyph().is_empty());
         }
         assert_eq!(
             parse_node_color("#22C55E"),
@@ -347,29 +404,41 @@ mod tests {
             status: String::new(),
             error: None,
         };
+        let visual = NodeVisual::from_node(&node);
         assert_eq!(
-            resolved_node_color(&node),
+            visual.resolved_color(NodeKind::Router),
             default_node_color(NodeKind::Router)
         );
         assert_eq!(
-            resolved_node_icon(&node),
+            visual.glyph(NodeKind::Router),
             default_node_icon(NodeKind::Router)
         );
         node.color = "#22c55e".into();
         node.icon = "firewall".into();
-        assert_eq!(resolved_node_color(&node), Color32::from_rgb(34, 197, 94));
+        let visual = NodeVisual::from_node(&node);
         assert_eq!(
-            resolved_node_icon(&node),
+            visual.resolved_color(NodeKind::Router),
+            Color32::from_rgb(34, 197, 94)
+        );
+        assert_eq!(
+            visual.glyph(NodeKind::Router),
             egui_phosphor::regular::SHIELD_CHECK
         );
+        let visual = NodeVisual::from_node(&node);
+        assert_eq!(visual.custom_color, Some(Color32::from_rgb(34, 197, 94)));
+        assert_eq!(visual.custom_icon, Some(NodeIcon::Firewall));
+        assert_eq!(visual.resolved_icon(NodeKind::Router), NodeIcon::Firewall);
         node.color = "#invalido".into();
         node.icon = "desconocido".into();
+        let visual = NodeVisual::from_node(&node);
+        assert_eq!(visual.custom_color, None);
+        assert_eq!(visual.custom_icon, None);
         assert_eq!(
-            resolved_node_color(&node),
+            visual.resolved_color(NodeKind::Router),
             default_node_color(NodeKind::Router)
         );
         assert_eq!(
-            resolved_node_icon(&node),
+            visual.glyph(NodeKind::Router),
             default_node_icon(NodeKind::Router)
         );
     }

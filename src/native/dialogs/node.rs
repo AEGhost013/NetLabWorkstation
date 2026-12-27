@@ -475,10 +475,8 @@ fn appearance_editor(
             }
         });
         let preview_color = parse_node_color(color).unwrap_or(default_color);
-        let preview_glyph = NODE_ICON_CHOICES
-            .iter()
-            .find(|choice| choice.key == icon.trim())
-            .map(|choice| choice.glyph)
+        let preview_glyph = NodeIcon::from_key(icon)
+            .map(NodeIcon::glyph)
             .unwrap_or(default_glyph);
         ui.horizontal(|ui| {
             ui.label("Icono");
@@ -497,13 +495,13 @@ fn appearance_editor(
             {
                 icon.clear();
             }
-            for choice in NODE_ICON_CHOICES {
-                let selected = icon.trim() == choice.key;
+            for choice in NodeIcon::ALL {
+                let selected = icon.trim() == choice.key();
                 if ui
-                    .selectable_label(selected, format!("{} {}", choice.glyph, choice.label))
+                    .selectable_label(selected, format!("{} {}", choice.glyph(), choice.label()))
                     .clicked()
                 {
-                    *icon = choice.key.to_string();
+                    *icon = choice.key().to_string();
                 }
             }
         });

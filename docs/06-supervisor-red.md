@@ -160,6 +160,9 @@ su laboratorio.
   (catálogo de claves en `validate::NODE_ICONS`); vacío usa el predeterminado del
   tipo. Se cambia con `Request::SetNodeAppearance` / `POST .../appearance`, se
   valida en el supervisor y se conserva al guardar, exportar e importar.
+- El **nombre visible** del nodo se edita con `Request::RenameNode` /
+  `POST .../rename`; se valida con `validate_logical_name`, no admite duplicados
+  y no renombra la primitiva de backend (VM, bridge o router).
 
 ### Cables
 

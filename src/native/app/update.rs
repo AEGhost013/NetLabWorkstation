@@ -28,6 +28,7 @@ impl NativeApp {
         self.selected_cable = None;
         self.port_pick = None;
         self.node_appearance = None;
+        self.node_rename = None;
         self.topo_zoom = 1.0;
         self.topo_pan = egui::Vec2::ZERO;
         self.drag_node = None;
@@ -102,6 +103,7 @@ impl NativeApp {
                         if let Some(sel) = &self.selected_node {
                             if !state.logical.nodes.iter().any(|n| &n.id == sel) {
                                 self.selected_node = None;
+                                self.node_rename = None;
                             }
                         }
                         if let Some(sel) = &self.selected_cable {
@@ -161,8 +163,15 @@ impl NativeApp {
                         label.as_str(),
                         "Iniciar todas las VMs" | "Detener todas las VMs"
                     );
-                    self.toast(format!("{label}: {err}"), true);
-                    if batch_vm_action {
+                    self.toast(
+                        if label.is_empty() {
+                            err.clone()
+                        } else {
+                            format!("{label}: {err}")
+                        },
+                        true,
+                    );
+                    if batch_vm_action || label.is_empty() {
                         self.refresh_state();
                     }
                 }

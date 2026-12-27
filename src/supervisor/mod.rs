@@ -301,6 +301,10 @@ fn dispatch(s: &mut Sup, req: Request) -> (String, Result<Value>, bool) {
             let action = format!("node-appearance:{node}");
             (action, s.set_node_appearance(&node, &color, &icon), false)
         }
+        Request::RenameNode { node, name } => {
+            let action = format!("node-rename:{node}");
+            (action, s.rename_node(&node, &name), false)
+        }
         Request::ConnectCable { a, b } => {
             let action = format!("cable:{}:{}<->{}:{}", a.node, a.port, b.node, b.port);
             (action, s.connect_cable(a, b), false)

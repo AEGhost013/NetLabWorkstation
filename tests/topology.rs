@@ -53,6 +53,27 @@ fn lab_topology_lifecycle() {
                 .any(|n| n["id"] == "br:sw1" && n["color"] == "#22C55E" && n["icon"] == "firewall")
         })
     });
+    // Renombrar nodo lógico con validación y persistencia.
+    let (status, invalid) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/nodes/br%3Asw1/rename"),
+        Some(json!({ "name": "   " })),
+    );
+    assert_eq!(status, 400, "nombre vacío: {invalid}");
+    let (status, renamed) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/nodes/br%3Asw1/rename"),
+        Some(json!({ "name": "sw-renombrado" })),
+    );
+    assert_eq!(status, 200, "renombrar nodo: {renamed}");
+    assert_eq!(renamed["name"], "sw-renombrado");
+    server.wait_lab(&id, "nombre del nodo", |s| {
+        s["logical"]["nodes"].as_array().is_some_and(|nodes| {
+            nodes
+                .iter()
+                .any(|n| n["id"] == "br:sw1" && n["name"] == "sw-renombrado")
+        })
+    });
     let (status, _) = server.api(
         "POST",
         &format!("/api/labs/{id}/links"),

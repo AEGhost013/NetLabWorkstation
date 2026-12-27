@@ -27,6 +27,7 @@ control del supervisor:
 | `create_node` | `spec: NodeCreateRequest` | Crear nodo lógico y primitiva |
 | `delete_node` | `id` | Borrar nodo, cables y primitiva |
 | `set_node_appearance` | `node`, `color`, `icon` | Cambiar color e icono del nodo lógico |
+| `rename_node` | `node`, `name` | Cambiar el nombre visible del nodo lógico |
 | `connect_cable` | `a`, `b: CableEndpoint` | Crear cable y primitivas |
 | `disconnect_cable` | `id` | Eliminar cable y primitivas |
 | `set_positions` | `view`, `positions` | Guardar layout de vista |
