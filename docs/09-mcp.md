@@ -86,7 +86,8 @@ Todas las que operan sobre un laboratorio reciben `lab_id`.
 
 | Herramienta | Argumentos | Uso |
 |---|---|---|
-| `netlab_add_vm` | `lab_id`, `name`, `memory_mb?`, `cpus?`, `disk_gb?`, `iso?`, `disk_image?`, `offline?`, `bridge?`, `mac?`, `nics?`, `cloud_init?` | Crea VM QEMU/KVM |
+| `netlab_add_vm` | `lab_id`, `name`, `memory_mb?`, `cpus?`, `disk_gb?`, `iso?`, `disk_image?`, `offline?`, `bridge?`, `mac?`, `nics?`, `cloud_init?`, `shared_folders?` | Crea VM QEMU/KVM |
+| `netlab_set_vm_shared_folders` | `lab_id`, `name`, `folders: {name, path, read_only?}[]` | Reemplaza carpetas compartidas virtio-9p (solo lectura por defecto; si está encendida se aplica al reiniciar) |
 | `netlab_delete_vm` | `lab_id`, `name`, `keep_disk?` | **Destructiva**: elimina VM |
 | `netlab_start_vm` | `lab_id`, `name` | Arranca VM |
 | `netlab_stop_vm` | `lab_id`, `name`, `force?` | Detiene VM (ordenado por defecto) |

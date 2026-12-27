@@ -152,8 +152,30 @@ impl VmRuntime {
             vnc: running && self.vnc_sock.exists(),
             role: self.spec.role.clone(),
             subtype: self.spec.subtype.clone(),
+            shared_folders: self.spec.shared_folders.clone(),
         }
     }
+}
+
+/// Argumentos de QEMU (`-virtfs ...`) para compartir carpetas del host con la
+/// VM mediante virtio-9p. Las comas de la ruta se duplican para el parser de
+/// opciones de QEMU; `security_model=none` evita depender de xattrs y
+/// `readonly=on` protege las carpetas marcadas como solo lectura.
+pub(super) fn shared_folder_args(folders: &[SharedFolder]) -> Vec<String> {
+    let mut args = Vec::new();
+    for folder in folders {
+        let path = folder.path.replace(',', ",,");
+        let mut opt = format!(
+            "local,path={path},mount_tag={},security_model=none",
+            shared_mount_tag(&folder.name)
+        );
+        if folder.read_only {
+            opt.push_str(",readonly=on");
+        }
+        args.push("-virtfs".to_string());
+        args.push(opt);
+    }
+    args
 }
 
 /* ---------------- lanzador persistente de QEMU ---------------- */
@@ -800,5 +822,38 @@ pub(super) fn serial_term_accept(listener: UnixListener, inner: Arc<Mutex<HubInn
             let mut g = lock_hub(&inner_r);
             g.clients.retain(|(cid, _)| *cid != id);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn argumentos_virtfs_por_carpeta_compartida() {
+        let folders = vec![
+            SharedFolder {
+                name: "docs".into(),
+                path: "/tmp/mis,docs".into(),
+                read_only: true,
+            },
+            SharedFolder {
+                name: "salida".into(),
+                path: "/tmp/salida".into(),
+                read_only: false,
+            },
+        ];
+        let args = shared_folder_args(&folders);
+        assert_eq!(
+            args,
+            vec![
+                "-virtfs".to_string(),
+                "local,path=/tmp/mis,,docs,mount_tag=netlab_docs,security_model=none,readonly=on"
+                    .to_string(),
+                "-virtfs".to_string(),
+                "local,path=/tmp/salida,mount_tag=netlab_salida,security_model=none".to_string(),
+            ]
+        );
+        assert!(shared_folder_args(&[]).is_empty());
     }
 }

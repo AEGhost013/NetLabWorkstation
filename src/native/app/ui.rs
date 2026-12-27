@@ -192,6 +192,22 @@ impl NativeApp {
         self.vm_form_error = None;
         self.show_vm_form = true;
         self.spawn_task(|client| Msg::Isos(client.isos()));
+        if self.resource_tree.is_empty() {
+            self.spawn_task(|client| Msg::ResourceTree(client.resource_tree()));
+        }
+    }
+
+    /// Abre el editor de carpetas compartidas de una VM existente.
+    pub(in crate::native) fn open_shared_folders(&mut self, vm_name: &str) {
+        let folders = self
+            .lab_state
+            .as_ref()
+            .and_then(|lab| lab.vms.iter().find(|vm| vm.name == vm_name))
+            .map(|vm| vm.shared_folders.clone())
+            .unwrap_or_default();
+        self.shared_edit_vm = Some(vm_name.to_string());
+        self.shared_edit_folders = folders;
+        self.spawn_task(|client| Msg::ResourceTree(client.resource_tree()));
     }
 
     pub(in crate::native) fn open_node_form(&mut self) {

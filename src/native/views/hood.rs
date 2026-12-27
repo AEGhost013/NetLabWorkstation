@@ -966,6 +966,9 @@ impl NativeApp {
             {
                 self.open_iso_editor(&vm.name, vm.iso.as_deref());
             }
+            if ui.button("Carpetas compartidas").clicked() {
+                self.open_shared_folders(&vm.name);
+            }
             if ui.button("Eliminar").clicked() {
                 if let Some(lab_id) = self.current_lab.clone() {
                     self.confirm_action(ConfirmAction::DeleteVm {
@@ -1287,6 +1290,7 @@ mod tests {
             vnc: true,
             role: String::new(),
             subtype: String::new(),
+            shared_folders: Vec::new(),
         }
     }
 

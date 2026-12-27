@@ -13,6 +13,41 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// Valida y canonicaliza las carpetas compartidas de una VM: nombre seguro y
+/// único, ruta existente que sea un directorio y como máximo
+/// [`MAX_SHARED_FOLDERS`] entradas.
+fn normalize_shared_folders(folders: Vec<SharedFolder>) -> Result<Vec<SharedFolder>> {
+    if folders.len() > MAX_SHARED_FOLDERS {
+        bail!("máximo {MAX_SHARED_FOLDERS} carpetas compartidas por VM");
+    }
+    let mut out = Vec::with_capacity(folders.len());
+    let mut names = HashSet::new();
+    for folder in folders {
+        let name = folder.name.trim().to_string();
+        validate_shared_folder_name(&name)?;
+        if !names.insert(name.clone()) {
+            bail!("carpeta compartida duplicada: {name}");
+        }
+        let raw_path = folder.path.trim();
+        if raw_path.is_empty() {
+            bail!("la carpeta compartida {name} no tiene ruta");
+        }
+        let path = Path::new(raw_path);
+        if !path.is_dir() {
+            bail!("la carpeta compartida {name} no existe o no es un directorio: {raw_path}");
+        }
+        let canon = path
+            .canonicalize()
+            .with_context(|| format!("resolviendo carpeta compartida {raw_path}"))?;
+        out.push(SharedFolder {
+            name,
+            path: canon.to_string_lossy().to_string(),
+            read_only: folder.read_only,
+        });
+    }
+    Ok(out)
+}
+
 impl Sup {
     /// Valida y registra una VM: normaliza NICs/MACs, crea el disco qcow2 y el
     /// seed de cloud-init si procede, pero no la arranca.
@@ -39,6 +74,7 @@ impl Sup {
         if normalized.subtype.trim().is_empty() {
             normalized.subtype = "pc".into();
         }
+        normalized.shared_folders = normalize_shared_folders(normalized.shared_folders)?;
         if normalized.offline {
             // VM aislada: sin NICs ni taps; QEMU arranca con `-nic none`.
             normalized.nics.clear();
@@ -238,6 +274,7 @@ impl Sup {
         if !rt.disk.exists() {
             bail!("falta el disco de la VM: {}", rt.disk.display());
         }
+        rt.spec.shared_folders = normalize_shared_folders(rt.spec.shared_folders.clone())?;
 
         // Recreamos los taps para evitar restos de ejecuciones anteriores.
         let taps: Vec<String> = rt.nics.iter().map(|n| n.tap.clone()).collect();
@@ -307,6 +344,7 @@ impl Sup {
                     rt.disk.display()
                 ),
             ]);
+        cmd.args(shared_folder_args(&rt.spec.shared_folders));
 
         for (i, nic) in rt.nics.iter().enumerate() {
             cmd.args([
@@ -488,6 +526,28 @@ impl Sup {
         };
         rt.spec.iso = iso;
         Ok(json!({ "name": name, "iso": rt.spec.iso }))
+    }
+
+    /// Reemplaza las carpetas compartidas de una VM. No requiere detenerla:
+    /// si está encendida, el cambio se aplica en el siguiente arranque
+    /// (virtio-9p no admite añadir/quitar dispositivos en caliente).
+    pub(super) fn set_vm_shared_folders(
+        &mut self,
+        name: &str,
+        folders: Vec<SharedFolder>,
+    ) -> Result<Value> {
+        let folders = normalize_shared_folders(folders)?;
+        let rt = self
+            .vms
+            .get_mut(name)
+            .ok_or_else(|| anyhow!("la VM {name} no existe"))?;
+        let running = rt.is_running();
+        rt.spec.shared_folders = folders;
+        Ok(json!({
+            "name": name,
+            "shared_folders": rt.spec.shared_folders,
+            "restart_required": running,
+        }))
     }
 
     /* ---------------- instantáneas (QMP / qemu-img) ---------------- */
