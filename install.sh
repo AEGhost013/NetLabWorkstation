@@ -147,6 +147,61 @@ check_dependencies() {
   fi
 }
 
+# Algunos usuarios tienen una copia antigua en ~/.local/bin o ~/bin, que suele
+# ir antes que /usr/local/bin en PATH y tapa la versión instalada. Si es un
+# binario de NetLab Workstation, se sustituye por un enlace a la instalada para
+# que futuras actualizaciones se reflejen solas; si es otro archivo, se avisa.
+refresh_user_command_copies() {
+  local user="${SUDO_USER:-}" passwd_home group cand tmp target
+  [[ -n "$user" && "$user" != "root" ]] || return 0
+  id "$user" >/dev/null 2>&1 || return 0
+  passwd_home="$(getent passwd "$user" | cut -d: -f6)"
+  group="$(id -gn "$user")"
+  [[ -n "$passwd_home" && "$passwd_home" != "/" ]] || return 0
+  for cand in "$passwd_home/.local/bin/netlab-workstation" "$passwd_home/bin/netlab-workstation"; do
+    [[ -e "$cand" || -L "$cand" ]] || continue
+    if [[ "$cand" -ef "$BIN_DST" ]]; then
+      continue
+    fi
+    if [[ -L "$cand" ]]; then
+      target="$(readlink -f "$cand" 2>/dev/null || true)"
+      if [[ "$target" != "$BIN_DST" ]]; then
+        echo "Aviso: $cand es un enlace a ${target:-otro destino} y puede tapar $BIN_DST." >&2
+      fi
+      continue
+    fi
+    if [[ -f "$cand" && -x "$cand" ]] && grep -aqm1 "NetLab Workstation" "$cand" 2>/dev/null; then
+      tmp="${cand}.new.$$"
+      TMP_FILES+=("$tmp")
+      rm -f -- "$tmp"
+      ln -s "$BIN_DST" "$tmp"
+      chown -h "$user:$group" "$tmp"
+      mv -T -f -- "$tmp" "$cand"
+      echo "Copia local $cand actualizada como enlace a $BIN_DST."
+    else
+      echo "Aviso: existe $cand y puede tapar la versión instalada en $BIN_DST; actualízala o elimínala." >&2
+    fi
+  done
+}
+
+# Elimina solo los enlaces creados por refresh_user_command_copies; nunca borra
+# copias o scripts propios del usuario que no apunten a BIN_DST.
+remove_user_command_copies() {
+  local user="${SUDO_USER:-}" passwd_home cand target bin_real
+  [[ -n "$user" && "$user" != "root" ]] || return 0
+  id "$user" >/dev/null 2>&1 || return 0
+  passwd_home="$(getent passwd "$user" | cut -d: -f6)"
+  [[ -n "$passwd_home" && "$passwd_home" != "/" ]] || return 0
+  bin_real="$(readlink -f "$BIN_DST" 2>/dev/null || printf '%s' "$BIN_DST")"
+  for cand in "$passwd_home/.local/bin/netlab-workstation" "$passwd_home/bin/netlab-workstation"; do
+    [[ -L "$cand" ]] || continue
+    target="$(readlink -f "$cand" 2>/dev/null || true)"
+    if [[ "$target" == "$bin_real" || "$target" == "$BIN_DST" ]]; then
+      rm -f -- "$cand"
+    fi
+  done
+}
+
 # Desinstalación: elimina todos los artefactos de ambos modos y conserva los
 # datos de los laboratorios.
 if [[ "$ACTION" == desinstalar ]]; then
@@ -171,6 +226,7 @@ if [[ "$ACTION" == desinstalar ]]; then
   if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload || true
   fi
+  remove_user_command_copies
   rm -f "$BIN_DST"
   resolve_service_user
   if id "$USER_NAME" >/dev/null 2>&1; then
@@ -399,6 +455,7 @@ EOF
 # --- Instalación común -----------------------------------------------------
 
 install_binary
+refresh_user_command_copies
 install_network_modules
 add_dumpcap_group "${SUDO_USER:-}"
 
