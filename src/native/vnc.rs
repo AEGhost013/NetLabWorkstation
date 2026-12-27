@@ -587,9 +587,9 @@ pub(in crate::native) fn draw_vnc_session(ui: &mut egui::Ui, vnc: &mut VncSessio
                 "○ cerrada"
             })
             .color(if alive {
-                crate::native::app::OK_COLOR
+                crate::native::app::palette().accent
             } else {
-                crate::native::app::MUTED
+                crate::native::app::palette().muted
             }),
         );
         if ui.small_button("Cerrar VNC").clicked() {
@@ -639,11 +639,12 @@ pub(in crate::native) fn draw_vnc_session(ui: &mut egui::Ui, vnc: &mut VncSessio
         }
     }
     if let Some(err) = ferr {
-        ui.label(egui::RichText::new(err).color(crate::native::app::ERR_COLOR));
+        ui.label(egui::RichText::new(err).color(crate::native::app::palette().err));
     }
     let Some(tex) = &vnc.texture else {
         ui.label(
-            egui::RichText::new("Conectando con la pantalla VNC…").color(crate::native::app::MUTED),
+            egui::RichText::new("Conectando con la pantalla VNC…")
+                .color(crate::native::app::palette().muted),
         );
         return false;
     };
@@ -725,7 +726,7 @@ pub(in crate::native) fn draw_vnc_session(ui: &mut egui::Ui, vnc: &mut VncSessio
     if !response.has_focus() {
         ui.label(
             egui::RichText::new("Haz clic en la pantalla para enviar teclado y ratón.")
-                .color(crate::native::app::MUTED)
+                .color(crate::native::app::palette().muted)
                 .small(),
         );
         return false;

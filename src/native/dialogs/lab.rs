@@ -43,7 +43,7 @@ impl NativeApp {
                     ui.label(
                         egui::RichText::new("Escribe un nombre para poder crear el laboratorio.")
                             .small()
-                            .color(MUTED),
+                            .color(palette().muted),
                     );
                 }
                 let (footer_cancel, footer_submit) = dialog_actions_enabled(

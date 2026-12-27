@@ -58,7 +58,7 @@ impl NativeApp {
             egui::RichText::new("NetLab Workstation")
                 .strong()
                 .size(14.0)
-                .color(HEADER_TEXT),
+                .color(palette().header_text),
         );
         let active_lab = self
             .current_lab
@@ -69,7 +69,7 @@ impl NativeApp {
             ui.label(
                 egui::RichText::new(format!("— {}", shorten_label(&name, 36)))
                     .size(13.0)
-                    .color(HEADER_MUTED),
+                    .color(palette().header_muted),
             );
         }
 
@@ -79,13 +79,17 @@ impl NativeApp {
             show_window_controls(ui, &ctx);
             ui.add_space(SPACE_SM);
             let (text, color) = if self.api_connected {
-                ("Conectado", RUNNING_COLOR)
+                ("Conectado", palette().running)
             } else if self.connection_error.is_some() || !self.labs_inflight {
-                ("Sin conexión", ERR_COLOR)
+                ("Sin conexión", palette().err)
             } else {
-                ("Conectando…", WARN_COLOR)
+                ("Conectando…", palette().warn)
             };
-            ui.label(egui::RichText::new(text).small().color(HEADER_MUTED));
+            ui.label(
+                egui::RichText::new(text)
+                    .small()
+                    .color(palette().header_muted),
+            );
             ui.label(
                 egui::RichText::new(egui_phosphor::regular::PLUG)
                     .small()
@@ -100,9 +104,9 @@ impl NativeApp {
             egui::RichText::new("Archivo")
                 .strong()
                 .size(13.0)
-                .color(HEADER_TEXT),
+                .color(palette().header_text),
         )
-        .fill(HEADER_DARK)
+        .fill(palette().header_dark)
         .stroke(egui::Stroke::NONE)
         .corner_radius(egui::CornerRadius::same(RADIUS_SM));
         MenuButton::from_button(button).ui(ui, |ui| {
@@ -148,6 +152,89 @@ impl NativeApp {
         });
     }
 
+    /// Menú «Ver»: tema de la interfaz, color de acento y visibilidad de paneles.
+    pub(super) fn show_view_menu(&mut self, ui: &mut egui::Ui) {
+        let button = egui::Button::new(
+            egui::RichText::new("Ver")
+                .strong()
+                .size(13.0)
+                .color(palette().header_text),
+        )
+        .fill(palette().header_dark)
+        .stroke(egui::Stroke::NONE)
+        .corner_radius(egui::CornerRadius::same(RADIUS_SM));
+        MenuButton::from_button(button).ui(ui, |ui| {
+            ui.menu_button(format!("{}  Tema", egui_phosphor::regular::PALETTE), |ui| {
+                self.theme_menu_items(ui);
+            });
+            ui.separator();
+            if ui
+                .selectable_label(self.explorer_visible, "Explorador\tCtrl+B")
+                .clicked()
+            {
+                self.explorer_visible = !self.explorer_visible;
+                ui.close();
+            }
+            if ui
+                .selectable_label(self.inspector_visible, "Inspector\tCtrl+I")
+                .clicked()
+            {
+                self.inspector_visible = !self.inspector_visible;
+                ui.close();
+            }
+            if ui
+                .selectable_label(self.bottom_drawer_visible, "Cajón inferior\tCtrl+J")
+                .clicked()
+            {
+                self.bottom_drawer_visible = !self.bottom_drawer_visible;
+                ui.close();
+            }
+            if ui
+                .selectable_label(!self.ribbon_collapsed, "Mostrar ribbon\tCtrl+F1")
+                .clicked()
+            {
+                self.ribbon_collapsed = !self.ribbon_collapsed;
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("Ajustes de apariencia…").clicked() {
+                self.view = View::Settings;
+                ui.close();
+            }
+        });
+    }
+
+    /// Entradas del catálogo de temas (integrados + personalizados) para los
+    /// menús «Ver > Tema» y el selector rápido de la barra de estado.
+    pub(super) fn theme_menu_items(&mut self, ui: &mut egui::Ui) {
+        let catalog = theme_catalog(&self.custom_themes);
+        let current = self.theme_id.clone();
+        let resolved = self.resolved_theme(ui.ctx());
+        for (id, name) in catalog {
+            let selected = id == current;
+            if ui.selectable_label(selected, name).clicked() {
+                let ctx = ui.ctx().clone();
+                self.choose_theme(&id, &ctx);
+                ui.close();
+            }
+        }
+        if resolved.missing {
+            ui.label(
+                egui::RichText::new(format!(
+                    "El tema guardado «{}» no existe; se usa el oscuro.",
+                    current
+                ))
+                .small()
+                .color(palette().err),
+            );
+        }
+        ui.separator();
+        if ui.button("Color de acento en Ajustes…").clicked() {
+            self.view = View::Settings;
+            ui.close();
+        }
+    }
+
     /// Menú «Ventanas» junto a Archivo: abrir consolas/pantallas de todos los
     /// equipos, gestionar ventanas abiertas, modo y disposiciones.
     pub(super) fn show_windows_menu(&mut self, ui: &mut egui::Ui) {
@@ -155,9 +242,9 @@ impl NativeApp {
             egui::RichText::new("Ventanas")
                 .strong()
                 .size(13.0)
-                .color(HEADER_TEXT),
+                .color(palette().header_text),
         )
-        .fill(HEADER_DARK)
+        .fill(palette().header_dark)
         .stroke(egui::Stroke::NONE)
         .corner_radius(egui::CornerRadius::same(RADIUS_SM));
         let ctx = ui.ctx().clone();
@@ -258,7 +345,7 @@ impl NativeApp {
                 ui.label(
                     egui::RichText::new(format!("Ventanas abiertas ({})", open_windows.len()))
                         .small()
-                        .color(MUTED),
+                        .color(palette().muted),
                 );
                 for (key, title, is_vnc) in &open_windows {
                     ui.horizontal(|ui| {
@@ -282,7 +369,11 @@ impl NativeApp {
                 }
             }
             ui.separator();
-            ui.label(egui::RichText::new("Modo de ventana").small().color(MUTED));
+            ui.label(
+                egui::RichText::new("Modo de ventana")
+                    .small()
+                    .color(palette().muted),
+            );
             for option in [WindowMode::Floating, WindowMode::Native] {
                 if ui
                     .selectable_label(mode == option, option.label())
@@ -348,7 +439,7 @@ impl NativeApp {
         let button = egui::Button::new(
             egui::RichText::new(format!("{}  Ayuda", egui_phosphor::regular::QUESTION))
                 .size(12.0)
-                .color(HEADER_TEXT),
+                .color(palette().header_text),
         )
         .frame(false);
         MenuButton::from_button(button).ui(ui, |ui| {

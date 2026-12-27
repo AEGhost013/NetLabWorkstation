@@ -1,7 +1,7 @@
 //! Vista de plugins de integración y ejecuciones.
 
 use crate::native::app::*;
-use eframe::egui::{self, Color32};
+use eframe::egui;
 
 impl NativeApp {
     pub(in crate::native) fn view_plugins(&mut self, ui: &mut egui::Ui) {
@@ -23,7 +23,7 @@ impl NativeApp {
             if let Some(res) = &plugins {
                 ui.label(
                     egui::RichText::new(format!("Directorios: {}", res.dirs.join(" · ")))
-                        .color(MUTED)
+                        .color(palette().muted)
                         .small(),
                 );
                 if res.plugins.is_empty() {
@@ -31,7 +31,7 @@ impl NativeApp {
                         egui::RichText::new(
                             "No se encontraron plugins en los directorios configurados.",
                         )
-                        .color(MUTED),
+                        .color(palette().muted),
                     );
                 }
                 for plugin in &res.plugins {
@@ -39,19 +39,21 @@ impl NativeApp {
                         egui::Frame::group(ui.style()).show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.heading(&plugin.name);
-                                ui.label(egui::RichText::new(&plugin.id).color(MUTED));
+                                ui.label(egui::RichText::new(&plugin.id).color(palette().muted));
                                 if !plugin.version.is_empty() {
                                     ui.label(
                                         egui::RichText::new(format!("v{}", plugin.version))
-                                            .color(MUTED)
+                                            .color(palette().muted)
                                             .small(),
                                     );
                                 }
                                 if plugin.available {
-                                    ui.label(egui::RichText::new("• disponible").color(OK_COLOR));
+                                    ui.label(
+                                        egui::RichText::new("• disponible").color(palette().accent),
+                                    );
                                 } else {
                                     ui.label(
-                                        egui::RichText::new("• no disponible").color(ERR_COLOR),
+                                        egui::RichText::new("• no disponible").color(palette().err),
                                     );
                                 }
                             });
@@ -59,7 +61,7 @@ impl NativeApp {
                                 ui.label(&plugin.description);
                             }
                             for problem in &plugin.problems {
-                                ui.label(egui::RichText::new(problem).color(ERR_COLOR).small());
+                                ui.label(egui::RichText::new(problem).color(palette().err).small());
                             }
                             if !plugin.requirements.is_empty() {
                                 let reqs: Vec<String> = plugin
@@ -79,7 +81,7 @@ impl NativeApp {
                                         reqs.join(" · ")
                                     ))
                                     .small()
-                                    .color(MUTED),
+                                    .color(palette().muted),
                                 );
                             }
                             let mut target = self
@@ -199,14 +201,15 @@ impl NativeApp {
                     });
                 }
             } else {
-                ui.label(egui::RichText::new("Cargando plugins…").color(MUTED));
+                ui.label(egui::RichText::new("Cargando plugins…").color(palette().muted));
             }
 
             ui.separator();
             ui.heading(format!("Ejecuciones ({})", jobs.len()));
             if jobs.is_empty() {
                 ui.label(
-                    egui::RichText::new("Sin ejecuciones para este laboratorio.").color(MUTED),
+                    egui::RichText::new("Sin ejecuciones para este laboratorio.")
+                        .color(palette().muted),
                 );
             }
             for job in &jobs {
@@ -246,19 +249,19 @@ impl NativeApp {
                                 }
                             });
                             if let Some(err) = &job.error {
-                                ui.label(egui::RichText::new(err).color(ERR_COLOR));
+                                ui.label(egui::RichText::new(err).color(palette().err));
                             }
                             if job.truncated {
                                 ui.label(
                                     egui::RichText::new("salida truncada a 64 KiB")
-                                        .color(WARN_COLOR)
+                                        .color(palette().warn)
                                         .small(),
                                 );
                             }
                             if !job.stdout.is_empty() {
                                 ui.strong("stdout");
                                 egui::Frame::group(ui.style())
-                                    .fill(Color32::from_rgb(4, 8, 16))
+                                    .fill(palette().console_bg)
                                     .show(ui, |ui| {
                                         egui::ScrollArea::vertical()
                                             .id_salt(("stdout", &job.id))
@@ -277,7 +280,7 @@ impl NativeApp {
                             if !job.stderr.is_empty() {
                                 ui.strong("stderr");
                                 egui::Frame::group(ui.style())
-                                    .fill(Color32::from_rgb(4, 8, 16))
+                                    .fill(palette().console_bg)
                                     .show(ui, |ui| {
                                         egui::ScrollArea::vertical()
                                             .id_salt(("stderr", &job.id))

@@ -9,7 +9,7 @@
 //! el cajón inferior como en las ventanas flotantes/nativas.
 
 use crate::native::api::{enc, ApiClient};
-use crate::native::app::{DrawerTab, NativeApp, TermCmd, TerminalSession};
+use crate::native::app::{palette, DrawerTab, NativeApp, TermCmd, TerminalSession};
 use crate::native::term_emu::TermEmu;
 use crate::native::window_layout::WindowKind;
 use eframe::egui::{self, Color32};
@@ -18,8 +18,6 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const TERM_BG: Color32 = Color32::from_rgb(4, 8, 16);
-const TERM_FG: Color32 = Color32::from_rgb(220, 225, 235);
 const TERM_FONT_SIZE: f32 = 13.0;
 const CELL_W: f32 = 8.4;
 const CELL_H: f32 = 17.0;
@@ -179,9 +177,9 @@ pub(in crate::native) fn draw_terminal_session(
                 "○ cerrada"
             })
             .color(if alive {
-                crate::native::app::OK_COLOR
+                crate::native::app::palette().accent
             } else {
-                crate::native::app::MUTED
+                crate::native::app::palette().muted
             }),
         );
         if ui.small_button("Limpiar").clicked() {
@@ -198,15 +196,17 @@ pub(in crate::native) fn draw_terminal_session(
     let input_id = ui.make_persistent_id(("terminal-input", &session.title));
     let focus_pending = session.focus_pending.swap(false, Ordering::SeqCst);
     let mut typed: Vec<u8> = Vec::new();
-    egui::Frame::group(ui.style()).fill(TERM_BG).show(ui, |ui| {
-        egui::ScrollArea::both()
-            .id_salt(("terminal-output", &session.title))
-            .max_height(term_height)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                typed = draw_terminal(ui, &session.screen, input_id, focus_pending);
-            });
-    });
+    egui::Frame::group(ui.style())
+        .fill(palette().terminal_bg)
+        .show(ui, |ui| {
+            egui::ScrollArea::both()
+                .id_salt(("terminal-output", &session.title))
+                .max_height(term_height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    typed = draw_terminal(ui, &session.screen, input_id, focus_pending);
+                });
+        });
     if !typed.is_empty() && alive {
         let _ = session
             .input
@@ -244,7 +244,7 @@ pub(in crate::native) fn draw_terminal_session(
                 "Haz clic en la pantalla y escribe o pulsa combinaciones directas \
                  (Ctrl+C/D/L, Ctrl+flechas, Shift+Tab, Alt+tecla…).",
             )
-            .color(crate::native::app::MUTED)
+            .color(crate::native::app::palette().muted)
             .small(),
         );
     });
@@ -254,7 +254,7 @@ pub(in crate::native) fn draw_terminal_session(
     if !alive {
         ui.label(
             egui::RichText::new("La sesión WebSocket está cerrada.")
-                .color(crate::native::app::MUTED)
+                .color(crate::native::app::palette().muted)
                 .small(),
         );
     }
@@ -281,7 +281,7 @@ fn draw_terminal(
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let response = ui.interact(rect, input_id, egui::Sense::click());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 2.0, TERM_BG);
+    painter.rect_filled(rect, 2.0, palette().terminal_bg);
     let origin = rect.min + egui::vec2(4.0, 4.0);
     for row in 0..emu.rows {
         let y = origin.y + row as f32 * CELL_H;
@@ -315,7 +315,7 @@ fn draw_terminal(
             if run.trim().is_empty() {
                 continue;
             }
-            let color = fg.unwrap_or(TERM_FG);
+            let color = fg.unwrap_or_else(|| palette().terminal_fg);
             let color = if bold {
                 Color32::from_rgb(
                     color.r().saturating_add(25),
@@ -345,7 +345,7 @@ fn draw_terminal(
         painter.rect_stroke(
             cursor,
             0.0,
-            egui::Stroke::new(1.5, Color32::from_rgb(140, 200, 255)),
+            egui::Stroke::new(1.5, palette().terminal_cursor),
             egui::StrokeKind::Inside,
         );
     }

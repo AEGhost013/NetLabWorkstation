@@ -20,6 +20,6 @@ use eframe::egui;
 pub(super) fn loading_lab(ui: &mut egui::Ui) {
     ui.add_space(SPACE_LG);
     ui.vertical_centered(|ui| {
-        ui.label(egui::RichText::new("Cargando laboratorio…").color(MUTED));
+        ui.label(egui::RichText::new("Cargando laboratorio…").color(palette().muted));
     });
 }

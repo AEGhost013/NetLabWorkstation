@@ -21,7 +21,7 @@ impl NativeApp {
             }
             ui.label(
                 egui::RichText::new("QEMU/KVM dentro del netns del laboratorio")
-                    .color(MUTED)
+                    .color(palette().muted)
                     .small(),
             );
         });
@@ -32,7 +32,7 @@ impl NativeApp {
                 ui.label(
                     egui::RichText::new(egui_phosphor::regular::DESKTOP)
                         .size(28.0)
-                        .color(MUTED),
+                        .color(palette().muted),
                 );
                 ui.strong("Todavía no hay máquinas virtuales");
                 ui.label(
@@ -40,7 +40,7 @@ impl NativeApp {
                         "Crea una VM para arrancarla dentro del netns aislado del laboratorio.",
                     )
                     .small()
-                    .color(MUTED),
+                    .color(palette().muted),
                 );
                 ui.add_space(SPACE_SM);
                 if primary_button(
@@ -87,9 +87,9 @@ impl NativeApp {
             ui.horizontal(|ui| {
                 ui.heading(&vm.name);
                 let color = match vm.state.as_str() {
-                    "running" => RUNNING_COLOR,
-                    "error" => ERR_COLOR,
-                    _ => MUTED,
+                    "running" => palette().running,
+                    "error" => palette().err,
+                    _ => palette().muted,
                 };
                 ui.label(egui::RichText::new(format!("• {}", state_label(&vm.state))).color(color));
                 ui.label(
@@ -97,10 +97,10 @@ impl NativeApp {
                         "{} MiB · {} vCPU · {} GiB",
                         vm.memory_mb, vm.cpus, vm.disk_gb
                     ))
-                    .color(MUTED),
+                    .color(palette().muted),
                 );
                 if vm.offline {
-                    ui.label(egui::RichText::new("sin red").color(WARN_COLOR).small());
+                    ui.label(egui::RichText::new("sin red").color(palette().warn).small());
                 }
                 if vm.cloud_init {
                     ui.label(
@@ -111,7 +111,7 @@ impl NativeApp {
                                 .map(|p| format!(" · {p}"))
                                 .unwrap_or_default()
                         ))
-                        .color(MUTED)
+                        .color(palette().muted)
                         .small(),
                     );
                 }
@@ -132,7 +132,11 @@ impl NativeApp {
                     .iter()
                     .map(|n| format!("NIC {} -> {} ({})", n.index, n.bridge, n.tap))
                     .collect();
-                ui.label(egui::RichText::new(nics.join(" · ")).color(MUTED).small());
+                ui.label(
+                    egui::RichText::new(nics.join(" · "))
+                        .color(palette().muted)
+                        .small(),
+                );
             }
             ui.label(format!(
                 "ISO: {} · Disco: {}",
@@ -146,11 +150,11 @@ impl NativeApp {
                 ui.label(
                     egui::RichText::new(format!("Imagen base: {img}"))
                         .small()
-                        .color(MUTED),
+                        .color(palette().muted),
                 );
             }
             if let Some(err) = &vm.error {
-                ui.label(egui::RichText::new(err).color(ERR_COLOR));
+                ui.label(egui::RichText::new(err).color(palette().err));
             }
             ui.horizontal_wrapped(|ui| {
                 if vm.state == "running" {
@@ -458,7 +462,7 @@ impl NativeApp {
                 } else {
                     "La restauración valida qcow2 y reemplaza el disco de forma atómica."
                 })
-                .color(MUTED)
+                .color(palette().muted)
                 .small(),
             );
         });

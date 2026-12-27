@@ -178,9 +178,15 @@ impl NativeApp {
             },
             Msg::Settings(Ok(s)) => {
                 self.iso_dir_edit = s.iso_dir.clone().unwrap_or_default();
+                if !self.appearance_touched {
+                    self.theme_id = s.theme.clone();
+                    self.theme_accent = s.accent.clone();
+                }
                 self.settings = Some(s);
             }
             Msg::Settings(Err(err)) => self.toast(format!("Ajustes: {err}"), true),
+            Msg::Appearance(Ok(_)) => {}
+            Msg::Appearance(Err(err)) => self.toast(format!("Apariencia: {err}"), true),
             Msg::Isos(Ok(list)) => self.isos = Some(list),
             Msg::Isos(Err(err)) => self.toast(format!("ISOs: {err}"), true),
             Msg::Preflight(Ok(res)) => self.preflight = Some(res),

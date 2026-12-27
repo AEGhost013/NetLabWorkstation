@@ -12,6 +12,8 @@ impl NativeApp {
         ui.add_space(SPACE_XS);
         self.show_windows_menu(ui);
         ui.add_space(SPACE_XS);
+        self.show_view_menu(ui);
+        ui.add_space(SPACE_XS);
         if self.view == View::Resources {
             // Pestaña contextual del explorador de recursos: sustituye a las
             // pestañas del laboratorio mientras la vista activa es Recursos.
@@ -178,7 +180,7 @@ impl NativeApp {
                 ui.label(
                     egui::RichText::new(format!("{} Ruta", egui_phosphor::regular::FOLDER_OPEN))
                         .small()
-                        .color(MUTED),
+                        .color(palette().muted),
                 );
                 egui::ScrollArea::horizontal()
                     .id_salt("resources-ribbon-breadcrumb")
@@ -202,7 +204,7 @@ impl NativeApp {
                                     prefix.push('/');
                                 }
                                 prefix.push_str(part);
-                                ui.label(egui::RichText::new("/").color(MUTED));
+                                ui.label(egui::RichText::new("/").color(palette().muted));
                                 let is_current = prefix == current;
                                 if ui
                                     .selectable_label(is_current, part)
@@ -285,7 +287,7 @@ impl NativeApp {
                             egui_phosphor::regular::MAGNIFYING_GLASS
                         ))
                         .small()
-                        .color(MUTED),
+                        .color(palette().muted),
                     );
                     let search = ui.add(
                         egui::TextEdit::singleline(&mut self.resource_search)
@@ -307,7 +309,11 @@ impl NativeApp {
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Ordenar:").small().color(MUTED));
+                    ui.label(
+                        egui::RichText::new("Ordenar:")
+                            .small()
+                            .color(palette().muted),
+                    );
                     egui::ComboBox::from_id_salt("resources-ribbon-sort")
                         .selected_text(self.resource_sort.label())
                         .width(110.0)
@@ -1007,7 +1013,7 @@ impl NativeApp {
             let label_font = egui::FontId::proportional(10.5);
             let label_width = ui
                 .painter()
-                .layout_no_wrap(title.to_string(), label_font.clone(), MUTED)
+                .layout_no_wrap(title.to_string(), label_font.clone(), palette().muted)
                 .size()
                 .x
                 + SPACE_SM;
@@ -1018,7 +1024,7 @@ impl NativeApp {
                 egui::Align2::CENTER_CENTER,
                 title,
                 label_font,
-                MUTED,
+                palette().muted,
             );
         });
     }
@@ -1032,7 +1038,7 @@ impl NativeApp {
         ui.painter().vline(
             rect.center().x,
             rect.y_range(),
-            egui::Stroke::new(1.0, BORDER),
+            egui::Stroke::new(1.0, palette().border),
         );
         ui.add_space(SPACE_XS);
     }
@@ -1057,7 +1063,11 @@ fn ribbon_small(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool, toolt
 
 fn ribbon_tab_button(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
     let font = egui::FontId::proportional(13.0);
-    let text_color = if active { HEADER_TEXT } else { HEADER_MUTED };
+    let text_color = if active {
+        palette().header_text
+    } else {
+        palette().header_muted
+    };
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font, text_color);
@@ -1076,19 +1086,27 @@ fn ribbon_tab_button(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
                 sw: 0,
                 se: 0,
             },
-            RIBBON_FILL,
+            palette().ribbon_fill,
         );
         painter.line_segment(
             [
                 egui::pos2(rect.left() + 6.0, rect.top() + 1.0),
                 egui::pos2(rect.right() - 6.0, rect.top() + 1.0),
             ],
-            egui::Stroke::new(2.0, OK_COLOR),
+            egui::Stroke::new(2.0, palette().accent),
         );
     } else if response.is_pointer_button_down_on() {
-        painter.rect_filled(rect, egui::CornerRadius::same(RADIUS_SM), HEADER_DARK);
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(RADIUS_SM),
+            palette().header_dark,
+        );
     } else if response.hovered() {
-        painter.rect_filled(rect, egui::CornerRadius::same(RADIUS_SM), TAB_HOVER);
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(RADIUS_SM),
+            palette().tab_hover,
+        );
     }
     let text_pos = egui::pos2(
         rect.center().x - galley.size().x / 2.0,
@@ -1109,11 +1127,11 @@ fn document_tab_button(
     let font = egui::FontId::proportional(12.5);
     let text = format!("{icon}  {label}");
     let text_color = if !enabled {
-        DISABLED_TEXT
+        palette().disabled_text
     } else if active {
-        HEADER_TEXT
+        palette().header_text
     } else {
-        MUTED
+        palette().muted
     };
     let galley = ui.painter().layout_no_wrap(text, font, text_color);
     let width = (galley.size().x + 22.0).max(78.0);
@@ -1134,17 +1152,21 @@ fn document_tab_button(
                 sw: 0,
                 se: 0,
             },
-            CANVAS_FILL,
+            palette().canvas_fill,
         );
         painter.line_segment(
             [
                 egui::pos2(rect.left() + 4.0, rect.top() + 1.0),
                 egui::pos2(rect.right() - 4.0, rect.top() + 1.0),
             ],
-            egui::Stroke::new(2.0, OK_COLOR),
+            egui::Stroke::new(2.0, palette().accent),
         );
     } else if enabled && response.hovered() {
-        painter.rect_filled(rect, egui::CornerRadius::same(RADIUS_SM), RIBBON_HOVER);
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(RADIUS_SM),
+            palette().ribbon_hover,
+        );
     }
     let text_pos = egui::pos2(
         rect.center().x - galley.size().x / 2.0,

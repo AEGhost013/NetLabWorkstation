@@ -220,7 +220,7 @@ impl NativeApp {
                 egui::RichText::new(
                     "Arrastra nodos · clic para inspeccionar · rueda para zoom · botón central para desplazar",
                 )
-                .color(MUTED)
+                .color(palette().muted)
                 .small(),
             );
         });
@@ -517,10 +517,10 @@ impl NativeApp {
         zoom: f32,
     ) {
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, Color32::from_rgb(5, 9, 18));
+        painter.rect_filled(rect, 0.0, palette().canvas_deep);
         let step = 40.0 * zoom;
         if step > 8.0 {
-            let grid_color = Color32::from_rgba_unmultiplied(148, 163, 184, 22);
+            let grid_color = palette().grid_line;
             let mut x = rect.min.x + pan.x.rem_euclid(step);
             while x < rect.max.x {
                 painter.line_segment(
@@ -551,9 +551,9 @@ impl NativeApp {
                 .map(|(k, n)| k == kind && n == name)
                 .unwrap_or(false)
         };
-        let line_color = RUNNING_COLOR;
-        let muted_line = Color32::from_rgb(71, 85, 105);
-        let hot_line = Color32::from_rgb(251, 191, 36);
+        let line_color = palette().running;
+        let muted_line = palette().topology_link_idle;
+        let hot_line = palette().warn;
 
         // Enlaces VM -> bridge (uno por NIC) e interfaz -> master.
         for vm in &lab.vms {
@@ -638,15 +638,15 @@ impl NativeApp {
             let center = world_to_screen(rect, pan, zoom, *world);
             let r = Rect::from_center_size(center, Vec2::new(BRIDGE_W * zoom, BRIDGE_H * zoom));
             let sel = selected("bridge", &bridge.name);
-            let accent = Color32::from_rgb(56, 189, 248);
+            let accent = palette().accent;
             let corner = egui::CornerRadius::same((11.0 * zoom).clamp(4.0, 14.0) as u8);
-            painter.rect_filled(r, corner, Color32::from_rgb(15, 28, 48));
+            painter.rect_filled(r, corner, palette().topology_node_fill);
             painter.rect_stroke(
                 r,
                 corner,
                 Stroke::new(
                     if sel { 2.5 } else { 1.2 },
-                    if sel { WARN_COLOR } else { accent },
+                    if sel { palette().warn } else { accent },
                 ),
                 egui::StrokeKind::Inside,
             );
@@ -655,7 +655,7 @@ impl NativeApp {
                 egui::Align2::CENTER_CENTER,
                 &truncate(&bridge.name, 15),
                 (13.0 * zoom).clamp(9.0, 19.0),
-                Color32::WHITE,
+                palette().topology_node_text,
             );
             paint_text(
                 Pos2::new(r.center().x, r.min.y + 38.0 * zoom),
@@ -669,15 +669,15 @@ impl NativeApp {
                     24,
                 ),
                 (9.5 * zoom).clamp(7.0, 13.0),
-                MUTED,
+                palette().muted,
             );
             painter.circle_filled(
                 Pos2::new(r.max.x - 11.0, r.min.y + 11.0),
                 3.5,
                 if bridge.state == "up" {
-                    RUNNING_COLOR
+                    palette().running
                 } else {
-                    MUTED
+                    palette().muted
                 },
             );
         }
@@ -691,18 +691,18 @@ impl NativeApp {
             let r = Rect::from_center_size(center, Vec2::new(VM_W * zoom, VM_H * zoom));
             let sel = selected("vm", &vm.name);
             let accent = if vm.state == "running" {
-                RUNNING_COLOR
+                palette().running
             } else {
-                MUTED
+                palette().muted
             };
             let corner = egui::CornerRadius::same((11.0 * zoom).clamp(4.0, 14.0) as u8);
-            painter.rect_filled(r, corner, Color32::from_rgb(15, 28, 48));
+            painter.rect_filled(r, corner, palette().topology_node_fill);
             painter.rect_stroke(
                 r,
                 corner,
                 Stroke::new(
                     if sel { 2.5 } else { 1.2 },
-                    if sel { WARN_COLOR } else { accent },
+                    if sel { palette().warn } else { accent },
                 ),
                 egui::StrokeKind::Inside,
             );
@@ -711,7 +711,7 @@ impl NativeApp {
                 egui::Align2::CENTER_CENTER,
                 &truncate(&vm.name, 17),
                 (13.0 * zoom).clamp(9.0, 19.0),
-                Color32::WHITE,
+                palette().topology_node_text,
             );
             let bridges: Vec<String> = if vm.nics.is_empty() {
                 vec![vm.bridge.clone()]
@@ -738,12 +738,12 @@ impl NativeApp {
                 egui::Align2::CENTER_CENTER,
                 &truncate(&sub, 26),
                 (9.5 * zoom).clamp(7.0, 13.0),
-                MUTED,
+                palette().muted,
             );
             let status_color = match vm.state.as_str() {
-                "running" => RUNNING_COLOR,
-                "error" => ERR_COLOR,
-                _ => MUTED,
+                "running" => palette().running,
+                "error" => palette().err,
+                _ => palette().muted,
             };
             if matches!(vm.state.as_str(), "running" | "error") {
                 painter.circle_filled(Pos2::new(r.max.x - 11.0, r.min.y + 11.0), 3.5, status_color);
@@ -753,7 +753,7 @@ impl NativeApp {
                     egui::Align2::RIGHT_CENTER,
                     "OFF",
                     (8.0 * zoom).clamp(6.0, 9.0),
-                    MUTED,
+                    palette().muted,
                 );
             }
         }
@@ -766,15 +766,15 @@ impl NativeApp {
             let center = world_to_screen(rect, pan, zoom, *world);
             let r = Rect::from_center_size(center, Vec2::new(IFACE_W * zoom, IFACE_H * zoom));
             let sel = selected("iface", &iface.name);
-            let accent = Color32::from_rgb(148, 163, 184);
+            let accent = palette().muted;
             let corner = egui::CornerRadius::same((9.0 * zoom).clamp(3.0, 12.0) as u8);
-            painter.rect_filled(r, corner, Color32::from_rgb(15, 28, 48));
+            painter.rect_filled(r, corner, palette().topology_node_fill);
             painter.rect_stroke(
                 r,
                 corner,
                 Stroke::new(
                     if sel { 2.5 } else { 1.1 },
-                    if sel { WARN_COLOR } else { accent },
+                    if sel { palette().warn } else { accent },
                 ),
                 egui::StrokeKind::Inside,
             );
@@ -783,14 +783,14 @@ impl NativeApp {
                 egui::Align2::CENTER_CENTER,
                 &truncate(&iface.name, 16),
                 (10.5 * zoom).clamp(8.0, 15.0),
-                Color32::WHITE,
+                palette().topology_node_text,
             );
             paint_text(
                 Pos2::new(r.center().x, r.min.y + 26.0 * zoom),
                 egui::Align2::CENTER_CENTER,
                 &truncate(&iface.kind, 18),
                 (8.5 * zoom).clamp(7.0, 12.0),
-                MUTED,
+                palette().muted,
             );
         }
 
@@ -800,14 +800,14 @@ impl NativeApp {
                 egui::Align2::CENTER_CENTER,
                 "Sin elementos visibles en el netns",
                 18.0,
-                Color32::from_rgb(203, 213, 225),
+                palette().empty_text,
             );
             paint_text(
                 rect.center() + Vec2::new(0.0, 16.0),
                 egui::Align2::CENTER_CENTER,
                 "Crea un bridge o una VM para inspeccionar la red real.",
                 12.5,
-                MUTED,
+                palette().muted,
             );
         }
     }
@@ -820,7 +820,7 @@ impl NativeApp {
                 egui::RichText::new(
                     "Haz clic en un bridge, una VM o una interfaz para ver sus detalles y acciones.",
                 )
-                .color(MUTED),
+                .color(palette().muted),
             );
             return;
         };
@@ -841,9 +841,9 @@ impl NativeApp {
         ui.label(
             egui::RichText::new(format!("Máquina virtual · {}", state_label(&vm.state))).color(
                 match vm.state.as_str() {
-                    "running" => RUNNING_COLOR,
-                    "error" => ERR_COLOR,
-                    _ => MUTED,
+                    "running" => palette().running,
+                    "error" => palette().err,
+                    _ => palette().muted,
                 },
             ),
         );
@@ -904,7 +904,7 @@ impl NativeApp {
                 ui.end_row();
             });
         if let Some(err) = &vm.error {
-            ui.label(egui::RichText::new(err).color(ERR_COLOR));
+            ui.label(egui::RichText::new(err).color(palette().err));
         }
         ui.separator();
         ui.strong("Acciones");
@@ -992,7 +992,7 @@ impl NativeApp {
                     ui.label(
                         egui::RichText::new(&nic.tap)
                             .monospace()
-                            .color(MUTED)
+                            .color(palette().muted)
                             .small(),
                     );
                 });
@@ -1044,7 +1044,7 @@ impl NativeApp {
             egui::RichText::new(
                 "«Mover» reasigna el tap de esa NIC a otro bridge en caliente; cada NIC conserva su MAC.",
             )
-            .color(MUTED)
+            .color(palette().muted)
             .small(),
         );
         ui.separator();
@@ -1059,9 +1059,9 @@ impl NativeApp {
         ui.label(
             egui::RichText::new(format!("Bridge L2 · {}", state_label(&bridge.state))).color(
                 if bridge.state == "up" {
-                    RUNNING_COLOR
+                    palette().running
                 } else {
-                    MUTED
+                    palette().muted
                 },
             ),
         );
@@ -1099,7 +1099,8 @@ impl NativeApp {
             });
         if bridge.internal {
             ui.label(
-                egui::RichText::new("Bridge auxiliar creado por un cable lógico").color(WARN_COLOR),
+                egui::RichText::new("Bridge auxiliar creado por un cable lógico")
+                    .color(palette().warn),
             );
         }
         ui.separator();
@@ -1129,7 +1130,7 @@ impl NativeApp {
                 egui::RichText::new(
                     "Un bridge con puertos (taps, veth, VLAN) no se puede eliminar.",
                 )
-                .color(MUTED)
+                .color(palette().muted)
                 .small(),
             );
         }
@@ -1143,9 +1144,9 @@ impl NativeApp {
         ui.label(
             egui::RichText::new(format!("Interfaz · {}", iface.kind)).color(
                 if iface.state == "up" {
-                    RUNNING_COLOR
+                    palette().running
                 } else {
-                    MUTED
+                    palette().muted
                 },
             ),
         );
@@ -1231,7 +1232,7 @@ impl NativeApp {
                 egui::RichText::new(
                     "Esclavizar un tap/veth a un bridge actualiza el cableado lógico equivalente.",
                 )
-                .color(MUTED)
+                .color(palette().muted)
                 .small(),
             );
         }

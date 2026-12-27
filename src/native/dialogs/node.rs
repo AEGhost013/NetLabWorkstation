@@ -256,7 +256,7 @@ impl NativeApp {
                         }
                     });
                 if let Some(err) = &error {
-                    ui.label(egui::RichText::new(err).color(ERR_COLOR));
+                    ui.label(egui::RichText::new(err).color(palette().err));
                 }
                 let (footer_cancel, footer_submit) = dialog_actions(ui, "Crear nodo");
                 cancel |= footer_cancel;
@@ -306,7 +306,7 @@ impl NativeApp {
                     egui::RichText::new(
                         "Elige el color de acento y el icono que identifican a este nodo en la topología.",
                     )
-                    .color(MUTED)
+                    .color(palette().muted)
                     .small(),
                 );
                 ui.add_space(SPACE_SM);
@@ -451,22 +451,22 @@ fn appearance_editor(
                         format_node_color(default_color)
                     ))
                     .small()
-                    .color(MUTED),
+                    .color(palette().muted),
                 );
             }
         });
         ui.horizontal_wrapped(|ui| {
             for (hex, label) in NODE_COLOR_PRESETS {
-                let swatch = parse_node_color(hex).unwrap_or(MUTED);
+                let swatch = parse_node_color(hex).unwrap_or(palette().muted);
                 let selected = color.trim().eq_ignore_ascii_case(hex);
                 let response = ui.add(
                     egui::Button::new("")
                         .fill(swatch)
                         .min_size(egui::vec2(22.0, 22.0))
                         .stroke(if selected {
-                            egui::Stroke::new(2.0, egui::Color32::WHITE)
+                            egui::Stroke::new(2.0, palette().text)
                         } else {
-                            egui::Stroke::new(1.0, BORDER)
+                            egui::Stroke::new(1.0, palette().border)
                         }),
                 );
                 if response.on_hover_text(*label).clicked() {
@@ -485,7 +485,11 @@ fn appearance_editor(
                     .size(20.0)
                     .color(preview_color),
             );
-            ui.label(egui::RichText::new("Vista previa").small().color(MUTED));
+            ui.label(
+                egui::RichText::new("Vista previa")
+                    .small()
+                    .color(palette().muted),
+            );
         });
         ui.horizontal_wrapped(|ui| {
             if ui

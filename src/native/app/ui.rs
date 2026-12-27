@@ -8,6 +8,7 @@ impl eframe::App for NativeApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.close_all_windows();
         self.flush_window_prefs();
+        self.flush_appearance_blocking();
     }
 
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -27,6 +28,8 @@ impl eframe::App for NativeApp {
             self.refresh_state();
         }
         self.ensure_view_data();
+        self.sync_theme(&ctx);
+        self.flush_appearance_if_due(now);
         self.handle_resource_drop(&ctx);
         self.toasts
             .retain(|toast| toast.at.elapsed() < Duration::from_secs(5));
@@ -40,6 +43,9 @@ impl eframe::App for NativeApp {
 
         if !self.toasts.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        if self.appearance_dirty {
+            ctx.request_repaint_after(Duration::from_millis(400));
         }
         if self.state_inflight
             || self.labs_inflight
@@ -153,18 +159,18 @@ impl NativeApp {
             .show(ctx, |ui| {
                 for (text, error) in toasts {
                     let (color, icon) = if error {
-                        (ERR_COLOR, egui_phosphor::regular::X_CIRCLE)
+                        (palette().err, egui_phosphor::regular::X_CIRCLE)
                     } else {
-                        (OK_COLOR, egui_phosphor::regular::CHECK_CIRCLE)
+                        (palette().accent, egui_phosphor::regular::CHECK_CIRCLE)
                     };
                     let frame = egui::Frame::group(ui.style())
                         .stroke(egui::Stroke::new(1.0, color))
-                        .fill(PANEL_FILL)
+                        .fill(palette().panel_fill)
                         .corner_radius(egui::CornerRadius::same(RADIUS_SM));
                     frame.show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(icon).color(color));
-                            ui.label(egui::RichText::new(text).color(TEXT_COLOR));
+                            ui.label(egui::RichText::new(text).color(palette().text));
                         });
                     });
                 }
