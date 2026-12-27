@@ -149,6 +149,25 @@ impl NativeApp {
                         .color(MUTED),
                 );
             }
+            if !vm.shared_folders.is_empty() {
+                let folders: Vec<String> = vm
+                    .shared_folders
+                    .iter()
+                    .map(|f| {
+                        format!(
+                            "{} -> {} ({})",
+                            f.name,
+                            f.path,
+                            if f.read_only { "ro" } else { "rw" }
+                        )
+                    })
+                    .collect();
+                ui.label(
+                    egui::RichText::new(format!("Carpetas compartidas: {}", folders.join(" · ")))
+                        .small()
+                        .color(MUTED),
+                );
+            }
             if let Some(err) = &vm.error {
                 ui.label(egui::RichText::new(err).color(ERR_COLOR));
             }
@@ -196,6 +215,9 @@ impl NativeApp {
                 }
                 if ui.button("Cambiar ISO…").clicked() {
                     self.open_iso_editor(&vm.name, vm.iso.as_deref());
+                }
+                if ui.button("Carpetas compartidas…").clicked() {
+                    self.open_shared_folders(&vm.name);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Eliminar…").clicked() {
@@ -340,6 +362,16 @@ impl NativeApp {
             !running,
         ) {
             self.open_iso_editor(&vm.name, vm.iso.as_deref());
+            ui.close();
+        }
+        if menu_item(
+            ui,
+            egui_phosphor::regular::FOLDER,
+            "Carpetas compartidas…",
+            None,
+            true,
+        ) {
+            self.open_shared_folders(&vm.name);
             ui.close();
         }
         if include_delete {

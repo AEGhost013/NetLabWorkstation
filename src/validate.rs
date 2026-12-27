@@ -83,6 +83,24 @@ pub fn validate_snapshot_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Valida el nombre de una carpeta compartida con una VM (`[A-Za-z0-9_.-]`,
+/// 1–32 chars, sin punto/`-` inicial ni `..`; se usa en la etiqueta 9p).
+pub fn validate_shared_folder_name(name: &str) -> Result<()> {
+    if name.is_empty() || name.len() > 32 {
+        bail!("el nombre de la carpeta compartida debe tener entre 1 y 32 caracteres");
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    {
+        bail!("nombre de carpeta compartida inválido (usa letras, números, -, _ o .)");
+    }
+    if name.starts_with('.') || name.starts_with('-') || name.contains("..") {
+        bail!("nombre de carpeta compartida inválido: {name}");
+    }
+    Ok(())
+}
+
 /// Valida un nombre de nodo lógico (1–24 chars, seguro como ruta y sin `..`).
 pub fn validate_logical_name(name: &str) -> Result<()> {
     if name.is_empty() || name.len() > 24 {
@@ -235,6 +253,19 @@ mod tests {
         assert!(validate_ifname("-mala").is_err());
         assert!(validate_ifname(&"a".repeat(16)).is_err());
         assert!(validate_ifname("a b").is_err());
+    }
+
+    #[test]
+    fn valida_nombres_de_carpeta_compartida() {
+        assert!(validate_shared_folder_name("docs").is_ok());
+        assert!(validate_shared_folder_name("carpeta-1_a.b").is_ok());
+        assert!(validate_shared_folder_name("").is_err());
+        assert!(validate_shared_folder_name(".oculta").is_err());
+        assert!(validate_shared_folder_name("-inicio").is_err());
+        assert!(validate_shared_folder_name("a..b").is_err());
+        assert!(validate_shared_folder_name("con espacio").is_err());
+        assert!(validate_shared_folder_name("a/b").is_err());
+        assert!(validate_shared_folder_name(&"a".repeat(33)).is_err());
     }
 
     #[test]

@@ -23,6 +23,7 @@ control del supervisor:
 | `del_vm` | `name`, `keep_disk: bool` | Borrar VM |
 | `attach_vm` | `name`, `bridge`, `nic` | Mover NIC a bridge |
 | `set_vm_iso` | `name`, `iso?` | Fijar/expulsar ISO |
+| `set_vm_shared_folders` | `name`, `folders: SharedFolder[]` | Reemplazar carpetas compartidas virtio-9p (se aplican al reiniciar) |
 | `snapshot_vm` / `restore_vm` / `del_snapshot` / `list_snapshots` | `name`, `snapshot` | Instantáneas de VM |
 | `create_node` | `spec: NodeCreateRequest` | Crear nodo lógico y primitiva |
 | `delete_node` | `id` | Borrar nodo, cables y primitiva |
@@ -58,9 +59,16 @@ El supervisor responde `RpcResponse { ok, data?, error? }`.
 
 Campos: `name`, `memory_mb` (512), `cpus` (1), `disk_gb` (8), `iso`,
 `bridge` (compat.), `mac` (compat.), `nics: NicSpec[]`, `cloud_init?`,
-`disk_image?`, `offline` (false), `role`, `subtype`.
+`disk_image?`, `offline` (false), `role`, `subtype`, `shared_folders?` (por
+defecto `[]`).
 
 `NicSpec`: `{ bridge, mac? }`.
+
+`SharedFolder`: `{ name, path, read_only }` (por defecto `read_only: true`).
+`name` es único por VM y define la etiqueta 9p `netlab_<name>`; `path` es una
+ruta absoluta existente que se guarda canonicalizada. Se persiste en `lab.json`
+y en las exportaciones; al restaurar, las carpetas inexistentes se omiten con
+aviso.
 
 `CloudInit`: `{ user: "root", password?, ssh_key?, profile? }`.
 
@@ -149,6 +157,7 @@ tipo de nodo); se persisten en `lab.json` y en las exportaciones.
 - `NicInfo`: `{ index, bridge, tap, mac }`.
 - `VmInfo`: `name`, `state`, `bridge`, `tap`, `mac`, `memory_mb`, `cpus`,
   `disk_gb`, `disk`, `iso`, `serial_log`, `pid`, `error`, `nics`,
+  `shared_folders`,
   `cloud_init`, `cloud_init_profile`, `disk_image`, `offline`, `vnc`, `role`,
   `subtype`.
 - `AuditEvent`: `{ ts, action, ok, detail }`.

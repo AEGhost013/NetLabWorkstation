@@ -142,6 +142,8 @@ estado real del laboratorio (`lab` ignora el nombre). Lanzar un plugin registra
 | `POST` | `/api/labs/{id}/vms/{name}/stop` | `{force?: bool}` | Apagado ordenado ACPI o forzado |
 | `POST` | `/api/labs/{id}/vms/{name}/attach` | `{bridge, nic?: usize}` | Mueve una NIC a otro bridge (VM detenida) |
 | `POST` | `/api/labs/{id}/vms/{name}/iso` | `{iso: string\|null}` | Fija o expulsa ISO (VM detenida); recuerda ISO |
+| `GET` | `/api/labs/{id}/vms/{name}/shared-folders` | — | `{name, shared_folders: SharedFolder[]}` (carpetas virtio-9p) |
+| `PUT` | `/api/labs/{id}/vms/{name}/shared-folders` | `{folders: SharedFolder[]}` | Reemplaza la lista; devuelve `{name, shared_folders, restart_required}`. Si la VM está encendida se aplica al reiniciarla. Valida nombres (≤16, únicos), rutas absolutas existentes (se canonicalizan) y `read_only` (por defecto `true`) |
 | `GET` | `/api/labs/{id}/vms/{name}/serial` | `?tail=<n>` (1024–200000, def. 20000) | Texto plano con el log serial |
 | `POST` | `/api/labs/{id}/vms/{name}/serial` | JSON `{"data":"texto\n"}` (1–8192 bytes) | Envía texto a la consola serial de la VM en ejecución; devuelve `{"ok":true,"bytes":n}` |
 | `GET` | `/api/labs/{id}/vms/{name}/disk` | `?token=…` | Descarga `disk.qcow2`; requiere VM detenida |
@@ -190,7 +192,10 @@ proceso (`SIGHUP` → `SIGKILL` tras 800 ms) al cerrar el WebSocket.
   "disk_image": "/ruta/alpine.qcow2",
   "offline": false,
   "role": "equipment",
-  "subtype": "pc"
+  "subtype": "pc",
+  "shared_folders": [
+    { "name": "docs", "path": "/home/usuario/documentos", "read_only": true }
+  ]
 }
 ```
 
@@ -201,6 +206,7 @@ proceso (`SIGHUP` → `SIGKILL` tras 800 ms) al cerrar el WebSocket.
   `alpine-tiny` (Alpine Tiny Cloud).
 - `disk_image`: imagen qcow2 base que se copia con `qemu-img convert`.
 - `offline: true`: QEMU arranca con `-nic none`.
+- `shared_folders`: carpetas del host expuestas con `-virtfs local,...,mount_tag=netlab_<name>,security_model=none` (hasta 16, nombre seguro y único, ruta absoluta de un directorio existente, `read_only` por defecto `true`). En el invitado se montan con `mount -t 9p -o trans=virtio,version=9p2000.L[,ro] netlab_<name> /mnt/<name>`; no se añaden/quitan en caliente (reiniciar la VM).
 - `role`: `equipment`, `router_vm`, `switch_vm`.
 - `subtype`: `pc`, `server`, `cloud`, `alpine`, `vm`, etc.
 

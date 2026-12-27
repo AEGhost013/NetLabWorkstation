@@ -297,6 +297,7 @@ impl NativeApp {
             || self.show_topo_snaps
             || self.snapshot_vm.is_some()
             || self.iso_edit_vm.is_some()
+            || self.shared_edit_vm.is_some()
             || self.resource_new_folder.is_some()
             || self.resource_rename.is_some()
             || self.resource_transfer.is_some()

@@ -54,6 +54,9 @@ fn mcp_stdio_expone_herramientas_y_habla_con_la_api() {
     assert!(tools.iter().any(|t| t["name"] == "netlab_create_lab"));
     assert!(tools.iter().any(|t| t["name"] == "netlab_add_vm"));
     assert!(tools.iter().any(|t| t["name"] == "netlab_send_vm_serial"));
+    assert!(tools
+        .iter()
+        .any(|t| t["name"] == "netlab_set_vm_shared_folders"));
 
     let call_labs = exchange(
         &mut stdin,

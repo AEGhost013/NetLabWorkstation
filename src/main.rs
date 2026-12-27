@@ -2,6 +2,7 @@
 //! topología en vivo.
 //!
 //! Un único binario cumple varios roles:
+//! - `gui` (por defecto): frontend nativo de escritorio con backend embebido.
 //! - `serve`: backend Axum en `127.0.0.1` que sirve la UI embebida y la API.
 //! - `preflight`: comprueba namespaces, KVM, QEMU y módulos del kernel.
 //! - `mcp`: servidor MCP por stdio que expone herramientas a agentes de IA y
@@ -54,7 +55,7 @@ struct Cli {
     command: Option<Command>,
 }
 
-/// Subcomandos; sin subcomando se asume `serve` en el puerto 8787.
+/// Subcomandos; sin subcomando se abre `gui` en el puerto 8787.
 #[derive(Subcommand)]
 enum Command {
     /// Arranca la interfaz web en 127.0.0.1
@@ -115,16 +116,21 @@ enum Command {
     },
 }
 
+/// Subcomando por defecto cuando se invoca el binario sin argumentos.
+fn default_command() -> Command {
+    Command::Gui {
+        port: 8787,
+        connect_only: false,
+    }
+}
+
 /// Punto de entrada: despacha el subcomando y espera al cierre ordenado en `serve`.
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let home = resolve_home(cli.home);
 
-    match cli.command.unwrap_or(Command::Serve {
-        port: 8787,
-        no_open: false,
-    }) {
+    match cli.command.unwrap_or_else(default_command) {
         Command::Serve { port, no_open } => {
             init_tracing();
             let manager = Arc::new(LabManager::new(home.clone())?);
@@ -225,4 +231,22 @@ fn open_browser_later(port: u16) {
             .stderr(std::process::Stdio::null())
             .spawn();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sin_subcomando_abre_gui_en_el_puerto_8787() {
+        let cli = Cli::try_parse_from(["netlab-workstation"]).expect("parsea sin argumentos");
+        assert!(cli.command.is_none());
+        assert!(matches!(
+            default_command(),
+            Command::Gui {
+                port: 8787,
+                connect_only: false
+            }
+        ));
+    }
 }

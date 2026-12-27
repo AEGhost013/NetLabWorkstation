@@ -63,6 +63,12 @@ pub enum Request {
         name: String,
         iso: Option<String>,
     },
+    /// Reemplaza las carpetas del host compartidas con la VM (virtio-9p).
+    /// Si la VM está encendida se aplica al reiniciarla.
+    SetVmSharedFolders {
+        name: String,
+        folders: Vec<SharedFolder>,
+    },
     /* ---------- instantáneas (snapshots) de VM ---------- */
     SnapshotVm {
         name: String,
@@ -210,6 +216,27 @@ pub fn default_ci_user() -> String {
     "root".to_string()
 }
 
+/// Carpeta del host compartida con una VM mediante virtio-9p.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedFolder {
+    /// Nombre corto único en la VM (define la etiqueta `netlab_<name>`).
+    pub name: String,
+    /// Ruta absoluta de la carpeta en el host.
+    pub path: String,
+    /// `true` (por defecto) para montar la carpeta en solo lectura.
+    #[serde(default = "default_shared_read_only")]
+    pub read_only: bool,
+}
+
+fn default_shared_read_only() -> bool {
+    true
+}
+
+/// Etiqueta de montaje 9p (`mount_tag`) de una carpeta compartida.
+pub fn shared_mount_tag(name: &str) -> String {
+    format!("netlab_{name}")
+}
+
 /// Especificación de alta de una VM (la usan la API, los labs y el import).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VmSpec {
@@ -246,6 +273,9 @@ pub struct VmSpec {
     /// Subtipo visible en la UI (pc, server, cloud, vm, ...).
     #[serde(default)]
     pub subtype: String,
+    /// Carpetas del host expuestas a la VM con virtio-9p.
+    #[serde(default)]
+    pub shared_folders: Vec<SharedFolder>,
 }
 
 fn default_memory() -> u32 {
@@ -542,6 +572,9 @@ pub struct VmInfo {
     pub role: String,
     #[serde(default)]
     pub subtype: String,
+    /// Carpetas del host compartidas con la VM (se aplican al arrancarla).
+    #[serde(default)]
+    pub shared_folders: Vec<SharedFolder>,
 }
 
 /// Evento de auditoría del laboratorio (acciones RPC y plugins).

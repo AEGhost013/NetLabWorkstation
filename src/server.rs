@@ -203,6 +203,10 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/labs/{id}/vms/{name}/attach", post(attach_vm))
         .route("/api/labs/{id}/vms/{name}/iso", post(set_vm_iso))
         .route(
+            "/api/labs/{id}/vms/{name}/shared-folders",
+            get(vm_shared_folders).put(set_vm_shared_folders),
+        )
+        .route(
             "/api/labs/{id}/vms/{name}/serial",
             get(vm_serial).post(send_vm_serial),
         )
@@ -1762,6 +1766,54 @@ async fn set_vm_iso(
             app.manager.remember_iso(path).await;
         }
     }
+    Ok(Json(value))
+}
+
+async fn vm_shared_folders(
+    State(app): State<Arc<AppState>>,
+    Path((id, name)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let config = app
+        .manager
+        .request(&id, Request::Config, ACTION_TIMEOUT)
+        .await?;
+    let vm = config
+        .get("vms")
+        .and_then(|v| v.as_array())
+        .and_then(|vms| {
+            vms.iter()
+                .find(|vm| vm.get("name").and_then(|n| n.as_str()) == Some(name.as_str()))
+        })
+        .ok_or_else(|| anyhow::anyhow!("la VM {name} no existe"))?;
+    Ok(Json(json!({
+        "name": name,
+        "shared_folders": vm.get("shared_folders").cloned().unwrap_or_else(|| json!([])),
+    })))
+}
+
+#[derive(Deserialize)]
+struct SharedFoldersBody {
+    folders: Vec<crate::protocol::SharedFolder>,
+}
+
+async fn set_vm_shared_folders(
+    State(app): State<Arc<AppState>>,
+    Path((id, name)): Path<(String, String)>,
+    Json(body): Json<SharedFoldersBody>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(
+            &id,
+            Request::SetVmSharedFolders {
+                name,
+                folders: body.folders,
+            },
+            ACTION_TIMEOUT,
+        )
+        .await?;
     Ok(Json(value))
 }
 
