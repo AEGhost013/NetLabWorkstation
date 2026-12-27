@@ -330,6 +330,9 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "netlab_create_lab"));
         assert!(tools.iter().any(|t| t["name"] == "netlab_add_vm"));
         assert!(tools.iter().any(|t| t["name"] == "netlab_create_node"));
+        assert!(tools
+            .iter()
+            .any(|t| t["name"] == "netlab_set_node_appearance"));
         assert!(tools.iter().any(|t| t["name"] == "netlab_connect_cable"));
         assert!(tools.iter().any(|t| t["name"] == "netlab_run_plugin"));
         for tool in tools {
@@ -382,7 +385,7 @@ mod tests {
     #[test]
     fn catalogo_tiene_todas_las_herramientas_sin_duplicados() {
         let tools = tools::catalog();
-        assert_eq!(tools.len(), 45);
+        assert_eq!(tools.len(), 46);
         let mut names = std::collections::HashSet::new();
         for tool in &tools {
             let name = tool["name"].as_str().expect("nombre");

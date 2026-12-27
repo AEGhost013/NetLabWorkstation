@@ -87,6 +87,12 @@ pub enum Request {
     DeleteNode {
         id: String,
     },
+    /// Actualiza la apariencia visual (color e icono) de un nodo lógico.
+    SetNodeAppearance {
+        node: String,
+        color: String,
+        icon: String,
+    },
     /// Conecta dos puertos lógicos creando el cable (tap/veth/bridge auxiliar).
     ConnectCable {
         a: CableEndpoint,
@@ -338,6 +344,12 @@ pub struct LogicalNode {
     pub backend: NodeBackend,
     #[serde(default)]
     pub subtype: String,
+    /// Color de acento personalizado en formato `#RRGGBB` (vacío = por tipo).
+    #[serde(default)]
+    pub color: String,
+    /// Icono personalizado del catálogo (vacío = por tipo).
+    #[serde(default)]
+    pub icon: String,
     /// Nombre de la primitiva: VM, bridge, router netns o `internet`.
     #[serde(default)]
     pub ref_name: String,
@@ -413,6 +425,12 @@ pub struct NodeCreateRequest {
     pub backend: NodeBackend,
     #[serde(default)]
     pub subtype: String,
+    /// Color de acento personalizado (`#RRGGBB`); vacío usa el del tipo.
+    #[serde(default)]
+    pub color: String,
+    /// Icono personalizado del catálogo; vacío usa el del tipo.
+    #[serde(default)]
+    pub icon: String,
     #[serde(default)]
     pub ports: u32,
     #[serde(default)]

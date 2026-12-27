@@ -910,6 +910,7 @@ fn changes_topology(req: &Request) -> bool {
             | Request::SetVmIso { .. }
             | Request::CreateNode { .. }
             | Request::DeleteNode { .. }
+            | Request::SetNodeAppearance { .. }
             | Request::ConnectCable { .. }
             | Request::DisconnectCable { .. }
             | Request::SetPositions { .. }

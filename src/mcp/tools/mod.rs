@@ -58,6 +58,7 @@ pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, To
         | "netlab_create_uplink"
         | "netlab_create_node"
         | "netlab_delete_node"
+        | "netlab_set_node_appearance"
         | "netlab_add_node_port"
         | "netlab_delete_node_port"
         | "netlab_connect_cable"

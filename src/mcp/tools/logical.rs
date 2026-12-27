@@ -47,6 +47,8 @@ pub(super) fn schemas() -> Vec<Value> {
                 "kind": { "type": "string", "enum": ["equipment", "router", "switch", "internet"] },
                 "backend": { "type": "string", "enum": ["vm", "netns", "bridge", "uplink"] },
                 "subtype": { "type": "string", "description": "pc, server, cloud, vm, netns, bridge..." },
+                "color": { "type": "string", "description": "Color de acento opcional en formato #RRGGBB" },
+                "icon": { "type": "string", "description": "Icono opcional: desktop, laptop, server, router, switch, internet, wifi, firewall, database, printer, mobile o terminal" },
                 "ports": { "type": "integer", "minimum": 1, "maximum": 32, "description": "Puertos/NICs iniciales" },
                 "x": { "type": "number" },
                 "y": { "type": "number" },
@@ -59,6 +61,16 @@ pub(super) fn schemas() -> Vec<Value> {
             "inputSchema": schema(json!({
                 "lab_id": lab_id,
                 "node": { "type": "string", "description": "Id del nodo lógico (vm:nombre, rt:nombre, br:nombre, inet:internet)" }
+            }), &["lab_id", "node"])
+        }),
+        json!({
+            "name": "netlab_set_node_appearance",
+            "description": "Elige el color y el icono de un nodo lógico. Envía cadena vacía para restablecer el valor predeterminado del tipo de nodo.",
+            "inputSchema": schema(json!({
+                "lab_id": lab_id,
+                "node": { "type": "string", "description": "Id del nodo lógico" },
+                "color": { "type": "string", "description": "Color #RRGGBB o vacío para el predeterminado" },
+                "icon": { "type": "string", "description": "Clave de icono (desktop, laptop, server, router, switch, internet, wifi, firewall, database, printer, mobile, terminal) o vacío" }
             }), &["lab_id", "node"])
         }),
         json!({
@@ -203,6 +215,20 @@ pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, To
                 "DELETE",
                 format!("/api/labs/{}/nodes/{}", enc(&lab), enc(&node)),
                 None,
+            )
+        }
+        "netlab_set_node_appearance" => {
+            let lab = req_str(args, "lab_id")?;
+            let node = req_str(args, "node")?;
+            let color = args
+                .get("color")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let icon = args.get("icon").and_then(Value::as_str).unwrap_or_default();
+            api.call(
+                "POST",
+                format!("/api/labs/{}/nodes/{}/appearance", enc(&lab), enc(&node)),
+                Some(json!({ "color": color, "icon": icon })),
             )
         }
         "netlab_add_node_port" => {
