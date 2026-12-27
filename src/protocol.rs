@@ -99,6 +99,11 @@ pub enum Request {
         color: String,
         icon: String,
     },
+    /// Cambia el nombre visible de un nodo lógico sin tocar su primitiva.
+    RenameNode {
+        node: String,
+        name: String,
+    },
     /// Conecta dos puertos lógicos creando el cable (tap/veth/bridge auxiliar).
     ConnectCable {
         a: CableEndpoint,

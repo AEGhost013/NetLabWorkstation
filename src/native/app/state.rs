@@ -342,6 +342,14 @@ pub(in crate::native) struct NodeAppearanceForm {
     pub(in crate::native) icon: String,
 }
 
+/// Estado de edición in-place del nombre del nodo en el inspector.
+#[derive(Clone)]
+pub(in crate::native) struct NodeRenameForm {
+    pub(in crate::native) node_id: String,
+    pub(in crate::native) value: String,
+    pub(in crate::native) focus_requested: bool,
+}
+
 #[derive(Clone)]
 pub(in crate::native) struct RouterForm {
     pub(in crate::native) node_ref: String,
@@ -576,6 +584,7 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) node_form: NodeForm,
     pub(in crate::native) node_form_error: Option<String>,
     pub(in crate::native) node_appearance: Option<NodeAppearanceForm>,
+    pub(in crate::native) node_rename: Option<NodeRenameForm>,
     pub(in crate::native) router_form: Option<RouterForm>,
     pub(in crate::native) show_uplink: bool,
     pub(in crate::native) uplink_form: UplinkForm,
@@ -703,6 +712,7 @@ impl NativeApp {
             node_form: NodeForm::default(),
             node_form_error: None,
             node_appearance: None,
+            node_rename: None,
             router_form: None,
             show_uplink: false,
             uplink_form: UplinkForm {

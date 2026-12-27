@@ -566,7 +566,8 @@ impl NativeApp {
                 continue;
             };
             let selected = self.selected_node.as_deref() == Some(node.id.as_str());
-            let accent = resolved_node_color(node);
+            let visual = NodeVisual::from_node(node);
+            let accent = visual.resolved_color(node.kind);
             let active = node_is_up(node, &lab);
             let is_vm = node.backend == NodeBackend::Vm;
             let node_error = node.status == "error" || node.error.is_some();
@@ -614,7 +615,7 @@ impl NativeApp {
             painter.text(
                 Pos2::new(g.rect.min.x + 18.0 * zoom, g.rect.min.y + 24.0 * zoom),
                 egui::Align2::CENTER_CENTER,
-                resolved_node_icon(node),
+                visual.glyph(node.kind),
                 FontId::proportional((16.0 * zoom).clamp(11.0, 22.0)),
                 accent,
             );
@@ -903,6 +904,13 @@ impl NativeApp {
     }
 
     pub(in crate::native) fn topology_inspector(&mut self, ui: &mut egui::Ui, lab: &LabState) {
+        if self
+            .node_rename
+            .as_ref()
+            .is_some_and(|form| self.selected_node.as_deref() != Some(form.node_id.as_str()))
+        {
+            self.node_rename = None;
+        }
         ui.heading("Inspector");
         ui.separator();
         if let Some(cable_id) = self.selected_cable.clone() {
@@ -952,7 +960,7 @@ impl NativeApp {
         }
         if let Some(node_id) = self.selected_node.clone() {
             if let Some(node) = lab.logical.nodes.iter().find(|n| n.id == node_id) {
-                ui.heading(&node.name);
+                self.node_inspector_header(ui, node);
                 ui.label(format!(
                     "{} · {}",
                     kind_label(node.kind),
@@ -966,23 +974,7 @@ impl NativeApp {
                 if let Some(err) = &node.error {
                     ui.label(egui::RichText::new(err).color(ERR_COLOR));
                 }
-                ui.horizontal(|ui| {
-                    ui.label("Apariencia:");
-                    ui.label(
-                        egui::RichText::new(resolved_node_icon(node))
-                            .size(18.0)
-                            .color(resolved_node_color(node)),
-                    );
-                    if ui
-                        .button(format!(
-                            "{} Color e icono…",
-                            egui_phosphor::regular::PALETTE
-                        ))
-                        .clicked()
-                    {
-                        self.open_node_appearance(&node.id);
-                    }
-                });
+                self.node_inspector_appearance(ui, node);
                 ui.separator();
                 ui.strong(format!("Puertos ({})", node.ports.len()));
                 let cables = lab.logical.cables.clone();
@@ -1187,6 +1179,247 @@ impl NativeApp {
                 }
             }
         }
+    }
+
+    /// Cabecera con nombre editable in-place: clic para renombrar, Enter o
+    /// perder el foco confirma, Escape cancela.
+    fn node_inspector_header(&mut self, ui: &mut egui::Ui, node: &LogicalNode) {
+        let editing = self
+            .node_rename
+            .as_ref()
+            .is_some_and(|form| form.node_id == node.id);
+        if editing {
+            let Some(mut form) = self.node_rename.take() else {
+                return;
+            };
+            let mut cancel = false;
+            let mut commit = false;
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 8.0).max(120.0);
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut form.value)
+                        .desired_width(width)
+                        .hint_text("Nombre del nodo"),
+                );
+                if form.focus_requested {
+                    response.request_focus();
+                    form.focus_requested = false;
+                }
+                let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if escape {
+                    cancel = true;
+                } else if enter || response.lost_focus() {
+                    commit = true;
+                }
+            });
+            if cancel {
+                self.node_rename = None;
+            } else if commit {
+                let name = form.value.trim().to_string();
+                if name.is_empty() {
+                    self.toast("El nombre del nodo no puede estar vacío", true);
+                    form.focus_requested = true;
+                    self.node_rename = Some(form);
+                } else {
+                    self.apply_node_rename(&form.node_id, &name);
+                    self.node_rename = None;
+                }
+            } else {
+                self.node_rename = Some(form);
+            }
+            return;
+        }
+        let mut start_editing = false;
+        ui.horizontal(|ui| {
+            let response = ui
+                .add(egui::Button::new(egui::RichText::new(&node.name).heading()).frame(false))
+                .on_hover_text("Haz clic para renombrar");
+            if response.clicked() {
+                start_editing = true;
+            }
+            if response.hovered() {
+                ui.label(
+                    egui::RichText::new(egui_phosphor::regular::PENCIL)
+                        .small()
+                        .color(MUTED),
+                );
+            }
+        });
+        if start_editing {
+            self.node_rename = Some(NodeRenameForm {
+                node_id: node.id.clone(),
+                value: node.name.clone(),
+                focus_requested: true,
+            });
+        }
+    }
+
+    /// Selector compacto y directo de color e icono en el Inspector.
+    fn node_inspector_appearance(&mut self, ui: &mut egui::Ui, node: &LogicalNode) {
+        let visual = NodeVisual::from_node(node);
+        let mut next_color = node.color.clone();
+        let mut next_icon = node.icon.clone();
+        let default_color = default_node_color(node.kind);
+        ui.push_id("inspector-node-appearance", |ui| {
+            ui.label(egui::RichText::new("Color de acento").small().color(MUTED));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = SPACE_XS;
+                for (hex, label) in NODE_COLOR_PRESETS {
+                    let swatch = parse_node_color(hex).unwrap_or(MUTED);
+                    let selected = visual.custom_color == Some(swatch);
+                    let (rect, response) =
+                        ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::click());
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, *label)
+                    });
+                    ui.painter()
+                        .rect_filled(rect, egui::CornerRadius::same(RADIUS_SM), swatch);
+                    let stroke = if selected {
+                        Stroke::new(2.0, Color32::WHITE)
+                    } else if response.hovered() {
+                        Stroke::new(1.5, TEXT_COLOR)
+                    } else {
+                        Stroke::new(1.0, BORDER)
+                    };
+                    ui.painter().rect_stroke(
+                        rect,
+                        egui::CornerRadius::same(RADIUS_SM),
+                        stroke,
+                        egui::StrokeKind::Inside,
+                    );
+                    if response.on_hover_text(*label).clicked() {
+                        next_color = (*hex).to_string();
+                    }
+                }
+                let reset_color = ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new(egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE)
+                                .color(default_color),
+                        )
+                        .frame(false)
+                        .min_size(egui::vec2(22.0, 22.0)),
+                    )
+                    .on_hover_text(format!(
+                        "Usar color predeterminado del tipo ({})",
+                        format_node_color(default_color)
+                    ));
+                if reset_color.clicked() {
+                    next_color.clear();
+                }
+            });
+            ui.add_space(SPACE_XS);
+            let resolved_glyph = visual.glyph(node.kind);
+            let resolved_color = visual.resolved_color(node.kind);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Icono").small().color(MUTED));
+                ui.label(
+                    egui::RichText::new(resolved_glyph)
+                        .size(16.0)
+                        .color(resolved_color),
+                );
+                ui.label(
+                    egui::RichText::new(visual.resolved_icon(node.kind).label())
+                        .small()
+                        .color(MUTED),
+                );
+                if visual.custom_icon.is_some()
+                    && ui
+                        .small_button(format!(
+                            "{} Tipo",
+                            egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE
+                        ))
+                        .on_hover_text("Usar el icono predeterminado del tipo de nodo")
+                        .clicked()
+                {
+                    next_icon.clear();
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(SPACE_XS, SPACE_XS);
+                for icon in NodeIcon::ALL {
+                    let selected = visual.custom_icon == Some(icon);
+                    let color = if selected { resolved_color } else { TEXT_COLOR };
+                    let button = egui::Button::new(
+                        egui::RichText::new(icon.glyph()).size(16.0).color(color),
+                    )
+                    .fill(if selected {
+                        RIBBON_ACTIVE
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .stroke(if selected {
+                        Stroke::new(1.5, resolved_color)
+                    } else {
+                        Stroke::new(1.0, BORDER)
+                    })
+                    .min_size(egui::vec2(30.0, 28.0));
+                    let response = ui
+                        .push_id(("inspector-icon", icon.key()), |ui| {
+                            ui.add(button).on_hover_text(icon.label())
+                        })
+                        .inner;
+                    if response.clicked() {
+                        next_icon = icon.key().to_string();
+                    }
+                }
+            });
+        });
+        if next_color != node.color || next_icon != node.icon {
+            self.apply_node_appearance(&node.id, next_color, next_icon);
+        }
+    }
+
+    fn apply_node_rename(&mut self, node_id: &str, name: &str) {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let Some(lab_id) = self.current_lab.clone() else {
+            return;
+        };
+        let node_id = node_id.to_string();
+        let Some(node) = self
+            .lab_state
+            .as_mut()
+            .and_then(|state| state.logical.nodes.iter_mut().find(|n| n.id == node_id))
+        else {
+            return;
+        };
+        if node.name == name {
+            return;
+        }
+        node.name = name.clone();
+        self.spawn_action("", move |c| {
+            c.rename_node(&lab_id, &node_id, &name)?;
+            Ok(String::new())
+        });
+    }
+
+    fn apply_node_appearance(&mut self, node_id: &str, color: String, icon: String) {
+        let color = color.trim().to_ascii_uppercase();
+        let icon = icon.trim().to_ascii_lowercase();
+        let Some(lab_id) = self.current_lab.clone() else {
+            return;
+        };
+        let node_id = node_id.to_string();
+        let Some(node) = self
+            .lab_state
+            .as_mut()
+            .and_then(|state| state.logical.nodes.iter_mut().find(|n| n.id == node_id))
+        else {
+            return;
+        };
+        if node.color == color && node.icon == icon {
+            return;
+        }
+        node.color = color.clone();
+        node.icon = icon.clone();
+        self.spawn_action("", move |c| {
+            c.set_node_appearance(&lab_id, &node_id, &color, &icon)?;
+            Ok(String::new())
+        });
     }
 }
 

@@ -175,6 +175,7 @@ fn router(state: Arc<AppState>) -> Router {
             "/api/labs/{id}/nodes/{node}/appearance",
             post(set_node_appearance),
         )
+        .route("/api/labs/{id}/nodes/{node}/rename", post(rename_node))
         .route("/api/labs/{id}/nodes/{node}/ports", post(add_node_port))
         .route(
             "/api/labs/{id}/nodes/{node}/ports/{port}",
@@ -1392,6 +1393,31 @@ async fn set_node_appearance(
                 node,
                 color: body.color,
                 icon: body.icon,
+            },
+            ACTION_TIMEOUT,
+        )
+        .await?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+struct NodeRenameBody {
+    name: String,
+}
+
+async fn rename_node(
+    State(app): State<Arc<AppState>>,
+    Path((id, node)): Path<(String, String)>,
+    Json(body): Json<NodeRenameBody>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(
+            &id,
+            Request::RenameNode {
+                node,
+                name: body.name,
             },
             ACTION_TIMEOUT,
         )

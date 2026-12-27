@@ -912,6 +912,7 @@ fn changes_topology(req: &Request) -> bool {
             | Request::CreateNode { .. }
             | Request::DeleteNode { .. }
             | Request::SetNodeAppearance { .. }
+            | Request::RenameNode { .. }
             | Request::ConnectCable { .. }
             | Request::DisconnectCable { .. }
             | Request::SetPositions { .. }

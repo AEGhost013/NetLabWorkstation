@@ -530,6 +530,31 @@ impl Sup {
         Ok(serde_json::to_value(node)?)
     }
 
+    /// Cambia el nombre visible de un nodo lógico sin tocar su primitiva.
+    ///
+    /// Valida el nombre con [`validate_logical_name`], rechaza duplicados y
+    /// devuelve el nodo actualizado.
+    pub(super) fn rename_node(&mut self, id: &str, name: &str) -> Result<Value> {
+        let name = name.trim().to_string();
+        validate_logical_name(&name)?;
+        if self
+            .logical
+            .nodes
+            .iter()
+            .any(|n| n.id != id && n.name == name)
+        {
+            bail!("ya existe un nodo lógico llamado {name}");
+        }
+        let node = self
+            .logical
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == id)
+            .ok_or_else(|| anyhow!("nodo no encontrado"))?;
+        node.name = name;
+        Ok(serde_json::to_value(node)?)
+    }
+
     /// Guarda posiciones de la vista lógica o de la vista de detalle.
     pub(super) fn set_positions(
         &mut self,

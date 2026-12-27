@@ -700,6 +700,15 @@ impl ApiClient {
         )
     }
 
+    /// Cambia el nombre visible de un nodo lógico
+    /// (`POST /api/labs/{id}/nodes/{node}/rename`).
+    pub fn rename_node(&self, lab: &str, node: &str, name: &str) -> Result<Value, String> {
+        self.post_ok(
+            &format!("/api/labs/{}/nodes/{}/rename", enc(lab), enc(node)),
+            json!({ "name": name }),
+        )
+    }
+
     pub fn add_node_port(&self, lab: &str, node: &str) -> Result<Value, String> {
         self.post_ok(
             &format!("/api/labs/{}/nodes/{}/ports", enc(lab), enc(node)),
