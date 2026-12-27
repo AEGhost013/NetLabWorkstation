@@ -111,8 +111,9 @@ Todas las que operan sobre un laboratorio reciben `lab_id`.
 
 | Herramienta | Argumentos | Uso |
 |---|---|---|
-| `netlab_create_node` | `lab_id`, `name`, `kind`, `backend`, `subtype?`, `ports?` (1–32), `x?`, `y?`, `vm?` | Crea nodo lógico y primitiva real |
+| `netlab_create_node` | `lab_id`, `name`, `kind`, `backend`, `subtype?`, `color?`, `icon?`, `ports?` (1–32), `x?`, `y?`, `vm?` | Crea nodo lógico y primitiva real |
 | `netlab_delete_node` | `lab_id`, `node` | **Destructiva**: borra nodo, cables y primitiva |
+| `netlab_set_node_appearance` | `lab_id`, `node`, `color?`, `icon?` | Cambia color (`#RRGGBB`) e icono del nodo; vacío restablece el predeterminado |
 | `netlab_add_node_port` | `lab_id`, `node` | Añade puerto/NIC lógica |
 | `netlab_delete_node_port` | `lab_id`, `node`, `port` | Quita puerto libre (sin cables) |
 | `netlab_connect_cable` | `lab_id`, `a_node`, `a_port`, `b_node`, `b_port` | Conecta puertos y materializa el cable; `b_port: "auto"` usa el primer puerto libre |

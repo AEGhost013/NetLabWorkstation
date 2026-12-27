@@ -113,6 +113,7 @@ estado real del laboratorio (`lab` ignora el nombre). Lanzar un plugin registra
 |---|---|---|---|
 | `POST` | `/api/labs/{id}/nodes` | `NodeCreateRequest` | Nodo lógico creado y primitiva (VM, netns, bridge) |
 | `DELETE` | `/api/labs/{id}/nodes/{node}` | — | Borra nodo, cables y primitiva |
+| `POST` | `/api/labs/{id}/nodes/{node}/appearance` | `{color?, icon?}` | Guarda color (`#RRGGBB` o vacío) e icono (`desktop`, `laptop`, `server`, `router`, `switch`, `internet`, `wifi`, `firewall`, `database`, `printer`, `mobile`, `terminal` o vacío) del nodo; devuelve el nodo actualizado |
 | `POST` | `/api/labs/{id}/nodes/{node}/ports` | — | Añade puerto/NIC lógica |
 | `DELETE` | `/api/labs/{id}/nodes/{node}/ports/{port}` | — | Quita puerto libre (sin cables) |
 | `POST` | `/api/labs/{id}/nodes/{node}/config` | `{config: RouterConfig, ports: RouterPortConfig[]}` | Configura router netns (IPv4 por puerto, forwarding, gateway, NAT) |
@@ -211,6 +212,8 @@ proceso (`SIGHUP` → `SIGKILL` tras 800 ms) al cerrar el WebSocket.
   "kind": "equipment | router | switch | internet",
   "backend": "vm | netns | bridge | uplink",
   "subtype": "pc | server | cloud | alpine | router-netns | router-vm | switch-bridge | switch-vm | internet",
+  "color": "#22c55e",
+  "icon": "firewall",
   "ports": 2,
   "x": 120.0,
   "y": 80.0,

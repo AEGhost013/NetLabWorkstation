@@ -4,7 +4,7 @@
 
 - [x] Backend, supervisor, API, cliente y MCP: campos `color`/`icon` en `LogicalNode`, validación, `Request::SetNodeAppearance`, `POST /api/labs/{id}/nodes/{node}/appearance`, `netlab_set_node_appearance`, persistencia y tests.
 - [x] Frontend nativo: controles de color e icono en el alta de nodo y diálogo de apariencia desde el inspector y el menú contextual; dibujo del lienzo y explorador con icono/color personalizados.
-- [ ] Documentación sincronizada (`README.md`, `docs/`) y verificación completa.
+- [x] Documentación sincronizada (`README.md`, `docs/`) y verificación completa.
 
 ---
 

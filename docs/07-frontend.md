@@ -228,10 +228,13 @@ netlab-workstation gui --connect-only --port 8787
   `POST /layout` (`view: "logical"`), clic en dos puertos para cablear y cables curvos
   anclados a sus puertos. El inspector muestra puertos, MAC/IP/direcciones, acciones
   de VM (iniciar/detener/serial/VNC/instantáneas/ISO), configuración/shell del router
-  netns, uplink y borrado; el menú contextual del lienzo (clic derecho) distingue nodo,
-  cable o fondo vacío y reutiliza esas mismas acciones con confirmación. El verde `#22c55e` se
-  reserva a VMs/nodos en ejecución y enlaces activos; los tipos usan acentos neutros y
-  las VMs detenidas se atenúan con `OFF`.
+  netns, uplink y borrado; también permite editar la **apariencia** del nodo (color de
+  acento con selector, paleta y muestras, e icono de un catálogo de 12 opciones) desde
+  el inspector, el menú contextual o el alta de nodo. El menú contextual del lienzo
+  (clic derecho) distingue nodo, cable o fondo vacío y reutiliza esas mismas acciones con
+  confirmación. El verde `#22c55e` se reserva a VMs/nodos en ejecución y enlaces activos;
+  sin color personalizado los tipos usan acentos neutros y las VMs detenidas se atenúan
+  con `OFF`; el explorador izquierdo refleja el icono y el color elegidos.
 - `views/`: un archivo por vista — `hood.rs` (vista «Bajo el capó»: bridges, VMs, taps,
   veth/VLAN, disposición automática o `hood_positions` con arrastre, zoom/paneo, guardado
   `POST /layout` `view: "hood"`, inspector con acciones de VM, NIC, master L2, backup de
@@ -292,8 +295,9 @@ netlab-workstation gui --connect-only --port 8787
 - **Clic derecho**: abre menús contextuales con las mismas acciones y confirmaciones
   que los botones visibles. Cada acción destructiva sigue pasando por `ConfirmAction` y
   `ConfirmDialog` (`Supr` muestra el atajo en la fila).
-  - **Topología**: nodo (inspeccionar; en VM iniciar/detener/forzar, serial, VNC,
-    instantáneas, ISO; en router netns terminal y configuración; eliminar nodo), cable
+  - **Topología**: nodo (inspeccionar, color e icono; en VM iniciar/detener/forzar,
+    serial, VNC, instantáneas, ISO; en router netns terminal y configuración; eliminar
+    nodo), cable
     (desconectar con confirmación) y lienzo vacío (nuevo nodo, bridge, veth, VLAN y
     centrar).
   - **Bajo el capó**: VM, bridge, interfaz (aplicar/quitar master y eliminar veth/VLAN)

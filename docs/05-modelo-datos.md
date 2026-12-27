@@ -26,6 +26,7 @@ control del supervisor:
 | `snapshot_vm` / `restore_vm` / `del_snapshot` / `list_snapshots` | `name`, `snapshot` | Instantáneas de VM |
 | `create_node` | `spec: NodeCreateRequest` | Crear nodo lógico y primitiva |
 | `delete_node` | `id` | Borrar nodo, cables y primitiva |
+| `set_node_appearance` | `node`, `color`, `icon` | Cambiar color e icono del nodo lógico |
 | `connect_cable` | `a`, `b: CableEndpoint` | Crear cable y primitivas |
 | `disconnect_cable` | `id` | Eliminar cable y primitivas |
 | `set_positions` | `view`, `positions` | Guardar layout de vista |
@@ -75,6 +76,8 @@ Alpine Tiny Cloud.
   "kind": "equipment | router | switch | internet",
   "backend": "vm | netns | bridge | uplink",
   "subtype": "pc | server | cloud | alpine | router-netns | router-vm | switch-bridge | switch-vm | internet",
+  "color": "#22c55e",
+  "icon": "firewall",
   "ref_name": "pc1",
   "x": 100.0,
   "y": 120.0,
@@ -84,6 +87,9 @@ Alpine Tiny Cloud.
   "error": null
 }
 ```
+
+`color` e `icon` son opcionales (cadena vacía = apariencia predeterminada del
+tipo de nodo); se persisten en `lab.json` y en las exportaciones.
 
 `LogicalPort`: `{ id, name, nic?, ifname?, ipv4?, mac?, addresses: [] }`.
 
