@@ -58,6 +58,7 @@ impl NativeApp {
         self.dialog_snapshots(ctx);
         self.dialog_topo_snapshots(ctx);
         self.dialog_iso(ctx);
+        self.dialog_shared_folders(ctx);
         self.dialog_resources(ctx);
         self.dialog_confirm(ctx);
     }

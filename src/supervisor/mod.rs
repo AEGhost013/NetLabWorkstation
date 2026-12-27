@@ -44,6 +44,7 @@ use terminal::spawn_shell_listener;
 const MAX_EVENTS: usize = 120;
 const SERIAL_RING: usize = 64 * 1024;
 const MAX_NICS: usize = 8;
+const MAX_SHARED_FOLDERS: usize = 16;
 
 /// Espera máxima a que el invitado se apague por ACPI (`system_powerdown`)
 /// tras sincronizar su disco, antes de recurrir a SIGTERM.
@@ -273,6 +274,10 @@ fn dispatch(s: &mut Sup, req: Request) -> (String, Result<Value>, bool) {
         Request::SetVmIso { name, iso } => {
             let action = format!("vm-iso:{name}");
             (action, s.set_vm_iso(&name, iso), false)
+        }
+        Request::SetVmSharedFolders { name, folders } => {
+            let action = format!("vm-shared-folders:{name}");
+            (action, s.set_vm_shared_folders(&name, folders), false)
         }
         Request::SnapshotVm { name, snapshot } => {
             let action = format!("vm-snapshot:{name}:{snapshot}");

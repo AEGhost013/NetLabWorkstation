@@ -357,6 +357,25 @@ mod tests {
     }
 
     #[test]
+    fn comando_de_montaje_9p_indica_etiqueta_y_permisos() {
+        let ro = crate::protocol::SharedFolder {
+            name: "docs".into(),
+            path: "/tmp".into(),
+            read_only: true,
+        };
+        let cmd = shared_mount_command(&ro);
+        assert!(cmd.contains("version=9p2000.L,ro"));
+        assert!(cmd.contains("netlab_docs /mnt/docs"));
+        let rw = crate::protocol::SharedFolder {
+            read_only: false,
+            ..ro
+        };
+        let cmd = shared_mount_command(&rw);
+        assert!(cmd.contains("version=9p2000.L "));
+        assert!(!cmd.contains(",ro"));
+    }
+
+    #[test]
     fn traduce_estados_y_tipos_del_protocolo() {
         assert_eq!(state_label("running"), "en marcha");
         assert_eq!(state_label("stopped"), "detenida");

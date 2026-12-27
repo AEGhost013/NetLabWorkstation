@@ -8,10 +8,19 @@ pub(super) fn schemas() -> Vec<Value> {
     let lab_id = json!({ "type": "string", "description": "Id alfanumérico del laboratorio" });
     let vm_name = json!({ "type": "string", "description": "Nombre de la VM" });
     let snap = json!({ "type": "string", "description": "Nombre de la instantánea" });
+    let shared_folders = json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string", "description": "Nombre corto único (1–32, letras/números/._-); etiqueta 9p netlab_<name>" },
+            "path": { "type": "string", "description": "Ruta absoluta de una carpeta existente del host" },
+            "read_only": { "type": "boolean", "description": "Solo lectura (por defecto true)" }
+        },
+        "required": ["name", "path"]
+    });
     vec![
         json!({
             "name": "netlab_add_vm",
-            "description": "Crea una VM QEMU/KVM con disco qcow2 (nuevo o copiado de una imagen base), ISO opcional, NICs hacia bridges y cloud-init opcional. Campos compatibles: lab_id, name, memory_mb, cpus, disk_gb, iso, disk_image (ruta a qcow2 base, p. ej. Alpine Cloud tiny), offline (sin NICs, -nic none), bridge, mac, nics (array de {bridge, mac}), cloud_init ({user, password, ssh_key, profile: 'alpine-tiny'}).",
+            "description": "Crea una VM QEMU/KVM con disco qcow2 (nuevo o copiado de una imagen base), ISO opcional, NICs hacia bridges, cloud-init opcional y carpetas compartidas virtio-9p. Campos compatibles: lab_id, name, memory_mb, cpus, disk_gb, iso, disk_image (ruta a qcow2 base, p. ej. Alpine Cloud tiny), offline (sin NICs, -nic none), bridge, mac, nics (array de {bridge, mac}), cloud_init ({user, password, ssh_key, profile: 'alpine-tiny'}), shared_folders (array de {name, path, read_only?}). Cada carpeta se expone como etiqueta 9p netlab_<name> (solo lectura por defecto).",
             "inputSchema": schema(json!({
                 "lab_id": lab_id,
                 "name": vm_name,
@@ -42,8 +51,18 @@ pub(super) fn schemas() -> Vec<Value> {
                         "ssh_key": { "type": "string" },
                         "profile": { "type": "string", "description": "cloud-init (genérico) o alpine-tiny (Alpine Tiny Cloud offline: contraseña para root y alpine)" }
                     }
-                }
+                },
+                "shared_folders": shared_folders_schema(&shared_folders)
             }), &["lab_id", "name"])
+        }),
+        json!({
+            "name": "netlab_set_vm_shared_folders",
+            "description": "Reemplaza las carpetas del host compartidas con una VM mediante virtio-9p. Cada carpeta se expone como etiqueta netlab_<name> (read_only=true por defecto). Si la VM está en marcha, los cambios se aplican al reiniciarla. En el invitado: sudo mkdir -p /mnt/<name> && sudo mount -t 9p -o trans=virtio,version=9p2000.L[,ro] netlab_<name> /mnt/<name>.",
+            "inputSchema": schema(json!({
+                "lab_id": lab_id,
+                "name": vm_name,
+                "folders": shared_folders_schema(&shared_folders)
+            }), &["lab_id", "name", "folders"])
         }),
         json!({
             "name": "netlab_delete_vm",
@@ -146,6 +165,15 @@ pub(super) fn schemas() -> Vec<Value> {
     ]
 }
 
+/// Esquema de una carpeta compartida reutilizado por alta y edición.
+fn shared_folders_schema(item: &Value) -> Value {
+    json!({
+        "type": "array",
+        "maxItems": 16,
+        "items": item
+    })
+}
+
 /// Ejecuta una herramienta de este dominio; devuelve error si no pertenece.
 pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, ToolError> {
     match name {
@@ -209,6 +237,24 @@ pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, To
                 "POST",
                 format!("/api/labs/{}/vms/{}/iso", enc(&lab), enc(&vm)),
                 Some(json!({ "iso": iso })),
+            )
+        }
+        "netlab_set_vm_shared_folders" => {
+            let lab = req_str(args, "lab_id")?;
+            let vm = req_str(args, "name")?;
+            let folders = match args.get("folders") {
+                Some(value) if value.is_array() => value.clone(),
+                _ => {
+                    return Err(ToolError::Failed(
+                        "el argumento «folders» debe ser un array de {name, path, read_only?}"
+                            .into(),
+                    ));
+                }
+            };
+            api.call(
+                "PUT",
+                format!("/api/labs/{}/vms/{}/shared-folders", enc(&lab), enc(&vm)),
+                Some(json!({ "folders": folders })),
             )
         }
         "netlab_get_vm_serial" => {

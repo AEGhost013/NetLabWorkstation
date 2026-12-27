@@ -2,8 +2,8 @@
 
 Binario: `netlab-workstation`. Todos los subcomandos aceptan la opción global
 `--home <dir>` (o la variable `NETLAB_HOME`) para fijar el directorio de estado;
-sin ella se usa `~/.netlab-workstation`. Sin subcomando se asume `serve` en el
-puerto 8787.
+sin ella se usa `~/.netlab-workstation`. Sin subcomando se abre el frontend
+nativo (`gui`) en el puerto 8787; para la UI web hay que pedir `serve`.
 
 ## Subcomandos
 

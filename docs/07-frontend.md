@@ -55,7 +55,7 @@ Orden en `assets/index.html`:
 | Vista (`data-view`) | Contenido |
 |---|---|
 | `topology` | Topología SVG con conmutador **Lógica / Bajo el capó**, zoom, centrar, restablecer disposición ⟲, inspector lateral |
-| `machines` | Tabla de VMs con acciones (arrancar/parar, consola, VNC, snapshots, ISO, eliminar) |
+| `machines` | Tabla de VMs con acciones (arrancar/parar, consola, VNC, snapshots, ISO, eliminar); las carpetas compartidas se gestionan en el frontend nativo |
 | `network` | Bridges, creación de veth y VLAN, tabla de interfaces, master L2, uplink autorizado (NAT/host_if) |
 | `terminal` | Botones para shell del lab, shell del host (con casilla de confirmación) y consolas de VMs |
 | `audit` | Tabla de eventos de auditoría del laboratorio |
@@ -249,8 +249,9 @@ netlab-workstation gui --connect-only --port 8787
   veth/VLAN, disposición automática o `hood_positions` con arrastre, zoom/paneo, guardado
   `POST /layout` `view: "hood"`, inspector con acciones de VM, NIC, master L2, backup de
   disco y borrado; menú contextual sobre VM, bridge, interfaz o fondo), `machines.rs`
-  (VM, snapshots, ISO, adjuntar NIC, VNC, subida/descarga de disco qcow2, borrado con
-  confirmación, opción de conservar disco y menú contextual de tarjeta),
+  (VM, snapshots, ISO, carpetas compartidas virtio-9p, adjuntar NIC, VNC,
+  subida/descarga de disco qcow2, borrado con confirmación, opción de conservar disco y
+  menú contextual de tarjeta),
   `network.rs` (bridges, veth, VLAN, master L2, uplink autorizado y menús contextuales
   de fila), `terminal.rs` (shell del lab/host
   con casilla de confirmación y routers netns; las consolas seriales y pantallas VNC se
@@ -260,9 +261,12 @@ netlab-workstation gui --connect-only --port 8787
   tarjetas, panel de detalles/acciones y ribbon contextual con navegación, filtrado y
   acciones), `settings.rs` (preflight y datos de ajustes) y `views/mod.rs`
   (helper de estado de carga compartido).
-- `dialogs/`: `lab.rs` (alta de laboratorio), `vm.rs` (VM, instantáneas e ISO; los
+- `dialogs/`: `lab.rs` (alta de laboratorio), `vm.rs` (VM, instantáneas, ISO y
+  carpetas compartidas virtio-9p; el alta de VM y el diálogo «Carpetas compartidas…»
+  comparten un editor con nombre, ruta del host o desplegable de la biblioteca,
+  casilla «Solo lectura» y el comando `mount -t 9p` listo para copiar; los
   campos de ISO e imagen qcow2, la edición de ISO y la subida/descarga de discos en
-  `views/machines.rs` usan el selector nativo «Examinar…»),
+  `views/machines.rs` usan el selector nativo «Examinar…» o de carpetas),
   `node.rs` (nodo lógico y router netns), `network.rs` (uplink y primitivas L2),
   `topology.rs` (instantáneas de topología: guardar y restaurar como lab nuevo),
   `resources.rs` (nueva carpeta, renombrar, mover/copiar, subir con selector nativo de
@@ -313,7 +317,7 @@ netlab-workstation gui --connect-only --port 8787
   - **Bajo el capó**: VM, bridge, interfaz (aplicar/quitar master y eliminar veth/VLAN)
     y fondo (crear bridge/veth/VLAN, centrar y restablecer disposición).
   - **Máquinas**: tarjeta de VM (arrancar/detener/forzar, consola serial, VNC,
-    instantáneas, cambiar ISO y eliminar con confirmación).
+    instantáneas, cambiar ISO, carpetas compartidas y eliminar con confirmación).
   - **Red**: fila de bridge (eliminar) y de interfaz (aplicar/quitar master y eliminar
     veth/VLAN); loopback no ofrece acciones destructivas.
   - **Recursos**: tarjetas y nodos del árbol (abrir carpeta, descargar, acciones de
