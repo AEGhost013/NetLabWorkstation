@@ -187,6 +187,24 @@ impl NativeApp {
         self.spawn_task(|client| Msg::Isos(client.isos()));
     }
 
+    /// Abre el editor de color e icono de un nodo lógico existente.
+    pub(in crate::native) fn open_node_appearance(&mut self, node_id: &str) {
+        let Some(node) = self
+            .lab_state
+            .as_ref()
+            .and_then(|lab| lab.logical.nodes.iter().find(|node| node.id == node_id))
+        else {
+            return;
+        };
+        self.node_appearance = Some(NodeAppearanceForm {
+            node_id: node.id.clone(),
+            node_name: node.name.clone(),
+            kind: node.kind,
+            color: node.color.clone(),
+            icon: node.icon.clone(),
+        });
+    }
+
     pub(in crate::native) fn open_router_form(&mut self, node_id: &str) {
         let Some(lab) = &self.lab_state else { return };
         let Some(node) = lab.logical.nodes.iter().find(|node| node.id == node_id) else {

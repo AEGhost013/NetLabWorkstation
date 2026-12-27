@@ -197,6 +197,8 @@ pub(super) fn build_node_request(form: &NodeForm) -> Result<NodeCreateRequest, S
         kind,
         backend,
         subtype: form.subtype.clone(),
+        color: form.color.trim().to_ascii_uppercase(),
+        icon: form.icon.trim().to_ascii_lowercase(),
         ports: form.ports.clamp(1, 8),
         x: None,
         y: None,
@@ -275,6 +277,8 @@ mod tests {
         assert_eq!(req.kind, NodeKind::Router);
         assert_eq!(req.backend, NodeBackend::Netns);
         assert_eq!(req.ports, 3);
+        assert_eq!(req.color, "");
+        assert_eq!(req.icon, "");
         assert!(req.vm.is_none());
 
         form.kind = "internet".into();

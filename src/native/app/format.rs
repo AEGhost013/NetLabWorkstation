@@ -1,6 +1,7 @@
 //! Etiquetas, colores y formato de valores para la interfaz nativa.
 
-use crate::protocol::{NodeBackend, NodeKind};
+use crate::protocol::{LogicalNode, NodeBackend, NodeKind};
+use eframe::egui::Color32;
 
 /// Recorta una etiqueta larga (por ejemplo el nombre del laboratorio en una
 /// pestaña de documento) a `max_chars` caracteres añadiendo elipsis.
@@ -54,6 +55,145 @@ pub(in crate::native) fn backend_label(backend: NodeBackend) -> &'static str {
         NodeBackend::Bridge => "Bridge Linux",
         NodeBackend::Uplink => "Uplink autorizado",
     }
+}
+
+/// Opción del catálogo de iconos para personalizar nodos lógicos.
+pub(in crate::native) struct NodeIconChoice {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub glyph: &'static str,
+}
+
+/// Catálogo de iconos seleccionables (claves compartidas con el validador).
+pub(in crate::native) const NODE_ICON_CHOICES: &[NodeIconChoice] = &[
+    NodeIconChoice {
+        key: "desktop",
+        label: "Equipo",
+        glyph: egui_phosphor::regular::DESKTOP,
+    },
+    NodeIconChoice {
+        key: "laptop",
+        label: "Portátil",
+        glyph: egui_phosphor::regular::LAPTOP,
+    },
+    NodeIconChoice {
+        key: "server",
+        label: "Servidor",
+        glyph: egui_phosphor::regular::HARD_DRIVES,
+    },
+    NodeIconChoice {
+        key: "router",
+        label: "Router",
+        glyph: egui_phosphor::regular::SHARE_NETWORK,
+    },
+    NodeIconChoice {
+        key: "switch",
+        label: "Switch",
+        glyph: egui_phosphor::regular::BRIDGE,
+    },
+    NodeIconChoice {
+        key: "internet",
+        label: "Internet",
+        glyph: egui_phosphor::regular::CLOUD,
+    },
+    NodeIconChoice {
+        key: "wifi",
+        label: "Wi-Fi",
+        glyph: egui_phosphor::regular::WIFI_HIGH,
+    },
+    NodeIconChoice {
+        key: "firewall",
+        label: "Cortafuegos",
+        glyph: egui_phosphor::regular::SHIELD_CHECK,
+    },
+    NodeIconChoice {
+        key: "database",
+        label: "Base de datos",
+        glyph: egui_phosphor::regular::DATABASE,
+    },
+    NodeIconChoice {
+        key: "printer",
+        label: "Impresora",
+        glyph: egui_phosphor::regular::PRINTER,
+    },
+    NodeIconChoice {
+        key: "mobile",
+        label: "Móvil",
+        glyph: egui_phosphor::regular::DEVICE_MOBILE,
+    },
+    NodeIconChoice {
+        key: "terminal",
+        label: "Terminal",
+        glyph: egui_phosphor::regular::TERMINAL_WINDOW,
+    },
+];
+
+/// Paleta de atajos de color para el editor de apariencia de nodos.
+pub(in crate::native) const NODE_COLOR_PRESETS: &[(&str, &str)] = &[
+    ("#60A5FA", "Azul"),
+    ("#38BDF8", "Cielo"),
+    ("#22C55E", "Verde"),
+    ("#14B8A6", "Turquesa"),
+    ("#EAB308", "Amarillo"),
+    ("#F59E0B", "Ámbar"),
+    ("#F97316", "Naranja"),
+    ("#EF4444", "Rojo"),
+    ("#EC4899", "Rosa"),
+    ("#A855F7", "Morado"),
+    ("#94A3B8", "Gris"),
+];
+
+/// Icono predeterminado según el tipo de nodo.
+pub(in crate::native) fn default_node_icon(kind: NodeKind) -> &'static str {
+    use egui_phosphor::regular::{BRIDGE, CLOUD, DESKTOP, SHARE_NETWORK};
+    match kind {
+        NodeKind::Equipment => DESKTOP,
+        NodeKind::Router => SHARE_NETWORK,
+        NodeKind::Switch => BRIDGE,
+        NodeKind::Internet => CLOUD,
+    }
+}
+
+/// Color de acento predeterminado según el tipo de nodo.
+pub(in crate::native) fn default_node_color(kind: NodeKind) -> Color32 {
+    match kind {
+        NodeKind::Equipment => Color32::from_rgb(100, 116, 139),
+        NodeKind::Router => Color32::from_rgb(129, 140, 248),
+        NodeKind::Switch => Color32::from_rgb(56, 189, 248),
+        NodeKind::Internet => Color32::from_rgb(251, 191, 36),
+    }
+}
+
+/// Convierte un color `#RRGGBB` en [`Color32`] si el formato es válido.
+pub(in crate::native) fn parse_node_color(raw: &str) -> Option<Color32> {
+    let hex = raw.trim().strip_prefix('#')?;
+    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some(Color32::from_rgb(r, g, b))
+}
+
+/// Formatea un color como `#RRGGBB`.
+pub(in crate::native) fn format_node_color(color: Color32) -> String {
+    format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b())
+}
+
+/// Glifo del icono de un nodo, respetando el icono personalizado si es válido.
+pub(in crate::native) fn resolved_node_icon(node: &LogicalNode) -> &'static str {
+    let key = node.icon.trim();
+    NODE_ICON_CHOICES
+        .iter()
+        .find(|choice| choice.key == key)
+        .map(|choice| choice.glyph)
+        .unwrap_or_else(|| default_node_icon(node.kind))
+}
+
+/// Color de acento de un nodo, respetando el color personalizado si es válido.
+pub(in crate::native) fn resolved_node_color(node: &LogicalNode) -> Color32 {
+    parse_node_color(&node.color).unwrap_or_else(|| default_node_color(node.kind))
 }
 
 pub(in crate::native) fn base_name(path: &str) -> String {
@@ -173,6 +313,65 @@ mod tests {
         assert_eq!(kind_label(NodeKind::Router), "Router");
         assert_eq!(backend_label(NodeBackend::Netns), "Netns Linux");
         assert_eq!(backend_label(NodeBackend::Uplink), "Uplink autorizado");
+    }
+
+    #[test]
+    fn iconos_y_colores_de_nodo_se_resuelven_con_respaldo() {
+        use crate::validate::NODE_ICONS;
+        for key in NODE_ICONS {
+            assert!(
+                NODE_ICON_CHOICES.iter().any(|choice| choice.key == key),
+                "falta el icono {key} en el catálogo nativo"
+            );
+        }
+        assert_eq!(
+            parse_node_color("#22C55E"),
+            Some(Color32::from_rgb(34, 197, 94))
+        );
+        assert_eq!(format_node_color(Color32::from_rgb(34, 197, 94)), "#22C55E");
+        assert!(parse_node_color("rojo").is_none());
+        assert!(parse_node_color("#12345").is_none());
+        let mut node = LogicalNode {
+            id: "n".into(),
+            name: "Nodo".into(),
+            kind: NodeKind::Router,
+            backend: NodeBackend::Netns,
+            subtype: String::new(),
+            color: String::new(),
+            icon: String::new(),
+            ref_name: String::new(),
+            x: 0.0,
+            y: 0.0,
+            ports: Vec::new(),
+            router: None,
+            status: String::new(),
+            error: None,
+        };
+        assert_eq!(
+            resolved_node_color(&node),
+            default_node_color(NodeKind::Router)
+        );
+        assert_eq!(
+            resolved_node_icon(&node),
+            default_node_icon(NodeKind::Router)
+        );
+        node.color = "#22c55e".into();
+        node.icon = "firewall".into();
+        assert_eq!(resolved_node_color(&node), Color32::from_rgb(34, 197, 94));
+        assert_eq!(
+            resolved_node_icon(&node),
+            egui_phosphor::regular::SHIELD_CHECK
+        );
+        node.color = "#invalido".into();
+        node.icon = "desconocido".into();
+        assert_eq!(
+            resolved_node_color(&node),
+            default_node_color(NodeKind::Router)
+        );
+        assert_eq!(
+            resolved_node_icon(&node),
+            default_node_icon(NodeKind::Router)
+        );
     }
 
     #[test]

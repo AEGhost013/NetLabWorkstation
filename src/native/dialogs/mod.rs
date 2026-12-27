@@ -51,6 +51,7 @@ impl NativeApp {
         self.dialog_new_lab(ctx);
         self.dialog_new_vm(ctx);
         self.dialog_new_node(ctx);
+        self.dialog_node_appearance(ctx);
         self.dialog_router(ctx);
         self.dialog_uplink(ctx);
         self.dialog_l2(ctx);
