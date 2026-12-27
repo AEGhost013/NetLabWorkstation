@@ -105,6 +105,8 @@ impl Sup {
             kind: NodeKind::Internet,
             backend: NodeBackend::Uplink,
             subtype: "uplink".into(),
+            color: String::new(),
+            icon: String::new(),
             ref_name: "internet".into(),
             x: 700.0,
             y: 110.0,
@@ -147,6 +149,8 @@ impl Sup {
             kind: NodeKind::Switch,
             backend: NodeBackend::Bridge,
             subtype: "bridge".into(),
+            color: String::new(),
+            icon: String::new(),
             ref_name: name.to_string(),
             x,
             y,
@@ -190,6 +194,8 @@ impl Sup {
             } else {
                 subtype.to_string()
             },
+            color: String::new(),
+            icon: String::new(),
             ref_name: name.to_string(),
             x,
             y,
@@ -284,6 +290,10 @@ impl Sup {
         let x = req.x.unwrap_or(ax);
         let y = req.y.unwrap_or(ay);
         let subtype = req.subtype.trim().to_string();
+        let color = req.color.trim().to_ascii_uppercase();
+        let icon = req.icon.trim().to_ascii_lowercase();
+        validate_node_color(&color)?;
+        validate_node_icon(&icon)?;
 
         match backend {
             NodeBackend::Vm => {
@@ -348,6 +358,8 @@ impl Sup {
                     n.x = x;
                     n.y = y;
                     n.kind = kind;
+                    n.color = color;
+                    n.icon = icon;
                     n.subtype = if subtype.is_empty() {
                         n.subtype.clone()
                     } else {
@@ -390,6 +402,8 @@ impl Sup {
                     };
                     n.x = x;
                     n.y = y;
+                    n.color = color;
+                    n.icon = icon;
                     n.ports = logical_ports(ports, false);
                 }
                 Ok(json!({ "id": id, "name": name, "kind": "switch", "backend": "bridge" }))
@@ -400,9 +414,12 @@ impl Sup {
                     bail!("el número de puertos de un router netns debe estar entre 1 y 8");
                 }
                 self.create_netns_router(&name, ports, x, y, &subtype)?;
-                Ok(
-                    json!({ "id": format!("rt:{name}"), "name": name, "kind": "router", "backend": "netns" }),
-                )
+                let id = format!("rt:{name}");
+                if let Some(n) = self.logical.nodes.iter_mut().find(|n| n.id == id) {
+                    n.color = color;
+                    n.icon = icon;
+                }
+                Ok(json!({ "id": id, "name": name, "kind": "router", "backend": "netns" }))
             }
             NodeBackend::Uplink => {
                 let node = LogicalNode {
@@ -415,6 +432,8 @@ impl Sup {
                     } else {
                         subtype
                     },
+                    color: color.clone(),
+                    icon: icon.clone(),
                     ref_name: "internet".into(),
                     x,
                     y,
@@ -483,6 +502,32 @@ impl Sup {
             }
         }
         Ok(json!({ "id": id, "deleted": true }))
+    }
+
+    /// Actualiza el color y el icono de un nodo lógico sin tocar su primitiva.
+    ///
+    /// Acepta color vacío o `#RRGGBB` e icono vacío o una clave de
+    /// [`crate::validate::NODE_ICONS`]; normaliza a mayúsculas/minúsculas y
+    /// devuelve el nodo actualizado.
+    pub(super) fn set_node_appearance(
+        &mut self,
+        id: &str,
+        color: &str,
+        icon: &str,
+    ) -> Result<Value> {
+        let color = color.trim().to_ascii_uppercase();
+        let icon = icon.trim().to_ascii_lowercase();
+        validate_node_color(&color)?;
+        validate_node_icon(&icon)?;
+        let node = self
+            .logical
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == id)
+            .ok_or_else(|| anyhow!("nodo no encontrado"))?;
+        node.color = color;
+        node.icon = icon;
+        Ok(serde_json::to_value(node)?)
     }
 
     /// Guarda posiciones de la vista lógica o de la vista de detalle.

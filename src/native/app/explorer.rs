@@ -61,19 +61,15 @@ impl NativeApp {
                         } else {
                             &node.status
                         };
-                        let color = if running || status.eq_ignore_ascii_case("up") {
+                        let custom_color = parse_node_color(&node.color);
+                        let color = if let Some(color) = custom_color {
+                            color
+                        } else if running || status.eq_ignore_ascii_case("up") {
                             RUNNING_COLOR
                         } else {
                             MUTED
                         };
-                        let icon = match node.kind {
-                            crate::protocol::NodeKind::Equipment => egui_phosphor::regular::DESKTOP,
-                            crate::protocol::NodeKind::Router => {
-                                egui_phosphor::regular::SHARE_NETWORK
-                            }
-                            crate::protocol::NodeKind::Switch => egui_phosphor::regular::BRIDGE,
-                            crate::protocol::NodeKind::Internet => egui_phosphor::regular::CLOUD,
-                        };
+                        let icon = resolved_node_icon(node);
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(icon).color(color));
                             if ui

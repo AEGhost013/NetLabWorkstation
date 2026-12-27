@@ -330,6 +330,9 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "netlab_create_lab"));
         assert!(tools.iter().any(|t| t["name"] == "netlab_add_vm"));
         assert!(tools.iter().any(|t| t["name"] == "netlab_create_node"));
+        assert!(tools
+            .iter()
+            .any(|t| t["name"] == "netlab_set_node_appearance"));
         assert!(tools.iter().any(|t| t["name"] == "netlab_connect_cable"));
         assert!(tools.iter().any(|t| t["name"] == "netlab_run_plugin"));
         for tool in tools {

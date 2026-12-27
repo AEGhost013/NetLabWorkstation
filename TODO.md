@@ -1,4 +1,14 @@
-# TODO — Carpetas compartidas en VMs (virtio-9p)
+# TODO — Seguimiento de tareas
+
+## Apariencia de nodos de la topología (color e icono)
+
+- [x] Backend, supervisor, API, cliente y MCP: campos `color`/`icon` en `LogicalNode`, validación, `Request::SetNodeAppearance`, `POST /api/labs/{id}/nodes/{node}/appearance`, `netlab_set_node_appearance`, persistencia y tests.
+- [x] Frontend nativo: controles de color e icono en el alta de nodo y diálogo de apariencia desde el inspector y el menú contextual; dibujo del lienzo y explorador con icono/color personalizados.
+- [x] Documentación sincronizada (`README.md`, `docs/`) y verificación completa.
+
+---
+
+# TODO — Explorador de recursos
 
 - [x] Backend y supervisor: modelo `SharedFolder`, validación, virtfs 9p en QEMU, RPC y API REST (`GET`/`PUT /api/labs/{id}/vms/{name}/shared-folders`), persistencia/restauración/exportación.
 - [x] Cliente Rust y frontend nativo: campos en «Nueva VM», diálogo «Carpetas compartidas…» en VM existentes, selector de biblioteca/carpeta del host y ayuda con el comando de montaje 9p.

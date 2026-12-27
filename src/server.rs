@@ -171,6 +171,10 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/labs/{id}/uplink", post(create_uplink))
         .route("/api/labs/{id}/nodes", post(create_node))
         .route("/api/labs/{id}/nodes/{node}", delete_route(delete_node))
+        .route(
+            "/api/labs/{id}/nodes/{node}/appearance",
+            post(set_node_appearance),
+        )
         .route("/api/labs/{id}/nodes/{node}/ports", post(add_node_port))
         .route(
             "/api/labs/{id}/nodes/{node}/ports/{port}",
@@ -1362,6 +1366,35 @@ async fn delete_node(
     let value = app
         .manager
         .request(&id, Request::DeleteNode { id: node }, ACTION_TIMEOUT)
+        .await?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+struct NodeAppearanceBody {
+    #[serde(default)]
+    color: String,
+    #[serde(default)]
+    icon: String,
+}
+
+async fn set_node_appearance(
+    State(app): State<Arc<AppState>>,
+    Path((id, node)): Path<(String, String)>,
+    Json(body): Json<NodeAppearanceBody>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(
+            &id,
+            Request::SetNodeAppearance {
+                node,
+                color: body.color,
+                icon: body.icon,
+            },
+            ACTION_TIMEOUT,
+        )
         .await?;
     Ok(Json(value))
 }

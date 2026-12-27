@@ -156,6 +156,10 @@ su laboratorio.
 - El inspector de nodo muestra MAC e IP observadas en el netns del lab y en el
   de cada router; en VMs permite **Cambiar ISO** (deshabilitado en marcha) y
   consola/VNC/snapshots.
+- Cada nodo puede personalizar su **color de acento** (`#RRGGBB`) y su **icono**
+  (catálogo de claves en `validate::NODE_ICONS`); vacío usa el predeterminado del
+  tipo. Se cambia con `Request::SetNodeAppearance` / `POST .../appearance`, se
+  valida en el supervisor y se conserva al guardar, exportar e importar.
 
 ### Cables
 

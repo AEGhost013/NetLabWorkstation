@@ -302,6 +302,10 @@ fn dispatch(s: &mut Sup, req: Request) -> (String, Result<Value>, bool) {
             let action = format!("node-del:{id}");
             (action, s.delete_node(&id), false)
         }
+        Request::SetNodeAppearance { node, color, icon } => {
+            let action = format!("node-appearance:{node}");
+            (action, s.set_node_appearance(&node, &color, &icon), false)
+        }
         Request::ConnectCable { a, b } => {
             let action = format!("cable:{}:{}<->{}:{}", a.node, a.port, b.node, b.port);
             (action, s.connect_cable(a, b), false)

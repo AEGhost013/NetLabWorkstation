@@ -685,6 +685,21 @@ impl ApiClient {
         self.delete_ok(&format!("/api/labs/{}/nodes/{}", enc(lab), enc(node)))
     }
 
+    /// Actualiza el color (`#RRGGBB` o vacío) y el icono (clave o vacío) de un
+    /// nodo lógico (`POST /api/labs/{id}/nodes/{node}/appearance`).
+    pub fn set_node_appearance(
+        &self,
+        lab: &str,
+        node: &str,
+        color: &str,
+        icon: &str,
+    ) -> Result<Value, String> {
+        self.post_ok(
+            &format!("/api/labs/{}/nodes/{}/appearance", enc(lab), enc(node)),
+            json!({ "color": color, "icon": icon }),
+        )
+    }
+
     pub fn add_node_port(&self, lab: &str, node: &str) -> Result<Value, String> {
         self.post_ok(
             &format!("/api/labs/{}/nodes/{}/ports", enc(lab), enc(node)),

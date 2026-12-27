@@ -16,22 +16,11 @@ const NODE_H: f32 = 68.0;
 const HALF_H: f32 = NODE_H / 2.0;
 
 fn node_icon(kind: NodeKind) -> &'static str {
-    use egui_phosphor::regular::{BRIDGE, CLOUD, DESKTOP, SHARE_NETWORK};
-    match kind {
-        NodeKind::Equipment => DESKTOP,
-        NodeKind::Router => SHARE_NETWORK,
-        NodeKind::Switch => BRIDGE,
-        NodeKind::Internet => CLOUD,
-    }
+    default_node_icon(kind)
 }
 
 fn node_color(kind: NodeKind) -> Color32 {
-    match kind {
-        NodeKind::Equipment => Color32::from_rgb(100, 116, 139),
-        NodeKind::Router => Color32::from_rgb(129, 140, 248),
-        NodeKind::Switch => Color32::from_rgb(56, 189, 248),
-        NodeKind::Internet => Color32::from_rgb(251, 191, 36),
-    }
+    default_node_color(kind)
 }
 
 fn fallback_pos(index: usize) -> Pos2 {
@@ -577,7 +566,7 @@ impl NativeApp {
                 continue;
             };
             let selected = self.selected_node.as_deref() == Some(node.id.as_str());
-            let accent = node_color(node.kind);
+            let accent = resolved_node_color(node);
             let active = node_is_up(node, &lab);
             let is_vm = node.backend == NodeBackend::Vm;
             let node_error = node.status == "error" || node.error.is_some();
@@ -625,7 +614,7 @@ impl NativeApp {
             painter.text(
                 Pos2::new(g.rect.min.x + 18.0 * zoom, g.rect.min.y + 24.0 * zoom),
                 egui::Align2::CENTER_CENTER,
-                node_icon(node.kind),
+                resolved_node_icon(node),
                 FontId::proportional((16.0 * zoom).clamp(11.0, 22.0)),
                 accent,
             );
@@ -831,6 +820,16 @@ impl NativeApp {
                     self.hood_selected = None;
                     ui.close();
                 }
+                if menu_item(
+                    ui,
+                    egui_phosphor::regular::PALETTE,
+                    "Color e icono…",
+                    None,
+                    true,
+                ) {
+                    self.open_node_appearance(&node.id);
+                    ui.close();
+                }
                 ui.separator();
                 match node.backend {
                     NodeBackend::Vm => {
@@ -967,6 +966,23 @@ impl NativeApp {
                 if let Some(err) = &node.error {
                     ui.label(egui::RichText::new(err).color(ERR_COLOR));
                 }
+                ui.horizontal(|ui| {
+                    ui.label("Apariencia:");
+                    ui.label(
+                        egui::RichText::new(resolved_node_icon(node))
+                            .size(18.0)
+                            .color(resolved_node_color(node)),
+                    );
+                    if ui
+                        .button(format!(
+                            "{} Color e icono…",
+                            egui_phosphor::regular::PALETTE
+                        ))
+                        .clicked()
+                    {
+                        self.open_node_appearance(&node.id);
+                    }
+                });
                 ui.separator();
                 ui.strong(format!("Puertos ({})", node.ports.len()));
                 let cables = lab.logical.cables.clone();
@@ -1214,6 +1230,8 @@ mod tests {
             kind: NodeKind::default(),
             backend: NodeBackend::Netns,
             subtype: String::new(),
+            color: String::new(),
+            icon: String::new(),
             ref_name: String::new(),
             x: 0.0,
             y: 0.0,
@@ -1254,6 +1272,8 @@ mod tests {
             kind: NodeKind::Equipment,
             backend: NodeBackend::Vm,
             subtype: String::new(),
+            color: String::new(),
+            icon: String::new(),
             ref_name: String::new(),
             x: 200.0,
             y: 120.0,

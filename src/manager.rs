@@ -911,6 +911,7 @@ fn changes_topology(req: &Request) -> bool {
             | Request::SetVmSharedFolders { .. }
             | Request::CreateNode { .. }
             | Request::DeleteNode { .. }
+            | Request::SetNodeAppearance { .. }
             | Request::ConnectCable { .. }
             | Request::DisconnectCable { .. }
             | Request::SetPositions { .. }

@@ -31,6 +31,28 @@ fn lab_topology_lifecycle() {
         Some(json!({ "name": "sw1" })),
     );
     assert_eq!(status, 200);
+    // Apariencia del nodo lógico (color e icono) con validación y persistencia.
+    let (status, invalid) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/nodes/br%3Asw1/appearance"),
+        Some(json!({ "color": "rojo", "icon": "cohete" })),
+    );
+    assert_eq!(status, 400, "apariencia inválida: {invalid}");
+    let (status, appearance) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/nodes/br%3Asw1/appearance"),
+        Some(json!({ "color": "#22c55e", "icon": "firewall" })),
+    );
+    assert_eq!(status, 200, "apariencia válida: {appearance}");
+    assert_eq!(appearance["color"], "#22C55E");
+    assert_eq!(appearance["icon"], "firewall");
+    server.wait_lab(&id, "apariencia del nodo", |s| {
+        s["logical"]["nodes"].as_array().is_some_and(|nodes| {
+            nodes
+                .iter()
+                .any(|n| n["id"] == "br:sw1" && n["color"] == "#22C55E" && n["icon"] == "firewall")
+        })
+    });
     let (status, _) = server.api(
         "POST",
         &format!("/api/labs/{id}/links"),
@@ -153,6 +175,11 @@ fn lab_topology_lifecycle() {
         Some(json!({ "name": "Integración importada", "config": exported["config"] })),
     );
     assert_eq!(status, 200, "import: {imported}");
+    assert!(exported["config"]["logical"]["nodes"]
+        .as_array()
+        .is_some_and(|nodes| nodes.iter().any(|n| {
+            n["id"] == "br:sw1" && n["color"] == "#22C55E" && n["icon"] == "firewall"
+        })));
     let imported_id = imported["lab"]["id"].as_str().unwrap().to_string();
     assert_ne!(imported_id, id);
     let state = server.wait_lab(&imported_id, "VM importada", |s| {
@@ -162,6 +189,11 @@ fn lab_topology_lifecycle() {
             .unwrap_or(false)
     });
     assert_eq!(state["vms"][0]["nics"].as_array().unwrap().len(), 2);
+    assert!(state["logical"]["nodes"]
+        .as_array()
+        .is_some_and(|nodes| nodes.iter().any(|n| {
+            n["id"] == "br:sw1" && n["color"] == "#22C55E" && n["icon"] == "firewall"
+        })));
 
     // Instantáneas de topología: guardar, listar y restaurar en lab nuevo.
     let (status, _) = server.api(

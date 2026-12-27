@@ -296,6 +296,8 @@ pub(in crate::native) struct NodeForm {
     pub(in crate::native) kind: String,
     pub(in crate::native) backend: String,
     pub(in crate::native) subtype: String,
+    pub(in crate::native) color: String,
+    pub(in crate::native) icon: String,
     pub(in crate::native) name: String,
     pub(in crate::native) ports: u32,
     pub(in crate::native) memory_mb: u32,
@@ -314,6 +316,8 @@ impl Default for NodeForm {
             kind: "equipment".into(),
             backend: "vm".into(),
             subtype: "pc".into(),
+            color: String::new(),
+            icon: String::new(),
             name: String::new(),
             ports: 1,
             memory_mb: 512,
@@ -326,6 +330,16 @@ impl Default for NodeForm {
             ci_ssh_key: String::new(),
         }
     }
+}
+
+/// Formulario de apariencia (color e icono) de un nodo lógico existente.
+#[derive(Clone)]
+pub(in crate::native) struct NodeAppearanceForm {
+    pub(in crate::native) node_id: String,
+    pub(in crate::native) node_name: String,
+    pub(in crate::native) kind: NodeKind,
+    pub(in crate::native) color: String,
+    pub(in crate::native) icon: String,
 }
 
 #[derive(Clone)]
@@ -561,6 +575,7 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) show_node_form: bool,
     pub(in crate::native) node_form: NodeForm,
     pub(in crate::native) node_form_error: Option<String>,
+    pub(in crate::native) node_appearance: Option<NodeAppearanceForm>,
     pub(in crate::native) router_form: Option<RouterForm>,
     pub(in crate::native) show_uplink: bool,
     pub(in crate::native) uplink_form: UplinkForm,
@@ -687,6 +702,7 @@ impl NativeApp {
             show_node_form: false,
             node_form: NodeForm::default(),
             node_form_error: None,
+            node_appearance: None,
             router_form: None,
             show_uplink: false,
             uplink_form: UplinkForm {

@@ -144,6 +144,15 @@ impl NativeApp {
                                 ui.add(egui::DragValue::new(&mut form.ports).range(1..=8));
                                 ui.end_row();
                             });
+                        ui.separator();
+                        ui.strong("Apariencia");
+                        appearance_editor(
+                            ui,
+                            "node-form-appearance",
+                            parse_kind(&form.kind),
+                            &mut form.color,
+                            &mut form.icon,
+                        );
                         if form.backend == "vm" {
                             ui.separator();
                             ui.strong("Recursos de la VM");
@@ -278,6 +287,68 @@ impl NativeApp {
         }
     }
 
+    pub(super) fn dialog_node_appearance(&mut self, ctx: &egui::Context) {
+        let Some(mut form) = self.node_appearance.clone() else {
+            return;
+        };
+        let mut open = true;
+        let mut cancel = false;
+        let mut submit = false;
+        egui::Window::new(format!("Color e icono · {}", form.node_name))
+            .movable(true)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Elige el color de acento y el icono que identifican a este nodo en la topología.",
+                    )
+                    .color(MUTED)
+                    .small(),
+                );
+                ui.add_space(SPACE_SM);
+                appearance_editor(
+                    ui,
+                    "node-appearance",
+                    form.kind,
+                    &mut form.color,
+                    &mut form.icon,
+                );
+                if escape_pressed(ui) {
+                    cancel = true;
+                }
+                ui.separator();
+                let (footer_cancel, footer_submit) = dialog_actions(ui, "Aplicar");
+                cancel |= footer_cancel;
+                submit |= footer_submit;
+            });
+        if submit {
+            if let Some(lab_id) = self.current_lab.clone() {
+                let node_id = form.node_id.clone();
+                let color = form.color.trim().to_ascii_uppercase();
+                let icon = form.icon.trim().to_ascii_lowercase();
+                if let Some(state) = &mut self.lab_state {
+                    if let Some(node) = state.logical.nodes.iter_mut().find(|n| n.id == node_id) {
+                        node.color = color.clone();
+                        node.icon = icon.clone();
+                    }
+                }
+                self.spawn_action("Cambiar apariencia del nodo", move |c| {
+                    c.set_node_appearance(&lab_id, &node_id, &color, &icon)?;
+                    Ok(String::new())
+                });
+                self.node_appearance = None;
+            }
+        } else if open && !cancel {
+            self.node_appearance = Some(form);
+        } else {
+            self.node_appearance = None;
+        }
+    }
+
     pub(super) fn dialog_router(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.router_form.clone() else {
             return;
@@ -350,4 +421,91 @@ impl NativeApp {
             self.router_form = None;
         }
     }
+}
+
+/// Controles reutilizables de color (muestras + selector) e icono de un nodo.
+fn appearance_editor(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    kind: NodeKind,
+    color: &mut String,
+    icon: &mut String,
+) {
+    ui.push_id(id_salt, |ui| {
+        let default_color = default_node_color(kind);
+        let default_glyph = default_node_icon(kind);
+        let base = parse_node_color(color).unwrap_or(default_color);
+        let mut rgb = [base.r(), base.g(), base.b()];
+        ui.horizontal(|ui| {
+            ui.label("Color");
+            if ui.color_edit_button_srgb(&mut rgb).changed() {
+                *color = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+            }
+            if !color.trim().is_empty() && ui.small_button("Predeterminado").clicked() {
+                color.clear();
+            }
+            if color.trim().is_empty() {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "predeterminado ({})",
+                        format_node_color(default_color)
+                    ))
+                    .small()
+                    .color(MUTED),
+                );
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (hex, label) in NODE_COLOR_PRESETS {
+                let swatch = parse_node_color(hex).unwrap_or(MUTED);
+                let selected = color.trim().eq_ignore_ascii_case(hex);
+                let response = ui.add(
+                    egui::Button::new("")
+                        .fill(swatch)
+                        .min_size(egui::vec2(22.0, 22.0))
+                        .stroke(if selected {
+                            egui::Stroke::new(2.0, egui::Color32::WHITE)
+                        } else {
+                            egui::Stroke::new(1.0, BORDER)
+                        }),
+                );
+                if response.on_hover_text(*label).clicked() {
+                    *color = (*hex).to_string();
+                }
+            }
+        });
+        let preview_color = parse_node_color(color).unwrap_or(default_color);
+        let preview_glyph = NODE_ICON_CHOICES
+            .iter()
+            .find(|choice| choice.key == icon.trim())
+            .map(|choice| choice.glyph)
+            .unwrap_or(default_glyph);
+        ui.horizontal(|ui| {
+            ui.label("Icono");
+            ui.label(
+                egui::RichText::new(preview_glyph)
+                    .size(20.0)
+                    .color(preview_color),
+            );
+            ui.label(egui::RichText::new("Vista previa").small().color(MUTED));
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .selectable_label(icon.trim().is_empty(), format!("{default_glyph} Tipo"))
+                .on_hover_text("Usar el icono predeterminado del tipo de nodo")
+                .clicked()
+            {
+                icon.clear();
+            }
+            for choice in NODE_ICON_CHOICES {
+                let selected = icon.trim() == choice.key;
+                if ui
+                    .selectable_label(selected, format!("{} {}", choice.glyph, choice.label))
+                    .clicked()
+                {
+                    *icon = choice.key.to_string();
+                }
+            }
+        });
+    });
 }

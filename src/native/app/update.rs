@@ -27,6 +27,7 @@ impl NativeApp {
         self.selected_node = None;
         self.selected_cable = None;
         self.port_pick = None;
+        self.node_appearance = None;
         self.topo_zoom = 1.0;
         self.topo_pan = egui::Vec2::ZERO;
         self.drag_node = None;

@@ -186,7 +186,9 @@ estructura interna del cliente nativo y de la UI legacy está en
   propia o router ligero en netns Linux sin VM), **Switch** (bridge Linux o VM switch) e
   **Internet** (siempre presente; representa el uplink autorizado). El inspector muestra
   MAC/IP por puerto (observadas en el netns del lab y en los routers) y, en VMs,
-  *Cambiar ISO* (deshabilitado en marcha).
+  *Cambiar ISO* (deshabilitado en marcha). Cada nodo permite elegir su **color** y
+  **icono** en la topología (inspector, clic derecho o alta de nodo); la apariencia se
+  guarda en `lab.json` y se conserva en exportaciones e instantáneas.
 - **Cableado**: arrastra de puerto a puerto (o a un switch/router para usar su primer
   puerto libre), o toca origen→destino. Cada cable se materializa con primitivas reales:
   tap esclavizado al bridge (`vm_bridge`), veth entre switches o routers y **bridge

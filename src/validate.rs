@@ -118,6 +118,40 @@ pub fn validate_logical_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Claves de icono admitidas para personalizar nodos lógicos en la UI.
+pub const NODE_ICONS: [&str; 12] = [
+    "desktop", "laptop", "server", "router", "switch", "internet", "wifi", "firewall", "database",
+    "printer", "mobile", "terminal",
+];
+
+/// Valida un color de nodo vacío o en formato `#RRGGBB` (hexadecimal).
+///
+/// El valor vacío significa «usar el color predeterminado del tipo de nodo».
+pub fn validate_node_color(color: &str) -> Result<()> {
+    let value = color.trim();
+    if value.is_empty() {
+        return Ok(());
+    }
+    let Some(hex) = value.strip_prefix('#') else {
+        bail!("color de nodo inválido: usa el formato #RRGGBB");
+    };
+    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        bail!("color de nodo inválido: usa el formato #RRGGBB");
+    }
+    Ok(())
+}
+
+/// Valida una clave de icono de nodo vacía o presente en [`NODE_ICONS`].
+///
+/// El valor vacío significa «usar el icono predeterminado del tipo de nodo».
+pub fn validate_node_icon(icon: &str) -> Result<()> {
+    let value = icon.trim();
+    if value.is_empty() || NODE_ICONS.contains(&value) {
+        return Ok(());
+    }
+    bail!("icono de nodo inválido: {value}");
+}
+
 /// Valida un nombre de interfaz Linux (máx. 15 caracteres, sin `-` inicial,
 /// distinto de `lo` y solo con letras, números, `-`, `_` o `.`).
 pub fn validate_ifname(name: &str) -> Result<()> {
@@ -160,6 +194,21 @@ pub fn iso_upload_name(raw: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn valida_color_e_icono_de_nodo() {
+        assert!(validate_node_color("").is_ok());
+        assert!(validate_node_color(" #22c55e ").is_ok());
+        assert!(validate_node_color("#000000").is_ok());
+        assert!(validate_node_color("22c55e").is_err());
+        assert!(validate_node_color("#22c55").is_err());
+        assert!(validate_node_color("#zzzzzz").is_err());
+        assert!(validate_node_icon("").is_ok());
+        for icon in NODE_ICONS {
+            assert!(validate_node_icon(icon).is_ok());
+        }
+        assert!(validate_node_icon("cohete").is_err());
+    }
 
     #[test]
     fn valida_ids_y_componentes() {

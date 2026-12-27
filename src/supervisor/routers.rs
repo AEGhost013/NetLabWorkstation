@@ -64,6 +64,8 @@ impl Sup {
             } else {
                 subtype.to_string()
             },
+            color: String::new(),
+            icon: String::new(),
             ref_name: name.to_string(),
             x,
             y,
