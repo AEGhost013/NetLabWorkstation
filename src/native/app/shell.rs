@@ -269,9 +269,10 @@ impl NativeApp {
         if workspace && self.bottom_drawer_visible {
             self.show_bottom_drawer(ui);
         }
-        // El explorador de recursos ocupa todo el ancho: los paneles laterales
-        // del laboratorio (explorador e inspector) solo aplican al workspace.
-        let lab_side_panels = workspace && self.view != View::Resources;
+        // Los paneles laterales del laboratorio (explorador e inspector) solo
+        // aplican a las vistas que forman parte del espacio de trabajo del lab;
+        // Recursos, Ajustes y Plugins ocupan todo el ancho.
+        let lab_side_panels = workspace && self.view.uses_lab_workspace();
         if lab_side_panels && self.explorer_visible {
             self.show_explorer_panel(ui);
         }

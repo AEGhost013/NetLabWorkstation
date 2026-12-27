@@ -14,10 +14,10 @@ impl NativeApp {
         ui.add_space(SPACE_XS);
         self.show_view_menu(ui);
         ui.add_space(SPACE_XS);
-        if self.view == View::Resources {
-            // Pestaña contextual del explorador de recursos: sustituye a las
-            // pestañas del laboratorio mientras la vista activa es Recursos.
-            let _ = ribbon_tab_button(ui, "Recursos", true);
+        if self.view.has_contextual_ribbon() {
+            // Pestaña contextual propia de Recursos, Ajustes o Plugins:
+            // sustituye a las pestañas del laboratorio según la vista activa.
+            let _ = ribbon_tab_button(ui, self.view.label(), true);
         } else {
             for tab in RibbonTab::ALL {
                 let active = self.ribbon_tab == tab;
@@ -60,48 +60,54 @@ impl NativeApp {
     /// Pestañas de documento (vistas del laboratorio) bajo el cuerpo del ribbon.
     pub(super) fn show_document_tabs(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            for view in View::DOCUMENTS {
-                let enabled =
-                    matches!(view, View::Welcome | View::Resources) || self.current_lab.is_some();
-                let (icon, label) = match view {
-                    View::Topology => {
-                        let suffix = self
-                            .current_lab
-                            .as_ref()
-                            .and_then(|id| self.labs.iter().find(|lab| &lab.id == id))
-                            .map(|lab| format!(": {}", shorten_label(&lab.name, 22)))
-                            .unwrap_or_default();
-                        (
-                            egui_phosphor::regular::SHARE_NETWORK,
-                            format!("{}{}", view.label(), suffix),
-                        )
-                    }
-                    View::Welcome => (egui_phosphor::regular::HOUSE, view.label().to_string()),
-                    View::Machines => (egui_phosphor::regular::DESKTOP, view.label().to_string()),
-                    View::Network => (egui_phosphor::regular::BRIDGE, view.label().to_string()),
-                    View::Resources => (
-                        egui_phosphor::regular::FOLDER_OPEN,
-                        view.label().to_string(),
-                    ),
-                    _ => (egui_phosphor::regular::CIRCLE, view.label().to_string()),
-                };
-                let tooltip = if enabled {
-                    match view.document_number() {
-                        Some(number) if number <= 5 => {
-                            format!("Ir a {} (Ctrl+{number})", view.label())
+            let temporary = self.view.is_temporary();
+            if !temporary {
+                for view in View::DOCUMENTS {
+                    let enabled = matches!(view, View::Welcome | View::Resources)
+                        || self.current_lab.is_some();
+                    let (icon, label) = match view {
+                        View::Topology => {
+                            let suffix = self
+                                .current_lab
+                                .as_ref()
+                                .and_then(|id| self.labs.iter().find(|lab| &lab.id == id))
+                                .map(|lab| format!(": {}", shorten_label(&lab.name, 22)))
+                                .unwrap_or_default();
+                            (
+                                egui_phosphor::regular::SHARE_NETWORK,
+                                format!("{}{}", view.label(), suffix),
+                            )
                         }
-                        _ => format!("Ir a {}", view.label()),
+                        View::Welcome => (egui_phosphor::regular::HOUSE, view.label().to_string()),
+                        View::Machines => {
+                            (egui_phosphor::regular::DESKTOP, view.label().to_string())
+                        }
+                        View::Network => (egui_phosphor::regular::BRIDGE, view.label().to_string()),
+                        View::Resources => (
+                            egui_phosphor::regular::FOLDER_OPEN,
+                            view.label().to_string(),
+                        ),
+                        _ => (egui_phosphor::regular::CIRCLE, view.label().to_string()),
+                    };
+                    let tooltip = if enabled {
+                        match view.document_number() {
+                            Some(number) if number <= 5 => {
+                                format!("Ir a {} (Ctrl+{number})", view.label())
+                            }
+                            _ => format!("Ir a {}", view.label()),
+                        }
+                    } else {
+                        "Abre un laboratorio para ver esta vista".to_string()
+                    };
+                    if document_tab_button(ui, icon, &label, self.view == view, enabled, &tooltip) {
+                        self.view = view;
                     }
-                } else {
-                    "Abre un laboratorio para ver esta vista".to_string()
-                };
-                if document_tab_button(ui, icon, &label, self.view == view, enabled, &tooltip) {
-                    self.view = view;
                 }
             }
 
-            if matches!(self.view, View::Plugins | View::Settings) {
-                ui.separator();
+            if temporary {
+                // Las vistas temporales (Ajustes/Plugins) sustituyen las
+                // pestañas de documento del laboratorio por la suya propia.
                 let (icon, label) = if self.view == View::Plugins {
                     (egui_phosphor::regular::PLUGS, "Plugins")
                 } else {
@@ -117,11 +123,7 @@ impl NativeApp {
                         .on_hover_text("Cerrar esta vista temporal y volver al laboratorio")
                         .clicked()
                     {
-                        self.view = if self.current_lab.is_some() {
-                            View::Topology
-                        } else {
-                            View::Welcome
-                        };
+                        self.return_to_workspace();
                     }
                 });
             }
@@ -133,8 +135,13 @@ impl NativeApp {
     pub(super) fn show_ribbon_body(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.add_space(SPACE_XS);
-            if self.view == View::Resources {
-                self.ribbon_resources(ui);
+            if self.view.has_contextual_ribbon() {
+                match self.view {
+                    View::Resources => self.ribbon_resources(ui),
+                    View::Settings => self.ribbon_settings(ui),
+                    View::Plugins => self.ribbon_plugins(ui),
+                    _ => {}
+                }
             } else {
                 match self.ribbon_tab {
                     RibbonTab::Home => self.ribbon_home(ui),
@@ -143,6 +150,119 @@ impl NativeApp {
                     RibbonTab::Diagnostics => self.ribbon_diagnostics(ui),
                     RibbonTab::View => self.ribbon_view(ui),
                 }
+            }
+        });
+    }
+
+    /// Vuelve al espacio de trabajo del laboratorio activo o a Inicio si no
+    /// hay ninguno abierto.
+    fn return_to_workspace(&mut self) {
+        self.view = if self.current_lab.is_some() {
+            View::Topology
+        } else {
+            View::Welcome
+        };
+    }
+
+    /// Ribbon contextual de ajustes: apariencia, entorno y navegación.
+    fn ribbon_settings(&mut self, ui: &mut egui::Ui) {
+        Self::ribbon_group(ui, "Apariencia", |ui| {
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::PALETTE,
+                "Siguiente tema",
+                true,
+                "Cambiar al siguiente tema disponible (Ctrl+Mayús+T)",
+            ) {
+                let ctx = ui.ctx().clone();
+                self.cycle_theme(&ctx);
+            }
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::ARROWS_CLOCKWISE,
+                "Recargar temas",
+                true,
+                "Volver a cargar los temas personalizados de <home>/temas",
+            ) {
+                self.reload_custom_themes();
+            }
+        });
+        Self::ribbon_separator(ui);
+        Self::ribbon_group(ui, "Entorno", |ui| {
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::WRENCH,
+                "Ejecutar preflight",
+                true,
+                "Volver a ejecutar las comprobaciones del entorno",
+            ) {
+                self.refresh_preflight();
+            }
+        });
+        Self::ribbon_separator(ui);
+        Self::ribbon_group(ui, "Navegación", |ui| {
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::ARROW_LEFT,
+                "Volver",
+                true,
+                "Cerrar Ajustes y volver al espacio de trabajo",
+            ) {
+                self.return_to_workspace();
+            }
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::FOLDER_OPEN,
+                "Recursos",
+                true,
+                "Abrir el explorador de la biblioteca",
+            ) {
+                self.view = View::Resources;
+            }
+        });
+    }
+
+    /// Ribbon contextual de plugins: refresco y acceso a ajustes/volver.
+    fn ribbon_plugins(&mut self, ui: &mut egui::Ui) {
+        Self::ribbon_group(ui, "Plugins", |ui| {
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::ARROWS_CLOCKWISE,
+                "Refrescar plugins",
+                true,
+                "Volver a descubrir los plugins disponibles",
+            ) {
+                self.refresh_plugins();
+            }
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::LIST_CHECKS,
+                "Refrescar ejecuciones",
+                true,
+                "Actualizar la lista de ejecuciones de plugins",
+            ) {
+                self.refresh_jobs();
+            }
+        });
+        Self::ribbon_separator(ui);
+        Self::ribbon_group(ui, "Navegación", |ui| {
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::GEAR,
+                "Ajustes",
+                true,
+                "Abrir las preferencias y el preflight del entorno",
+            ) {
+                self.view = View::Settings;
+            }
+            if ribbon_button(
+                ui,
+                egui_phosphor::regular::ARROW_LEFT,
+                "Volver",
+                true,
+                "Cerrar Plugins y volver al espacio de trabajo",
+            ) {
+                self.return_to_workspace();
             }
         });
     }
