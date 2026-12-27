@@ -52,6 +52,12 @@
   supervisor solo vea sus interfaces.
 - Los QEMU se lanzan desde un hilo persistente con `PR_SET_PDEATHSIG`, por lo
   que mueren con el supervisor y no mantienen vivo el netns.
+- **Carpetas compartidas virtio-9p**: el invitado solo ve las carpetas que el
+  usuario añade explícitamente a la VM (hasta 16, ruta absoluta existente
+  canonicalizada y nombre validado). Se montan con `security_model=none` y
+  `readonly=on` por defecto; activar la escritura permite a la VM modificar
+  archivos del host en esa carpeta con los permisos del usuario del servicio.
+  Los cambios no se aplican en caliente: requieren reiniciar la VM.
 - El shell del laboratorio es `root` **solo dentro del user namespace** (uid 0
   mapeado al usuario sin privilegios del servicio) y está aislado en red. No es
   root del host. Comparte el sistema de archivos del usuario del backend, así

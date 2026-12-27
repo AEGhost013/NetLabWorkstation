@@ -426,6 +426,202 @@ fn vm_console_snapshots_and_disk() {
 }
 
 #[test]
+fn vm_shared_folders_virtio_9p() {
+    if !userns_available() {
+        eprintln!("omitido: unshare -Urnm no está disponible en este entorno");
+        return;
+    }
+    if !has_bin("qemu-system-x86_64") || !has_bin("qemu-img") {
+        eprintln!("omitido: QEMU no está instalado");
+        return;
+    }
+    let server = Server::start("shared-folders");
+    let id = server.create_lab("Integración carpetas compartidas");
+    server.wait_lab(&id, "bridge lab0", |s| {
+        s["bridges"]
+            .as_array()
+            .map(|b| b.iter().any(|x| x["name"] == "lab0"))
+            .unwrap_or(false)
+    });
+
+    let docs = server.home.join("carpetas/docs");
+    let salida = server.home.join("carpetas/salida");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::create_dir_all(&salida).unwrap();
+    std::fs::write(docs.join("hola.txt"), "hola").unwrap();
+
+    // Validaciones: ruta inexistente, nombre duplicado/nombre inválido.
+    let (status, err) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/vms"),
+        Some(json!({
+            "name": "vm-mala",
+            "disk_gb": 1,
+            "offline": true,
+            "shared_folders": [{ "name": "docs", "path": server.home.join("no-existe").to_string_lossy() }]
+        })),
+    );
+    assert_eq!(status, 400, "carpeta inexistente debe rechazarse: {err}");
+    let (status, err) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/vms"),
+        Some(json!({
+            "name": "vm-mala",
+            "disk_gb": 1,
+            "offline": true,
+            "shared_folders": [
+                { "name": "docs", "path": docs.to_string_lossy() },
+                { "name": "docs", "path": salida.to_string_lossy() }
+            ]
+        })),
+    );
+    assert_eq!(status, 400, "nombre duplicado debe rechazarse: {err}");
+    let (status, err) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/vms"),
+        Some(json!({
+            "name": "vm-mala",
+            "disk_gb": 1,
+            "offline": true,
+            "shared_folders": [{ "name": "../fuera", "path": docs.to_string_lossy() }]
+        })),
+    );
+    assert_eq!(status, 400, "nombre inválido debe rechazarse: {err}");
+
+    // Alta con dos carpetas (la primera en solo lectura por defecto).
+    let (status, vm) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/vms"),
+        Some(json!({
+            "name": "vm-carpetas",
+            "memory_mb": 128,
+            "cpus": 1,
+            "disk_gb": 1,
+            "offline": true,
+            "nics": [],
+            "shared_folders": [
+                { "name": "docs", "path": docs.to_string_lossy() },
+                { "name": "salida", "path": salida.to_string_lossy(), "read_only": false }
+            ]
+        })),
+    );
+    assert_eq!(status, 200, "crear VM con carpetas: {vm}");
+    assert_eq!(vm["shared_folders"][0]["name"], "docs");
+    assert_eq!(vm["shared_folders"][0]["read_only"], true);
+    assert_eq!(vm["shared_folders"][1]["read_only"], false);
+    let docs_canon = docs.canonicalize().unwrap().to_string_lossy().to_string();
+    assert_eq!(vm["shared_folders"][0]["path"], docs_canon);
+
+    // GET devuelve la misma lista.
+    let (status, list) = server.api(
+        "GET",
+        &format!("/api/labs/{id}/vms/vm-carpetas/shared-folders"),
+        None,
+    );
+    assert_eq!(status, 200, "listar carpetas: {list}");
+    assert_eq!(list["shared_folders"].as_array().unwrap().len(), 2);
+    let (status, _) = server.api(
+        "GET",
+        &format!("/api/labs/{id}/vms/noexiste/shared-folders"),
+        None,
+    );
+    assert_eq!(status, 400, "VM inexistente");
+
+    // PUT con la VM detenida: se aplica al arrancar.
+    let (status, updated) = server.api(
+        "PUT",
+        &format!("/api/labs/{id}/vms/vm-carpetas/shared-folders"),
+        Some(json!({
+            "folders": [
+                { "name": "docs", "path": docs.to_string_lossy(), "read_only": true },
+                { "name": "salida", "path": salida.to_string_lossy(), "read_only": false }
+            ]
+        })),
+    );
+    assert_eq!(status, 200, "actualizar carpetas: {updated}");
+    assert_eq!(updated["restart_required"], false);
+
+    // Arrancar QEMU y comprobar que los argumentos -virtfs llegan al proceso.
+    let (status, started) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/vms/vm-carpetas/start"),
+        Some(json!({})),
+    );
+    assert_eq!(status, 200, "arrancar: {started}");
+    let state = server.wait_lab(&id, "VM running", |s| {
+        s["vms"]
+            .as_array()
+            .map(|v| !v.is_empty() && v[0]["state"] == "running")
+            .unwrap_or(false)
+    });
+    let pid = state["vms"][0]["pid"].as_u64().expect("pid de la VM");
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).expect("cmdline de QEMU");
+    let cmdline: Vec<String> = cmdline
+        .split(|b| *b == 0)
+        .map(|part| String::from_utf8_lossy(part).to_string())
+        .collect();
+    assert!(cmdline.iter().any(|a| a == "-virtfs"), "falta -virtfs");
+    assert!(
+        cmdline.iter().any(|a| a.contains("mount_tag=netlab_docs")
+            && a.contains(&docs_canon)
+            && a.contains("readonly=on")),
+        "virtfs de docs incorrecto: {cmdline:?}"
+    );
+    assert!(
+        cmdline
+            .iter()
+            .any(|a| a.contains("mount_tag=netlab_salida") && !a.contains("readonly=on")),
+        "virtfs de salida incorrecto: {cmdline:?}"
+    );
+
+    // Cambio en caliente: se guarda pero avisa de reinicio.
+    let (status, updated) = server.api(
+        "PUT",
+        &format!("/api/labs/{id}/vms/vm-carpetas/shared-folders"),
+        Some(json!({
+            "folders": [
+                { "name": "salida", "path": salida.to_string_lossy(), "read_only": true }
+            ]
+        })),
+    );
+    assert_eq!(status, 200, "actualizar en marcha: {updated}");
+    assert_eq!(updated["restart_required"], true);
+    assert_eq!(updated["shared_folders"].as_array().unwrap().len(), 1);
+
+    // Persistencia en lab.json.
+    let record = std::fs::read_to_string(server.home.join("labs").join(&id).join("lab.json"))
+        .expect("lab.json");
+    assert!(record.contains("shared_folders"), "lab.json: {record}");
+    assert!(record.contains("\"name\": \"salida\""));
+
+    // Detener, rearrancar y verificar los nuevos argumentos (solo salida, ro).
+    let (status, _) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/vms/vm-carpetas/stop"),
+        Some(json!({ "force": true })),
+    );
+    assert_eq!(status, 200);
+    server.wait_lab(&id, "VM stopped", |s| s["vms"][0]["state"] == "stopped");
+    let (status, _) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/vms/vm-carpetas/start"),
+        Some(json!({})),
+    );
+    assert_eq!(status, 200);
+    let state = server.wait_lab(&id, "VM running de nuevo", |s| {
+        s["vms"][0]["state"] == "running"
+    });
+    let pid = state["vms"][0]["pid"].as_u64().expect("pid de la VM");
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).expect("cmdline de QEMU");
+    let cmdline = String::from_utf8_lossy(&cmdline);
+    assert!(cmdline.contains("mount_tag=netlab_salida"));
+    assert!(!cmdline.contains("mount_tag=netlab_docs"));
+
+    let (status, _) = server.api("DELETE", &format!("/api/labs/{id}"), None);
+    assert_eq!(status, 200);
+}
+
+#[test]
 fn iso_upload_endpoint() {
     let server = Server::start("iso-upload");
     let token = server.token.clone();

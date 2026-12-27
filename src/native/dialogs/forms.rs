@@ -272,6 +272,49 @@ mod tests {
     }
 
     #[test]
+    fn vm_incluye_y_valida_carpetas_compartidas() {
+        let mut f = vm_form();
+        f.shared_folders.push(SharedFolder {
+            name: " docs ".into(),
+            path: " /tmp ".into(),
+            read_only: true,
+        });
+        let spec = build_vm_spec(&f).expect("spec válido");
+        assert_eq!(spec.shared_folders.len(), 1);
+        assert_eq!(spec.shared_folders[0].name, "docs");
+        assert_eq!(spec.shared_folders[0].path, "/tmp");
+        assert!(spec.shared_folders[0].read_only);
+
+        f.shared_folders.push(SharedFolder {
+            name: "docs".into(),
+            path: "/tmp".into(),
+            read_only: false,
+        });
+        assert!(build_vm_spec(&f).unwrap_err().contains("duplicada"));
+
+        f.shared_folders = vec![SharedFolder {
+            name: "docs".into(),
+            path: "relativa".into(),
+            read_only: true,
+        }];
+        assert!(build_vm_spec(&f).unwrap_err().contains("absoluta"));
+
+        f.shared_folders = vec![SharedFolder {
+            name: "docs".into(),
+            path: "/ruta/que/no/existe-netlab".into(),
+            read_only: true,
+        }];
+        assert!(build_vm_spec(&f).unwrap_err().contains("no existe"));
+
+        f.shared_folders = vec![SharedFolder {
+            name: "../mala".into(),
+            path: "/tmp".into(),
+            read_only: true,
+        }];
+        assert!(build_vm_spec(&f).is_err());
+    }
+
+    #[test]
     fn vm_sin_nombre_o_sin_red_falla() {
         let mut f = vm_form();
         f.name = "  ".into();
