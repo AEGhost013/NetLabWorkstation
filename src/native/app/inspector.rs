@@ -11,8 +11,8 @@ impl NativeApp {
             .default_size(310.0)
             .frame(
                 egui::Frame::new()
-                    .fill(PANEL_FILL)
-                    .stroke(egui::Stroke::new(1.0, BORDER))
+                    .fill(palette().panel_fill)
+                    .stroke(egui::Stroke::new(1.0, palette().border))
                     .inner_margin(egui::Margin::symmetric(8, 6)),
             )
             .show(ui, |ui| {
@@ -38,7 +38,9 @@ impl NativeApp {
                     .id_salt("inspector-scroll")
                     .show(ui, |ui| {
                         let Some(lab) = self.lab_state.clone() else {
-                            ui.label(egui::RichText::new("Cargando laboratorio…").color(MUTED));
+                            ui.label(
+                                egui::RichText::new("Cargando laboratorio…").color(palette().muted),
+                            );
                             return;
                         };
                         let show_hood = self.bottom_drawer_visible
@@ -74,7 +76,7 @@ impl NativeApp {
         ui.separator();
         ui.strong("Nodos");
         if lab.logical.nodes.is_empty() {
-            ui.label(egui::RichText::new("Todavía no hay nodos.").color(MUTED));
+            ui.label(egui::RichText::new("Todavía no hay nodos.").color(palette().muted));
         }
         for node in &lab.logical.nodes {
             let selected = self.selected_node.as_deref() == Some(&node.id);

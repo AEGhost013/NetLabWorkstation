@@ -32,7 +32,7 @@ impl NativeApp {
                         "Guarda la configuración del laboratorio y restáurala como un \
                          laboratorio nuevo con las mismas VMs, bridges y enlaces.",
                     )
-                    .color(MUTED)
+                    .color(palette().muted)
                     .small(),
                 );
                 ui.add_space(SPACE_SM);
@@ -69,7 +69,7 @@ impl NativeApp {
                             "Sin instantáneas guardadas todavía. Escribe un nombre y pulsa \
                              «Guardar instantánea».",
                         )
-                        .color(MUTED),
+                        .color(palette().muted),
                     );
                 }
                 for snap in &snaps {
@@ -85,7 +85,7 @@ impl NativeApp {
                                         snap.vms
                                     ))
                                     .small()
-                                    .color(MUTED),
+                                    .color(palette().muted),
                                 );
                             });
                             ui.with_layout(

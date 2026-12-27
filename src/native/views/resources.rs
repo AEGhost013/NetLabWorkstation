@@ -102,11 +102,11 @@ pub(in crate::native) fn resource_grid_metrics(available_width: f32) -> (usize, 
 /// Color del icono grande según el tipo de recurso.
 fn resource_kind_color(kind: ResourceKind) -> egui::Color32 {
     match kind {
-        ResourceKind::Dir => egui::Color32::from_rgb(250, 204, 21),
-        ResourceKind::Iso => OK_COLOR,
-        ResourceKind::Qcow2 | ResourceKind::Img => RUNNING_COLOR,
-        ResourceKind::Topology => WARN_COLOR,
-        ResourceKind::Other => MUTED,
+        ResourceKind::Dir => palette().warn,
+        ResourceKind::Iso => palette().accent,
+        ResourceKind::Qcow2 | ResourceKind::Img => palette().running,
+        ResourceKind::Topology => palette().warn,
+        ResourceKind::Other => palette().muted,
     }
 }
 
@@ -124,18 +124,18 @@ fn resource_card(
     if ui.is_rect_visible(rect) {
         let hovered = response.hovered();
         let fill = if selected {
-            egui::Color32::from_rgb(30, 64, 100)
+            palette().selected_fill
         } else if hovered {
-            RIBBON_HOVER
+            palette().ribbon_hover
         } else {
-            egui::Color32::from_rgb(21, 28, 42)
+            palette().card_fill
         };
         let stroke = if selected {
-            egui::Stroke::new(1.5, OK_COLOR)
+            egui::Stroke::new(1.5, palette().accent)
         } else if hovered {
-            egui::Stroke::new(1.0, egui::Color32::from_rgb(84, 112, 152))
+            egui::Stroke::new(1.0, palette().card_hover_stroke)
         } else {
-            egui::Stroke::new(1.0, BORDER)
+            egui::Stroke::new(1.0, palette().border)
         };
         let painter = ui.painter_at(rect);
         painter.rect(
@@ -154,9 +154,9 @@ fn resource_card(
         );
         let name = shorten_label(&entry.name, 26);
         let text_color = if selected {
-            egui::Color32::WHITE
+            palette().selected_text
         } else {
-            TEXT_COLOR
+            palette().text
         };
         let galley = painter.layout(
             name,
@@ -190,8 +190,8 @@ impl NativeApp {
             .min_size(150.0)
             .frame(
                 egui::Frame::new()
-                    .fill(PANEL_FILL)
-                    .stroke(egui::Stroke::new(1.0, BORDER))
+                    .fill(palette().panel_fill)
+                    .stroke(egui::Stroke::new(1.0, palette().border))
                     .inner_margin(egui::Margin::symmetric(8, 6)),
             )
             .show(ui, |ui| self.resource_tree_ui(ui));
@@ -201,8 +201,8 @@ impl NativeApp {
             .min_size(200.0)
             .frame(
                 egui::Frame::new()
-                    .fill(PANEL_FILL)
-                    .stroke(egui::Stroke::new(1.0, BORDER))
+                    .fill(palette().panel_fill)
+                    .stroke(egui::Stroke::new(1.0, palette().border))
                     .inner_margin(egui::Margin::symmetric(8, 6)),
             )
             .show(ui, |ui| self.resource_details_ui(ui));
@@ -359,10 +359,10 @@ impl NativeApp {
                 ui.label(
                     egui::RichText::new(egui_phosphor::regular::X_CIRCLE)
                         .size(28.0)
-                        .color(ERR_COLOR),
+                        .color(palette().err),
                 );
                 ui.strong("No se pudo cargar la biblioteca");
-                ui.label(egui::RichText::new(err).color(ERR_COLOR));
+                ui.label(egui::RichText::new(err).color(palette().err));
                 ui.add_space(SPACE_SM);
                 if ui.button("Reintentar").clicked() {
                     retry = true;
@@ -377,7 +377,9 @@ impl NativeApp {
             ui.add_space(SPACE_LG);
             ui.vertical_centered(|ui| {
                 ui.spinner();
-                ui.label(egui::RichText::new("Cargando biblioteca de recursos…").color(MUTED));
+                ui.label(
+                    egui::RichText::new("Cargando biblioteca de recursos…").color(palette().muted),
+                );
             });
             return;
         };
@@ -399,7 +401,7 @@ impl NativeApp {
                         egui_phosphor::regular::FOLDER_OPEN
                     })
                     .size(28.0)
-                    .color(MUTED),
+                    .color(palette().muted),
                 );
                 ui.strong(if searching {
                     "Ningún recurso coincide con la búsqueda"
@@ -413,7 +415,7 @@ impl NativeApp {
                         "Crea una carpeta o sube ISOs, discos qcow2 y topologías JSON."
                     })
                     .small()
-                    .color(MUTED),
+                    .color(palette().muted),
                 );
             });
             return;
@@ -651,14 +653,14 @@ impl NativeApp {
                 ui.label(
                     egui::RichText::new(egui_phosphor::regular::INFO)
                         .size(28.0)
-                        .color(MUTED),
+                        .color(palette().muted),
                 );
                 ui.label(
                     egui::RichText::new(
                         "Selecciona un archivo o carpeta para ver sus detalles y acciones.",
                     )
                     .small()
-                    .color(MUTED),
+                    .color(palette().muted),
                 );
             });
             if !self.resource_current.is_empty() {
@@ -667,7 +669,7 @@ impl NativeApp {
                 ui.label(
                     egui::RichText::new(format!("Carpeta actual: /{}", self.resource_current))
                         .small()
-                        .color(MUTED),
+                        .color(palette().muted),
                 );
             }
             return;
@@ -679,13 +681,13 @@ impl NativeApp {
                 ui.label(
                     egui::RichText::new(resource_kind_icon(entry.kind))
                         .size(30.0)
-                        .color(OK_COLOR),
+                        .color(palette().accent),
                 );
                 ui.heading(&entry.name);
                 ui.label(
                     egui::RichText::new(resource_kind_label(entry.kind))
                         .small()
-                        .color(MUTED),
+                        .color(palette().muted),
                 );
                 ui.separator();
                 let absolute = std::path::Path::new(&root).join(&entry.path);
@@ -717,7 +719,7 @@ impl NativeApp {
                         ui.label(
                             egui::RichText::new(absolute.display().to_string())
                                 .small()
-                                .color(MUTED),
+                                .color(palette().muted),
                         );
                         ui.end_row();
                     });
@@ -829,7 +831,7 @@ impl NativeApp {
                             "Las carpetas base de la biblioteca están protegidas: no se pueden renombrar, mover ni eliminar.",
                         )
                         .small()
-                        .color(MUTED),
+                        .color(palette().muted),
                     );
                 } else {
                     ui.separator();

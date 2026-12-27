@@ -175,6 +175,13 @@ acciones y confirmaciones que los botones. Los atajos globales (`Ctrl+F` búsque
 confirmación, `F2` renombrar recurso y `Esc` cancelar/deseleccionar) se documentan en
 Ayuda → Atajos de teclado y en [`docs/07-frontend.md`](docs/07-frontend.md).
 
+El cliente nativo incluye un **sistema de temas**: `dark` (Office 2013 Dark por
+defecto), `light`, `system` (sigue al SO), `contrast`, `contrast-dark` y temas
+personalizados en `<home>/temas/*.json`; el color de acento se puede cambiar o
+restablecer al del tema. La apariencia se elige en **Ajustes → Apariencia**, en el
+menú **Ver → Tema**, en el selector rápido de la barra de estado o con
+`Ctrl+Mayús+T`, y se guarda en `<home>/settings.json` (`theme`, `accent`).
+
 La UI web legacy es adaptable (cajón lateral en pantallas estrechas, modales con foco
 atrapado y cierre con Escape, `prefers-reduced-motion`). El detalle de vistas y
 estructura interna del cliente nativo y de la UI legacy está en

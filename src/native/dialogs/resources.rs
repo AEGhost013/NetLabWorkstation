@@ -149,7 +149,7 @@ impl NativeApp {
                             &dialog.parent
                         }
                     ))
-                    .color(MUTED)
+                    .color(palette().muted)
                     .small(),
                 );
                 ui.add_space(SPACE_SM);
@@ -208,12 +208,12 @@ impl NativeApp {
             .show(ctx, |ui| {
                 ui.label(
                     egui::RichText::new(format!("Ruta: /{path}"))
-                        .color(MUTED)
+                        .color(palette().muted)
                         .small(),
                 );
                 ui.label(
                     egui::RichText::new("Se renombra dentro de la misma carpeta.")
-                        .color(MUTED)
+                        .color(palette().muted)
                         .small(),
                 );
                 ui.add_space(SPACE_SM);
@@ -269,7 +269,7 @@ impl NativeApp {
             .show(ctx, |ui| {
                 ui.label(
                     egui::RichText::new(format!("Origen: /{}", dialog.from))
-                        .color(MUTED)
+                        .color(palette().muted)
                         .small(),
                 );
                 ui.add_space(SPACE_SM);
@@ -284,7 +284,7 @@ impl NativeApp {
                         "Se conserva el nombre; el destino debe existir y estar vacío de conflictos.",
                     )
                     .small()
-                    .color(MUTED),
+                    .color(palette().muted),
                 );
                 if escape_pressed(ui) {
                     cancel = true;
@@ -344,12 +344,12 @@ impl NativeApp {
                             &dialog.dir
                         }
                     ))
-                    .color(MUTED)
+                    .color(palette().muted)
                     .small(),
                 );
                 ui.label(
                     egui::RichText::new("Extensiones admitidas: .iso, .img, .qcow2 y .json")
-                        .color(MUTED)
+                        .color(palette().muted)
                         .small(),
                 );
                 ui.add_space(SPACE_SM);
@@ -412,7 +412,7 @@ impl NativeApp {
             .show(ctx, |ui| {
                 ui.label(
                     egui::RichText::new(format!("Recurso: /{}", dialog.path))
-                        .color(MUTED)
+                        .color(palette().muted)
                         .small(),
                 );
                 ui.add_space(SPACE_SM);
@@ -443,7 +443,7 @@ impl NativeApp {
                         "Si el archivo existe se reemplaza de forma atómica al terminar la descarga.",
                     )
                     .small()
-                    .color(MUTED),
+                    .color(palette().muted),
                 );
                 if escape_pressed(ui) {
                     cancel = true;
@@ -495,7 +495,7 @@ impl NativeApp {
                     egui::RichText::new(
                         "Guarda la topología del laboratorio activo como JSON de recursos.",
                     )
-                    .color(MUTED)
+                    .color(palette().muted)
                     .small(),
                 );
                 ui.add_space(SPACE_SM);
@@ -549,7 +549,7 @@ impl NativeApp {
             .show(ctx, |ui| {
                 ui.label(
                     egui::RichText::new(format!("Archivo: /{}", dialog.path))
-                        .color(MUTED)
+                        .color(palette().muted)
                         .small(),
                 );
                 ui.add_space(SPACE_SM);
@@ -627,18 +627,19 @@ impl NativeApp {
             .show(ctx, |ui| {
                 ui.label(
                     egui::RichText::new(format!("Recurso: /{}", dialog.path))
-                        .color(MUTED)
+                        .color(palette().muted)
                         .small(),
                 );
                 ui.add_space(SPACE_SM);
                 if lab_id.is_none() {
                     ui.label(
-                        egui::RichText::new("No hay ningún laboratorio abierto.").color(ERR_COLOR),
+                        egui::RichText::new("No hay ningún laboratorio abierto.")
+                            .color(palette().err),
                     );
                 } else if vms.is_empty() {
                     ui.label(
                         egui::RichText::new("El laboratorio activo no tiene VMs.")
-                            .color(WARN_COLOR),
+                            .color(palette().warn),
                     );
                 } else {
                     ui.horizontal(|ui| {
@@ -668,11 +669,15 @@ impl NativeApp {
                 if running {
                     ui.label(
                         egui::RichText::new("Detén la VM seleccionada antes de continuar.")
-                            .color(WARN_COLOR)
+                            .color(palette().warn)
                             .small(),
                     );
                 }
-                ui.label(egui::RichText::new(action_hint).color(MUTED).small());
+                ui.label(
+                    egui::RichText::new(action_hint)
+                        .color(palette().muted)
+                        .small(),
+                );
                 if escape_pressed(ui) {
                     cancel = true;
                 }

@@ -279,7 +279,9 @@ protegidas `isos/`, `discos/` y `topologias/`.
 ```json
 {
   "iso_dir": "/ruta/a/isos",
-  "recent_isos": ["/ruta/a/debian.iso"]
+  "recent_isos": ["/ruta/a/debian.iso"],
+  "theme": "dark",
+  "accent": ""
 }
 ```
 
@@ -291,6 +293,21 @@ protegidas `isos/`, `discos/` y `topologias/`.
   `<home>/recursos/isos`.
 - El listado de ISOs incluye `*.iso`, `*.qcow2` (como `images`) y las recientes
   marcando `exists` según el disco actual.
+- `theme` guarda el tema del frontend nativo (`dark` por defecto, `light`, `system`,
+  `contrast`, `contrast-dark` o el `id` de un tema personalizado). `accent` está vacío
+  para usar el acento propio del tema o contiene un `#RRGGBB` normalizado a mayúsculas.
+
+## Temas personalizados del frontend nativo (`<home>/temas/*.json`)
+
+- Los archivos JSON se cargan al arrancar y con «Recargar temas personalizados» en
+  Ajustes; los inválidos o con `id` duplicado se omiten y se muestran como aviso.
+- Formato: `{ "id": "bosque", "name": "Bosque", "dark": true, "colors": { ... } }`.
+  `id` usa minúsculas, dígitos, `-` o `_` (máx. 48) y no puede coincidir con un tema
+  integrado; `dark` (por defecto `true`) elige la paleta base clara u oscura y `base`
+  permite heredar explícitamente de `dark`, `light`, `contrast` o `contrast-dark`.
+- `colors` sobrescribe tokens por nombre de campo de la paleta (`header_fill`,
+  `panel_fill`, `canvas_deep`, `accent`, `text`, `border`, `console_bg`, etc.) con
+  valores `#RGB`, `#RRGGBB` o `#RRGGBBAA`; un token desconocido invalida el archivo.
 
 ## Preferencias de ventanas del frontend nativo (`native-windows.json`)
 

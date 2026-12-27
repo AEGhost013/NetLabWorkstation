@@ -13,7 +13,7 @@ impl NativeApp {
             ui.heading("Auditoría del laboratorio");
             ui.label(
                 egui::RichText::new(format!("{} eventos", lab.events.len()))
-                    .color(MUTED)
+                    .color(palette().muted)
                     .small(),
             );
         });
@@ -25,7 +25,7 @@ impl NativeApp {
                     ui.label(
                         egui::RichText::new(egui_phosphor::regular::LIST_CHECKS)
                             .size(28.0)
-                            .color(MUTED),
+                            .color(palette().muted),
                     );
                     ui.strong("Sin eventos de auditoría todavía");
                     ui.label(
@@ -33,7 +33,7 @@ impl NativeApp {
                             "Las acciones sobre el laboratorio aparecerán aquí en orden cronológico.",
                         )
                         .small()
-                        .color(MUTED),
+                        .color(palette().muted),
                     );
                 });
                 return;
@@ -52,7 +52,7 @@ impl NativeApp {
                         ui.label(&ev.action);
                         ui.label(
                             egui::RichText::new(if ev.ok { "OK" } else { "ERROR" })
-                                .color(if ev.ok { OK_COLOR } else { ERR_COLOR }),
+                                .color(if ev.ok { palette().accent } else { palette().err }),
                         );
                         ui.label(&ev.detail);
                         ui.end_row();

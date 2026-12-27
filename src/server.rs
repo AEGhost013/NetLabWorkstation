@@ -468,21 +468,41 @@ async fn get_settings(State(app): State<Arc<AppState>>) -> ApiResult<Json<Value>
     Ok(Json(json!({
         "iso_dir": s.iso_dir,
         "recent_count": s.recent_isos.len(),
+        "theme": s.theme,
+        "accent": s.accent,
     })))
-}
-
-#[derive(Deserialize)]
-struct SettingsBody {
-    iso_dir: Option<String>,
 }
 
 async fn set_settings(
     State(app): State<Arc<AppState>>,
-    Json(body): Json<SettingsBody>,
+    Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
     app.auth.touch();
-    let s = app.manager.set_iso_dir(body.iso_dir).await?;
-    Ok(Json(json!({ "iso_dir": s.iso_dir })))
+    let obj = body
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("el cuerpo de ajustes debe ser un objeto JSON"))?;
+    // `iso_dir` ausente no se toca; `null` lo limpia; una cadena lo valida.
+    let iso_dir = match obj.get("iso_dir") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(path)) => Some(Some(path.clone())),
+        Some(_) => return Err(anyhow::anyhow!("iso_dir debe ser una cadena o null").into()),
+    };
+    let string_field = |key: &str| -> ApiResult<Option<String>> {
+        match obj.get(key) {
+            None => Ok(None),
+            Some(Value::String(value)) => Ok(Some(value.clone())),
+            Some(_) => Err(anyhow::anyhow!("{key} debe ser una cadena de texto").into()),
+        }
+    };
+    let theme = string_field("theme")?;
+    let accent = string_field("accent")?;
+    let s = app.manager.update_settings(iso_dir, theme, accent).await?;
+    Ok(Json(json!({
+        "iso_dir": s.iso_dir,
+        "theme": s.theme,
+        "accent": s.accent,
+    })))
 }
 
 async fn get_isos(State(app): State<Arc<AppState>>) -> ApiResult<Json<Value>> {

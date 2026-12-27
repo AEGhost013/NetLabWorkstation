@@ -184,7 +184,7 @@ impl NativeApp {
         let Some(lab) = self.lab_state.clone() else {
             ui.add_space(SPACE_LG);
             ui.vertical_centered(|ui| {
-                ui.label(egui::RichText::new("Cargando laboratorio…").color(MUTED));
+                ui.label(egui::RichText::new("Cargando laboratorio…").color(palette().muted));
             });
             return;
         };
@@ -235,7 +235,7 @@ impl NativeApp {
                 egui::RichText::new(
                     "Arrastra nodos · clic en dos puertos para cablear · rueda para zoom",
                 )
-                .color(MUTED)
+                .color(palette().muted)
                 .small(),
             );
         });
@@ -253,7 +253,7 @@ impl NativeApp {
                         "Cableando desde {node_name}:{} — elige un puerto destino",
                         pick.port
                     ))
-                    .color(WARN_COLOR),
+                    .color(palette().warn),
                 );
                 if ui.small_button("Cancelar").clicked() {
                     self.port_pick = None;
@@ -272,20 +272,18 @@ impl NativeApp {
         }
 
         // Zoom con rueda manteniendo fijo el punto bajo el cursor.
-        if response.hovered() {
+        if let Some(ptr) = response.hover_pos() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll.abs() > 0.1 {
-                if let Some(ptr) = ui.input(|i| i.pointer.hover_pos()) {
-                    let old_zoom = self.topo_zoom;
-                    let new_zoom = (old_zoom * (1.0 + scroll * 0.0015)).clamp(0.4, 2.4);
-                    if (new_zoom - old_zoom).abs() > f32::EPSILON {
-                        let world = screen_to_world(rect, self.topo_pan, old_zoom, ptr);
-                        self.topo_zoom = new_zoom;
-                        self.topo_pan = Vec2::new(
-                            ptr.x - rect.min.x - world.x * new_zoom,
-                            ptr.y - rect.min.y - world.y * new_zoom,
-                        );
-                    }
+                let old_zoom = self.topo_zoom;
+                let new_zoom = (old_zoom * (1.0 + scroll * 0.0015)).clamp(0.4, 2.4);
+                if (new_zoom - old_zoom).abs() > f32::EPSILON {
+                    let world = screen_to_world(rect, self.topo_pan, old_zoom, ptr);
+                    self.topo_zoom = new_zoom;
+                    self.topo_pan = Vec2::new(
+                        ptr.x - rect.min.x - world.x * new_zoom,
+                        ptr.y - rect.min.y - world.y * new_zoom,
+                    );
                 }
             }
         }
@@ -297,9 +295,6 @@ impl NativeApp {
         let pan = self.topo_pan;
         let zoom = self.topo_zoom;
         let mut worlds = world_positions(&lab);
-        let pointer = ui.input(|i| i.pointer.interact_pos());
-        let primary_pressed = ui.input(|i| i.pointer.primary_pressed());
-        let primary_released = ui.input(|i| i.pointer.primary_released());
 
         // Geometría previa para hit-testing (aplicando arrastre en curso).
         let mut geoms: HashMap<String, NodeGeom> = HashMap::new();
@@ -308,91 +303,117 @@ impl NativeApp {
             geoms.insert(node.id.clone(), node_geom(node, world, rect, pan, zoom));
         }
 
-        if primary_pressed {
-            if let Some(ptr) = pointer {
-                if rect.contains(ptr) {
-                    let mut hit_port: Option<CableEndpoint> = None;
-                    for node in &lab.logical.nodes {
-                        if let Some(g) = geoms.get(&node.id) {
-                            for (port_id, pos) in &g.ports {
-                                if (*pos - ptr).length() <= 11.0 {
-                                    hit_port = Some(CableEndpoint {
-                                        node: node.id.clone(),
-                                        port: port_id.clone(),
-                                    });
-                                    break;
-                                }
+        // Clic primario sobre el lienzo (el `Response` ya respeta ventanas,
+        // menús y capas superiores): puertos, cables o nodos.
+        if response.clicked() {
+            if let Some(ptr) = response.interact_pointer_pos() {
+                let mut hit_port: Option<CableEndpoint> = None;
+                for node in &lab.logical.nodes {
+                    if let Some(g) = geoms.get(&node.id) {
+                        for (port_id, pos) in &g.ports {
+                            if (*pos - ptr).length() <= 11.0 {
+                                hit_port = Some(CableEndpoint {
+                                    node: node.id.clone(),
+                                    port: port_id.clone(),
+                                });
+                                break;
                             }
-                        }
-                        if hit_port.is_some() {
-                            break;
                         }
                     }
-                    if let Some(endpoint) = hit_port {
-                        match self.port_pick.clone() {
-                            None => {
-                                self.port_pick = Some(endpoint);
-                            }
-                            Some(pick) if pick == endpoint => {
-                                self.port_pick = None;
-                            }
-                            Some(pick) if pick.node == endpoint.node => {
-                                self.toast("No se puede conectar un nodo consigo mismo", true);
-                            }
-                            Some(pick) => {
-                                self.port_pick = None;
-                                if let Some(lab_id) = self.current_lab.clone() {
-                                    let a = pick.clone();
-                                    let b = endpoint.clone();
-                                    self.spawn_action("Conectar cable", move |c| {
-                                        c.connect_cable(&lab_id, &a, &b)?;
-                                        Ok(String::new())
-                                    });
-                                }
+                    if hit_port.is_some() {
+                        break;
+                    }
+                }
+                if let Some(endpoint) = hit_port {
+                    match self.port_pick.clone() {
+                        None => {
+                            self.port_pick = Some(endpoint);
+                        }
+                        Some(pick) if pick == endpoint => {
+                            self.port_pick = None;
+                        }
+                        Some(pick) if pick.node == endpoint.node => {
+                            self.toast("No se puede conectar un nodo consigo mismo", true);
+                        }
+                        Some(pick) => {
+                            self.port_pick = None;
+                            if let Some(lab_id) = self.current_lab.clone() {
+                                let a = pick.clone();
+                                let b = endpoint.clone();
+                                self.spawn_action("Conectar cable", move |c| {
+                                    c.connect_cable(&lab_id, &a, &b)?;
+                                    Ok(String::new())
+                                });
                             }
                         }
+                    }
+                } else {
+                    // Clic en cable o en nodo.
+                    let mut hit_cable = None;
+                    for cable in &lab.logical.cables {
+                        let pa = port_screen(&lab, &geoms, &cable.a);
+                        let pb = port_screen(&lab, &geoms, &cable.b);
+                        if let (Some(a), Some(b)) = (pa, pb) {
+                            if point_cubic_distance(ptr, cable_curve(a, b, zoom)) <= 9.0 {
+                                hit_cable = Some(cable.id.clone());
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(cable_id) = hit_cable {
+                        self.selected_cable = Some(cable_id);
+                        self.selected_node = None;
+                        self.hood_selected = None;
+                        self.drag_node = None;
                     } else {
-                        // Clic en cable o en nodo.
-                        let mut hit_cable = None;
-                        for cable in &lab.logical.cables {
-                            let pa = port_screen(&lab, &geoms, &cable.a);
-                            let pb = port_screen(&lab, &geoms, &cable.b);
-                            if let (Some(a), Some(b)) = (pa, pb) {
-                                if point_cubic_distance(ptr, cable_curve(a, b, zoom)) <= 9.0 {
-                                    hit_cable = Some(cable.id.clone());
+                        let mut hit_node = None;
+                        for node in lab.logical.nodes.iter().rev() {
+                            if let Some(g) = geoms.get(&node.id) {
+                                if g.rect.expand(8.0).contains(ptr) {
+                                    hit_node = Some(node);
                                     break;
                                 }
                             }
                         }
-                        if let Some(cable_id) = hit_cable {
-                            self.selected_cable = Some(cable_id);
-                            self.selected_node = None;
+                        if let Some(node) = hit_node {
+                            self.selected_node = Some(node.id.clone());
+                            self.selected_cable = None;
                             self.hood_selected = None;
-                            self.drag_node = None;
                         } else {
-                            let mut hit_node = None;
-                            for node in lab.logical.nodes.iter().rev() {
-                                if let Some(g) = geoms.get(&node.id) {
-                                    if g.rect.expand(8.0).contains(ptr) {
-                                        hit_node = Some(node);
-                                        break;
-                                    }
-                                }
+                            self.selected_node = None;
+                            self.selected_cable = None;
+                            self.hood_selected = None;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Inicio de arrastre de un nodo (solo si el gesto nace sobre el
+        // lienzo y no sobre otra capa superior).
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(ptr) = response.interact_pointer_pos() {
+                let over_port = geoms
+                    .values()
+                    .any(|g| g.ports.iter().any(|(_, pos)| (*pos - ptr).length() <= 11.0));
+                if !over_port {
+                    let mut hit_node = None;
+                    for node in lab.logical.nodes.iter().rev() {
+                        if let Some(g) = geoms.get(&node.id) {
+                            if g.rect.expand(8.0).contains(ptr) {
+                                hit_node = Some(node);
+                                break;
                             }
-                            if let Some(node) = hit_node {
-                                self.selected_node = Some(node.id.clone());
-                                self.selected_cable = None;
-                                self.hood_selected = None;
-                                if let Some(world) = worlds.get(&node.id) {
-                                    let ptr_world = screen_to_world(rect, pan, zoom, ptr);
-                                    self.drag_node = Some((node.id.clone(), ptr_world - *world));
-                                    self.drag_moved = false;
-                                }
-                            } else {
-                                self.selected_node = None;
-                                self.selected_cable = None;
-                                self.hood_selected = None;
-                            }
+                        }
+                    }
+                    if let Some(node) = hit_node {
+                        self.selected_node = Some(node.id.clone());
+                        self.selected_cable = None;
+                        self.hood_selected = None;
+                        if let Some(world) = worlds.get(&node.id) {
+                            let ptr_world = screen_to_world(rect, pan, zoom, ptr);
+                            self.drag_node = Some((node.id.clone(), ptr_world - *world));
+                            self.drag_moved = false;
                         }
                     }
                 }
@@ -401,7 +422,7 @@ impl NativeApp {
 
         // Clic derecho: fija el objetivo contextual y la selección asociada.
         if response.secondary_clicked() {
-            if let Some(ptr) = pointer.filter(|ptr| rect.contains(*ptr)) {
+            if let Some(ptr) = response.interact_pointer_pos() {
                 let mut node_hit = None;
                 for node in lab.logical.nodes.iter().rev() {
                     if let Some(g) = geoms.get(&node.id) {
@@ -443,33 +464,34 @@ impl NativeApp {
             }
         }
 
-        // Aplicar el arrastre en curso también en el frame de soltar, cuando
-        // `primary_down` ya es false pero `primary_released` es true; si no,
-        // el nodo se dibujaría y guardaría en su posición original.
-        if let (Some((node_id, offset)), Some(ptr)) = (self.drag_node.clone(), pointer) {
-            let ptr_world = screen_to_world(rect, pan, zoom, ptr);
-            let new_world = ptr_world - offset;
-            if let Some(old) = worlds.get(&node_id) {
-                if (*old - new_world).length() > 1.5 {
-                    self.drag_moved = true;
+        // Arrastre en curso (el `Response` mantiene la captura aunque el
+        // puntero salga del lienzo).
+        if let Some((node_id, offset)) = self.drag_node.clone() {
+            if let Some(ptr) = response.interact_pointer_pos() {
+                let ptr_world = screen_to_world(rect, pan, zoom, ptr);
+                let new_world = ptr_world - offset;
+                if let Some(old) = worlds.get(&node_id) {
+                    if (*old - new_world).length() > 1.5 {
+                        self.drag_moved = true;
+                    }
                 }
-            }
-            worlds.insert(node_id.clone(), new_world);
-            // Mantener el estado sincronizado para no perder la última
-            // posición si el puntero se libera fuera del lienzo.
-            if self.drag_moved {
-                if let Some(state) = &mut self.lab_state {
-                    for node in &mut state.logical.nodes {
-                        if node.id == node_id {
-                            node.x = new_world.x as f64;
-                            node.y = new_world.y as f64;
+                worlds.insert(node_id.clone(), new_world);
+                // Mantener el estado sincronizado para no perder la última
+                // posición si el puntero se libera fuera del lienzo.
+                if self.drag_moved {
+                    if let Some(state) = &mut self.lab_state {
+                        for node in &mut state.logical.nodes {
+                            if node.id == node_id {
+                                node.x = new_world.x as f64;
+                                node.y = new_world.y as f64;
+                            }
                         }
                     }
                 }
             }
         }
 
-        if primary_released {
+        if response.drag_stopped_by(egui::PointerButton::Primary) {
             if let Some((node_id, _)) = self.drag_node.take() {
                 if self.drag_moved {
                     if let Some(state) = &mut self.lab_state {
@@ -512,11 +534,11 @@ impl NativeApp {
         }
 
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, Color32::from_rgb(5, 9, 18));
+        painter.rect_filled(rect, 0.0, palette().canvas_deep);
         // Cuadrícula.
         let step = 40.0 * zoom;
         if step > 8.0 {
-            let grid_color = Color32::from_rgba_unmultiplied(148, 163, 184, 22);
+            let grid_color = palette().grid_line;
             let mut x = rect.min.x + pan.x.rem_euclid(step);
             while x < rect.max.x {
                 painter.line_segment(
@@ -544,11 +566,11 @@ impl NativeApp {
                 let active = cable_is_up(cable, &lab);
                 let curve = cable_curve(a, b, zoom);
                 let color = if selected {
-                    WARN_COLOR
+                    palette().warn
                 } else if active {
-                    RUNNING_COLOR
+                    palette().running
                 } else {
-                    Color32::from_rgb(100, 116, 139)
+                    palette().topology_link_idle
                 };
                 painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
                     curve,
@@ -576,9 +598,9 @@ impl NativeApp {
                 g.rect,
                 corner,
                 if is_vm && !active {
-                    Color32::from_rgb(12, 18, 30)
+                    palette().topology_node_idle_fill
                 } else {
-                    Color32::from_rgb(15, 28, 48)
+                    palette().topology_node_fill
                 },
             );
             painter.rect_stroke(
@@ -587,11 +609,11 @@ impl NativeApp {
                 Stroke::new(
                     if selected { 2.5 } else { 1.2 },
                     if selected {
-                        WARN_COLOR
+                        palette().warn
                     } else if active {
-                        RUNNING_COLOR
+                        palette().running
                     } else if is_vm {
-                        MUTED
+                        palette().muted
                     } else {
                         accent
                     },
@@ -599,11 +621,11 @@ impl NativeApp {
                 egui::StrokeKind::Inside,
             );
             let status_color = if node_error {
-                ERR_COLOR
+                palette().err
             } else if active {
-                RUNNING_COLOR
+                palette().running
             } else if is_vm {
-                MUTED
+                palette().muted
             } else {
                 accent
             };
@@ -626,9 +648,9 @@ impl NativeApp {
                 &node.name,
                 FontId::proportional(text_size),
                 if is_vm && !active {
-                    MUTED
+                    palette().muted
                 } else {
-                    Color32::WHITE
+                    palette().topology_node_text
                 },
             );
             painter.text(
@@ -640,13 +662,13 @@ impl NativeApp {
                     backend_label(node.backend)
                 ),
                 FontId::proportional((10.5 * zoom).clamp(8.0, 14.0)),
-                MUTED,
+                palette().muted,
             );
             if node.status == "error" || node.error.is_some() {
                 painter.circle_filled(
                     Pos2::new(g.rect.max.x - 10.0, g.rect.min.y + 12.0),
                     4.0,
-                    ERR_COLOR,
+                    palette().err,
                 );
             } else if is_vm && !active {
                 painter.text(
@@ -654,7 +676,7 @@ impl NativeApp {
                     egui::Align2::RIGHT_CENTER,
                     "OFF",
                     FontId::proportional((9.0 * zoom).clamp(7.0, 11.0)),
-                    MUTED,
+                    palette().muted,
                 );
             }
             // Puertos.
@@ -670,16 +692,16 @@ impl NativeApp {
                     .map(|p| p.node == node.id && p.port == *port_id)
                     .unwrap_or(false);
                 let color = if picking {
-                    WARN_COLOR
+                    palette().warn
                 } else if connected_up {
-                    RUNNING_COLOR
+                    palette().running
                 } else {
-                    MUTED
+                    palette().muted
                 };
-                painter.circle_filled(*pos, 6.0 * zoom.max(0.7), Color32::from_rgb(8, 13, 24));
+                painter.circle_filled(*pos, 6.0 * zoom.max(0.7), palette().topology_port_fill);
                 painter.circle_stroke(*pos, 6.0 * zoom.max(0.7), Stroke::new(2.0, color));
                 if picking {
-                    painter.circle_stroke(*pos, 10.0, Stroke::new(2.0, WARN_COLOR));
+                    painter.circle_stroke(*pos, 10.0, Stroke::new(2.0, palette().warn));
                 }
                 if zoom >= 1.05 {
                     let label = node
@@ -692,7 +714,7 @@ impl NativeApp {
                         egui::Align2::CENTER_TOP,
                         label,
                         FontId::proportional(9.0),
-                        MUTED,
+                        palette().muted,
                     );
                 }
             }
@@ -704,14 +726,14 @@ impl NativeApp {
                 egui::Align2::CENTER_CENTER,
                 "Sin nodos lógicos",
                 FontId::proportional(20.0),
-                Color32::from_rgb(203, 213, 225),
+                palette().empty_text,
             );
             painter.text(
                 rect.center() + Vec2::new(0.0, 16.0),
                 egui::Align2::CENTER_CENTER,
                 "Crea un nodo para empezar a cablear.",
                 FontId::proportional(13.0),
-                MUTED,
+                palette().muted,
             );
         }
 
@@ -972,7 +994,7 @@ impl NativeApp {
                 ui.label(format!("Referencia: {}", node.ref_name));
                 ui.label(format!("Estado: {}", state_label(&node.status)));
                 if let Some(err) = &node.error {
-                    ui.label(egui::RichText::new(err).color(ERR_COLOR));
+                    ui.label(egui::RichText::new(err).color(palette().err));
                 }
                 self.node_inspector_appearance(ui, node);
                 ui.separator();
@@ -1017,7 +1039,7 @@ impl NativeApp {
                             ui.label(
                                 egui::RichText::new(format!("Interfaz: {ifname}"))
                                     .small()
-                                    .color(MUTED),
+                                    .color(palette().muted),
                             );
                         }
                         if let Some(ip) = &port.ipv4 {
@@ -1027,7 +1049,7 @@ impl NativeApp {
                             ui.label(
                                 egui::RichText::new(format!("MAC: {mac}"))
                                     .small()
-                                    .color(MUTED),
+                                    .color(palette().muted),
                             );
                         }
                         if !port.addresses.is_empty() {
@@ -1117,7 +1139,8 @@ impl NativeApp {
                             ui.label(format!("NAT: {}", if info.nat { "sí" } else { "no" }));
                         } else {
                             ui.label(
-                                egui::RichText::new("Uplink no autorizado todavía").color(MUTED),
+                                egui::RichText::new("Uplink no autorizado todavía")
+                                    .color(palette().muted),
                             );
                         }
                         if ui.button("Autorizar uplink…").clicked() {
@@ -1149,7 +1172,7 @@ impl NativeApp {
             egui::RichText::new(
                 "Selecciona un nodo o un cable en el lienzo para ver detalles y acciones.",
             )
-            .color(MUTED),
+            .color(palette().muted),
         );
         ui.separator();
         ui.strong("Nodos del laboratorio");
@@ -1242,7 +1265,7 @@ impl NativeApp {
                 ui.label(
                     egui::RichText::new(egui_phosphor::regular::PENCIL)
                         .small()
-                        .color(MUTED),
+                        .color(palette().muted),
                 );
             }
         });
@@ -1262,11 +1285,15 @@ impl NativeApp {
         let mut next_icon = node.icon.clone();
         let default_color = default_node_color(node.kind);
         ui.push_id("inspector-node-appearance", |ui| {
-            ui.label(egui::RichText::new("Color de acento").small().color(MUTED));
+            ui.label(
+                egui::RichText::new("Color de acento")
+                    .small()
+                    .color(palette().muted),
+            );
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = SPACE_XS;
                 for (hex, label) in NODE_COLOR_PRESETS {
-                    let swatch = parse_node_color(hex).unwrap_or(MUTED);
+                    let swatch = parse_node_color(hex).unwrap_or(palette().muted);
                     let selected = visual.custom_color == Some(swatch);
                     let (rect, response) =
                         ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::click());
@@ -1276,11 +1303,11 @@ impl NativeApp {
                     ui.painter()
                         .rect_filled(rect, egui::CornerRadius::same(RADIUS_SM), swatch);
                     let stroke = if selected {
-                        Stroke::new(2.0, Color32::WHITE)
+                        Stroke::new(2.0, palette().text)
                     } else if response.hovered() {
-                        Stroke::new(1.5, TEXT_COLOR)
+                        Stroke::new(1.5, palette().text)
                     } else {
-                        Stroke::new(1.0, BORDER)
+                        Stroke::new(1.0, palette().border)
                     };
                     ui.painter().rect_stroke(
                         rect,
@@ -1313,7 +1340,7 @@ impl NativeApp {
             let resolved_glyph = visual.glyph(node.kind);
             let resolved_color = visual.resolved_color(node.kind);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Icono").small().color(MUTED));
+                ui.label(egui::RichText::new("Icono").small().color(palette().muted));
                 ui.label(
                     egui::RichText::new(resolved_glyph)
                         .size(16.0)
@@ -1322,7 +1349,7 @@ impl NativeApp {
                 ui.label(
                     egui::RichText::new(visual.resolved_icon(node.kind).label())
                         .small()
-                        .color(MUTED),
+                        .color(palette().muted),
                 );
                 if visual.custom_icon.is_some()
                     && ui
@@ -1340,19 +1367,23 @@ impl NativeApp {
                 ui.spacing_mut().item_spacing = egui::vec2(SPACE_XS, SPACE_XS);
                 for icon in NodeIcon::ALL {
                     let selected = visual.custom_icon == Some(icon);
-                    let color = if selected { resolved_color } else { TEXT_COLOR };
+                    let color = if selected {
+                        resolved_color
+                    } else {
+                        palette().text
+                    };
                     let button = egui::Button::new(
                         egui::RichText::new(icon.glyph()).size(16.0).color(color),
                     )
                     .fill(if selected {
-                        RIBBON_ACTIVE
+                        palette().ribbon_active
                     } else {
                         Color32::TRANSPARENT
                     })
                     .stroke(if selected {
                         Stroke::new(1.5, resolved_color)
                     } else {
-                        Stroke::new(1.0, BORDER)
+                        Stroke::new(1.0, palette().border)
                     })
                     .min_size(egui::vec2(30.0, 28.0));
                     let response = ui
@@ -1544,7 +1575,7 @@ mod tests {
             NodeKind::Switch,
             NodeKind::Internet,
         ] {
-            assert_ne!(node_color(kind), RUNNING_COLOR);
+            assert_ne!(node_color(kind), palette().running);
         }
     }
 }

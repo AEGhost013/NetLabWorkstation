@@ -48,8 +48,8 @@ curl -s -H "x-netlab-token: $TOKEN" http://127.0.0.1:8787/api/labs | jq .
 |---|---|---|---|
 | `GET` | `/api/health` | — | `{ok, version}`. Sin token. |
 | `GET` | `/api/preflight` | — | `{checks: Check[], all_required_ok}` |
-| `GET` | `/api/settings` | — | `{iso_dir, recent_count}` |
-| `POST` | `/api/settings` | `{iso_dir: string\|null}` | `{iso_dir}`; valida directorio absoluto, existente y legible |
+| `GET` | `/api/settings` | — | `{iso_dir, recent_count, theme, accent}` |
+| `POST` | `/api/settings` | `{iso_dir?: string\|null, theme?: string, accent?: string}` | `{iso_dir, theme, accent}`; los campos ausentes no cambian, `iso_dir: null` lo limpia y los valores no válidos devuelven 400. `iso_dir` se valida como directorio absoluto, existente y legible; `theme` es un slug en minúsculas y `accent` es `#RRGGBB` o vacío (acento del tema). |
 | `GET` | `/api/isos` | — | `{iso_dir, isos[], images[], recent[], error?}`; `isos`/`images` son `{name, path, size, exists}` |
 | `POST` | `/api/isos/upload?name=<archivo>[&overwrite=true]` | binario | Sube `.iso`/`.img`/`.qcow2` (máx. 64 GiB). Valida nombre y firma `QFI\xfb` en qcow2. Escribe temporal y renombra. Sin directorio configurado crea y guarda `<home>/isos`. |
 

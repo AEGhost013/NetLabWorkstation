@@ -57,7 +57,7 @@ impl NativeApp {
                  routers y switches virtualizados) se abren como ventanas desde \
                  «Ventanas» o desde Máquinas, Bajo el capó y Topología.",
             )
-            .color(MUTED)
+            .color(palette().muted)
             .small(),
         );
         ui.separator();
@@ -69,7 +69,7 @@ impl NativeApp {
                      emula VT/ANSI básico (colores, cursor, pantalla alternativa) y el \
                      teclado se envía al PTY.",
                 )
-                .color(MUTED),
+                .color(palette().muted),
             );
             return;
         };

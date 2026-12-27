@@ -587,9 +587,9 @@ pub(in crate::native) fn draw_vnc_session(ui: &mut egui::Ui, vnc: &mut VncSessio
                 "○ cerrada"
             })
             .color(if alive {
-                crate::native::app::OK_COLOR
+                crate::native::app::palette().accent
             } else {
-                crate::native::app::MUTED
+                crate::native::app::palette().muted
             }),
         );
         if ui.small_button("Cerrar VNC").clicked() {
@@ -639,11 +639,12 @@ pub(in crate::native) fn draw_vnc_session(ui: &mut egui::Ui, vnc: &mut VncSessio
         }
     }
     if let Some(err) = ferr {
-        ui.label(egui::RichText::new(err).color(crate::native::app::ERR_COLOR));
+        ui.label(egui::RichText::new(err).color(crate::native::app::palette().err));
     }
     let Some(tex) = &vnc.texture else {
         ui.label(
-            egui::RichText::new("Conectando con la pantalla VNC…").color(crate::native::app::MUTED),
+            egui::RichText::new("Conectando con la pantalla VNC…")
+                .color(crate::native::app::palette().muted),
         );
         return false;
     };
@@ -663,31 +664,56 @@ pub(in crate::native) fn draw_vnc_session(ui: &mut egui::Ui, vnc: &mut VncSessio
     if response.clicked() {
         response.request_focus();
     }
-    // Ratón: reenvía cambios de botón/posición mientras esté sobre la pantalla.
-    let (pointer_pos, mask, scroll) = ui.input(|i| {
-        let mut mask = 0u8;
-        if i.pointer.button_down(egui::PointerButton::Primary) {
-            mask |= 1;
-        }
-        if i.pointer.button_down(egui::PointerButton::Middle) {
-            mask |= 2;
-        }
-        if i.pointer.button_down(egui::PointerButton::Secondary) {
-            mask |= 4;
-        }
-        (i.pointer.interact_pos(), mask, i.smooth_scroll_delta.y)
-    });
+    // Ratón: reenvía cambios de botón/posición solo mientras el gesto
+    // pertenezca a esta pantalla (el `Response` respeta ventanas y capas
+    // superiores y mantiene la captura durante un arrastre iniciado aquí).
     let hovered = response.hovered();
-    if hovered || mask != 0 || vnc.last_pointer.0 != 0 {
-        if let Some(pos) = pointer_pos {
-            if rect.contains(pos) || vnc.last_pointer.0 != 0 {
-                let x = (((pos.x - rect.min.x) / rect.width()) * iw).clamp(0.0, iw - 1.0) as u16;
-                let y = (((pos.y - rect.min.y) / rect.height()) * ih).clamp(0.0, ih - 1.0) as u16;
-                if (mask, x, y) != vnc.last_pointer {
-                    let _ = vnc.input.send(VncCmd::Pointer(mask, x, y));
-                    vnc.last_pointer = (mask, x, y);
+    let interacting = response.is_pointer_button_down_on()
+        || response.dragged()
+        || response.drag_stopped()
+        || response.clicked()
+        || response.secondary_clicked()
+        || response.middle_clicked();
+    if hovered || interacting || vnc.last_pointer.0 != 0 {
+        let (mask, scroll) = ui.input(|i| {
+            let mut mask = 0u8;
+            if hovered || interacting {
+                if i.pointer.button_down(egui::PointerButton::Primary) {
+                    mask |= 1;
+                }
+                if i.pointer.button_down(egui::PointerButton::Middle) {
+                    mask |= 2;
+                }
+                if i.pointer.button_down(egui::PointerButton::Secondary) {
+                    mask |= 4;
                 }
             }
+            let scroll = if hovered {
+                i.smooth_scroll_delta.y
+            } else {
+                0.0
+            };
+            (mask, scroll)
+        });
+        let pointer_pos = if hovered || interacting {
+            response
+                .interact_pointer_pos()
+                .or_else(|| response.hover_pos())
+        } else {
+            None
+        };
+        if let Some(pos) = pointer_pos {
+            let x = (((pos.x - rect.min.x) / rect.width()) * iw).clamp(0.0, iw - 1.0) as u16;
+            let y = (((pos.y - rect.min.y) / rect.height()) * ih).clamp(0.0, ih - 1.0) as u16;
+            if (mask, x, y) != vnc.last_pointer {
+                let _ = vnc.input.send(VncCmd::Pointer(mask, x, y));
+                vnc.last_pointer = (mask, x, y);
+            }
+        } else if vnc.last_pointer.0 != 0 {
+            // El gesto terminó fuera de la pantalla: liberar los botones.
+            let (x, y) = (vnc.last_pointer.1, vnc.last_pointer.2);
+            let _ = vnc.input.send(VncCmd::Pointer(0, x, y));
+            vnc.last_pointer = (0, x, y);
         }
         if scroll.abs() > 0.1 && hovered {
             let (x, y) = (vnc.last_pointer.1, vnc.last_pointer.2);
@@ -700,7 +726,7 @@ pub(in crate::native) fn draw_vnc_session(ui: &mut egui::Ui, vnc: &mut VncSessio
     if !response.has_focus() {
         ui.label(
             egui::RichText::new("Haz clic en la pantalla para enviar teclado y ratón.")
-                .color(crate::native::app::MUTED)
+                .color(crate::native::app::palette().muted)
                 .small(),
         );
         return false;

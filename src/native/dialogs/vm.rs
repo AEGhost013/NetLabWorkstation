@@ -335,7 +335,7 @@ impl NativeApp {
                         }
                     });
                 if let Some(err) = &error {
-                    ui.label(egui::RichText::new(err).color(ERR_COLOR));
+                    ui.label(egui::RichText::new(err).color(palette().err));
                 }
                 let (footer_cancel, footer_submit) = dialog_actions(ui, "Crear VM");
                 cancel |= footer_cancel;
@@ -403,7 +403,7 @@ impl NativeApp {
                     } else {
                         "VM detenida: se listan y borran con qemu-img; inicia la VM para restaurar."
                     })
-                    .color(MUTED),
+                    .color(palette().muted),
                 );
                 ui.horizontal(|ui| {
                     ui.add(
@@ -434,10 +434,14 @@ impl NativeApp {
                 ui.separator();
                 match &list {
                     None => {
-                        ui.label(egui::RichText::new("Cargando instantáneas…").color(MUTED));
+                        ui.label(
+                            egui::RichText::new("Cargando instantáneas…").color(palette().muted),
+                        );
                     }
                     Some(items) if items.is_empty() => {
-                        ui.label(egui::RichText::new("Sin instantáneas todavía.").color(MUTED));
+                        ui.label(
+                            egui::RichText::new("Sin instantáneas todavía.").color(palette().muted),
+                        );
                     }
                     Some(items) => {
                         for snap in items {

@@ -1,5 +1,6 @@
 //! Estado local, tipos de mensajes y formularios del frontend nativo.
 
+use super::theme::ThemeDefinition;
 use crate::native::api::*;
 use crate::native::window_layout::{WindowGeometry, WindowKind, WindowPrefs};
 use crate::protocol::*;
@@ -180,6 +181,7 @@ pub(in crate::native) enum Msg {
     },
     Settings(Result<SettingsResponse, String>),
     Isos(Result<crate::settings::IsoListing, String>),
+    Appearance(Result<serde_json::Value, String>),
     Preflight(Result<PreflightResponse, String>),
     TopoSnaps(Result<Vec<crate::manager::TopologySnapshotSummary>, String>),
     Plugins(Result<PluginsResponse, String>),
@@ -529,6 +531,17 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) hood_drag: Option<(String, egui::Vec2)>,
     pub(in crate::native) hood_drag_moved: bool,
     pub(in crate::native) hood_selected: Option<(String, String)>,
+    // apariencia (tema y acento)
+    pub(in crate::native) theme_id: String,
+    pub(in crate::native) theme_accent: String,
+    pub(in crate::native) custom_themes: Vec<ThemeDefinition>,
+    pub(in crate::native) custom_theme_errors: Vec<String>,
+    pub(in crate::native) applied_theme_key: Option<String>,
+    pub(in crate::native) appearance_dirty: bool,
+    /// `true` tras cambiar la apariencia en esta sesión; evita que una
+    /// respuesta antigua de `GET /api/settings` pise la elección local.
+    pub(in crate::native) appearance_touched: bool,
+    pub(in crate::native) last_appearance_change: Instant,
     // vistas / ajustes
     pub(in crate::native) settings: Option<SettingsResponse>,
     pub(in crate::native) isos: Option<crate::settings::IsoListing>,
@@ -613,7 +626,7 @@ impl NativeApp {
         home: PathBuf,
     ) -> Self {
         super::theme::install_fonts(&cc.egui_ctx);
-        super::theme::install_style(&cc.egui_ctx);
+        let (custom_themes, custom_theme_errors) = super::theme::load_custom_themes(&home);
         let (tx, rx) = channel();
         let window_prefs = WindowPrefs::load(&home);
         let mut app = Self {
@@ -661,6 +674,14 @@ impl NativeApp {
             hood_drag: None,
             hood_drag_moved: false,
             hood_selected: None,
+            theme_id: crate::settings::DEFAULT_THEME.to_string(),
+            theme_accent: crate::settings::DEFAULT_ACCENT.to_string(),
+            custom_themes,
+            custom_theme_errors,
+            applied_theme_key: None,
+            appearance_dirty: false,
+            appearance_touched: false,
+            last_appearance_change: Instant::now(),
             settings: None,
             isos: None,
             preflight: None,
@@ -739,6 +760,7 @@ impl NativeApp {
         };
         app.refresh_labs();
         app.refresh_preflight();
+        app.refresh_settings();
         app
     }
 }

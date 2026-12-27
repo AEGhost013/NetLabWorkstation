@@ -1,7 +1,8 @@
 //! Ajustes persistentes del usuario (`<home>/settings.json`).
 //!
-//! Solo guarda preferencias no sensibles: el directorio de ISOs configurado y
-//! las últimas ISOs usadas. La escritura es atómica (tmp + rename).
+//! Solo guarda preferencias no sensibles: el directorio de ISOs configurado,
+//! las últimas ISOs usadas y la apariencia (tema y color de acento). La
+//! escritura es atómica (tmp + rename).
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -10,13 +11,83 @@ use std::path::{Path, PathBuf};
 
 const MAX_RECENT: usize = 8;
 
+/// Identificadores de los temas integrados en el frontend nativo.
+pub const BUILTIN_THEMES: &[&str] = &["dark", "light", "system", "contrast", "contrast-dark"];
+
+/// Tema integrado por defecto (Office 2013 Dark).
+pub const DEFAULT_THEME: &str = "dark";
+
+/// Acento vacío = usar el color de acento propio del tema seleccionado.
+pub const DEFAULT_ACCENT: &str = "";
+
+fn default_theme() -> String {
+    DEFAULT_THEME.to_string()
+}
+
+fn default_accent() -> String {
+    DEFAULT_ACCENT.to_string()
+}
+
 /// Preferencias persistentes; los campos ausentes se toleran por compatibilidad.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default)]
     pub iso_dir: Option<String>,
     #[serde(default)]
     pub recent_isos: Vec<String>,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default = "default_accent")]
+    pub accent: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            iso_dir: None,
+            recent_isos: Vec::new(),
+            theme: default_theme(),
+            accent: default_accent(),
+        }
+    }
+}
+
+/// Valida un identificador de tema: minúsculas ASCII, dígitos, `-` o `_`,
+/// empezando por letra o dígito y con un máximo de 48 caracteres. Los temas
+/// personalizados comparten este formato para que no puedan escapar del
+/// directorio `<home>/temas`.
+pub fn validate_theme(raw: &str) -> Result<String> {
+    let id = raw.trim();
+    if id.is_empty() {
+        bail!("indica un tema");
+    }
+    let mut chars = id.chars();
+    let first_ok = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    if !first_ok
+        || id.len() > 48
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    {
+        bail!("identificador de tema no válido: usa minúsculas, números, guiones o guion bajo (máx. 48)");
+    }
+    Ok(id.to_string())
+}
+
+/// Valida un color de acento en formato `#RRGGBB` (se normaliza a mayúsculas).
+/// La cadena vacía significa «usar el acento predeterminado del tema».
+pub fn validate_accent(raw: &str) -> Result<String> {
+    let value = raw.trim();
+    if value.is_empty() {
+        return Ok(String::new());
+    }
+    let hex = value.strip_prefix('#').unwrap_or(value);
+    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        bail!("color de acento no válido: usa el formato #RRGGBB");
+    }
+    Ok(format!("#{}", hex.to_ascii_uppercase()))
 }
 
 /// Entrada de ISO para el desplegable de la UI.
@@ -219,11 +290,59 @@ mod tests {
         assert_eq!(images[0].name, "alpine.qcow2");
         let s = Settings {
             iso_dir: Some(dir.to_string_lossy().to_string()),
-            recent_isos: Vec::new(),
+            ..Default::default()
         };
         let l = listing(&s);
         assert_eq!(l.isos.len(), 1);
         assert_eq!(l.images.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn valida_identificadores_de_tema_y_acentos() {
+        assert_eq!(validate_theme(" dark ").unwrap(), "dark");
+        assert_eq!(validate_theme("contrast-dark").unwrap(), "contrast-dark");
+        assert_eq!(validate_theme("mi_tema-2").unwrap(), "mi_tema-2");
+        for invalid in [
+            "",
+            "..",
+            "../fuera",
+            "Mayus",
+            "con espacio",
+            "a/b",
+            &"a".repeat(49),
+            "-empieza",
+        ] {
+            assert!(
+                validate_theme(invalid).is_err(),
+                "debe rechazar {invalid:?}"
+            );
+        }
+        assert_eq!(validate_accent("").unwrap(), "");
+        assert_eq!(validate_accent("#38bdf8").unwrap(), "#38BDF8");
+        assert_eq!(validate_accent("a1B2c3").unwrap(), "#A1B2C3");
+        for invalid in ["#", "#fff", "#12345g", "#1234567", "azul"] {
+            assert!(
+                validate_accent(invalid).is_err(),
+                "debe rechazar {invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ajustes_antiguos_conservan_tema_y_acento_por_defecto() {
+        let dir =
+            std::env::temp_dir().join(format!("netlab-settings-theme-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("settings.json"),
+            r#"{"iso_dir": null, "recent_isos": []}"#,
+        )
+        .unwrap();
+        let loaded = load(&dir);
+        assert_eq!(loaded.theme, DEFAULT_THEME);
+        assert_eq!(loaded.accent, DEFAULT_ACCENT);
         let _ = fs::remove_dir_all(&dir);
     }
 

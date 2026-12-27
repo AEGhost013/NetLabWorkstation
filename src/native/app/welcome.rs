@@ -25,7 +25,7 @@ impl NativeApp {
                                 egui::RichText::new(
                                     "Crea y administra laboratorios de red aislados con namespaces y QEMU/KVM.",
                                 )
-                                .color(MUTED),
+                                .color(palette().muted),
                             );
                         });
                         ui.add_space(SPACE_LG);
@@ -94,7 +94,7 @@ impl NativeApp {
                 "Sube archivos a la biblioteca, suéltalos en Recursos o importa una topología JSON como laboratorio.",
             )
             .small()
-            .color(MUTED),
+            .color(palette().muted),
         );
         if let Some(lab_id) = self.current_lab.clone() {
             ui.add_space(SPACE_SM);
@@ -103,7 +103,7 @@ impl NativeApp {
             ui.label(
                 egui::RichText::new("Se detendrán las VMs y se borrarán discos e instantáneas.")
                     .small()
-                    .color(MUTED),
+                    .color(palette().muted),
             );
             if danger_button(ui, "Eliminar laboratorio activo…").clicked() {
                 self.confirm_action(ConfirmAction::DeleteLab { id: lab_id });
@@ -153,7 +153,7 @@ impl NativeApp {
                         } else {
                             egui_phosphor::regular::FOLDER_OPEN
                         };
-                        ui.label(egui::RichText::new(icon).size(28.0).color(MUTED));
+                        ui.label(egui::RichText::new(icon).size(28.0).color(palette().muted));
                         ui.strong(if has_any_lab {
                             "Ningún laboratorio coincide con la búsqueda"
                         } else {
@@ -166,7 +166,7 @@ impl NativeApp {
                                 "Crea tu primer laboratorio aislado para empezar."
                             })
                             .small()
-                            .color(MUTED),
+                            .color(palette().muted),
                         );
                         if !has_any_lab {
                             ui.add_space(SPACE_SM);
@@ -197,14 +197,18 @@ impl NativeApp {
     fn show_lab_card(&mut self, ui: &mut egui::Ui, lab: &LabSummary, column_width: f32) {
         let active = self.current_lab.as_deref() == Some(&lab.id);
         egui::Frame::new()
-            .fill(PANEL_FILL)
-            .stroke(egui::Stroke::new(1.0, BORDER))
+            .fill(palette().panel_fill)
+            .stroke(egui::Stroke::new(1.0, palette().border))
             .corner_radius(egui::CornerRadius::same(RADIUS_SM))
             .inner_margin(egui::Margin::same(SPACE_SM as i8))
             .show(ui, |ui| {
                 ui.set_min_width((column_width - SPACE_LG).max(200.0));
                 ui.horizontal(|ui| {
-                    let color = if lab.alive { RUNNING_COLOR } else { MUTED };
+                    let color = if lab.alive {
+                        palette().running
+                    } else {
+                        palette().muted
+                    };
                     ui.label(
                         egui::RichText::new(if lab.alive {
                             egui_phosphor::regular::CHECK_CIRCLE
@@ -227,7 +231,7 @@ impl NativeApp {
                                 if active { " · abierto" } else { "" }
                             ))
                             .small()
-                            .color(MUTED),
+                            .color(palette().muted),
                         );
                         if let Some((vms, bridges)) = self.lab_card_summaries.get(&lab.id) {
                             ui.label(
@@ -238,7 +242,7 @@ impl NativeApp {
                             ui.label(
                                 egui::RichText::new(format!("Resumen no disponible: {error}"))
                                     .small()
-                                    .color(WARN_COLOR),
+                                    .color(palette().warn),
                             );
                             if ui.small_button("Reintentar").clicked() {
                                 self.lab_card_errors.remove(&lab.id);
@@ -248,7 +252,7 @@ impl NativeApp {
                             ui.label(
                                 egui::RichText::new("Cargando inventario…")
                                     .small()
-                                    .color(MUTED),
+                                    .color(palette().muted),
                             );
                         } else {
                             ui.label(
@@ -256,7 +260,7 @@ impl NativeApp {
                                     "Abre el laboratorio para cargar su inventario.",
                                 )
                                 .small()
-                                .color(MUTED),
+                                .color(palette().muted),
                             );
                         }
                     });
@@ -288,23 +292,35 @@ impl NativeApp {
     fn show_environment_health(&mut self, ui: &mut egui::Ui, column_width: f32) {
         ui.heading("Salud del entorno");
         let status_frame = egui::Frame::new()
-            .fill(PANEL_FILL)
-            .stroke(egui::Stroke::new(1.0, BORDER))
+            .fill(palette().panel_fill)
+            .stroke(egui::Stroke::new(1.0, palette().border))
             .corner_radius(egui::CornerRadius::same(RADIUS_SM))
             .inner_margin(egui::Margin::same(SPACE_SM as i8));
         status_frame.show(ui, |ui| {
             ui.set_min_width((column_width - SPACE_LG).max(220.0));
             ui.horizontal(|ui| {
                 let (label, color, icon) = if self.connection_error.is_some() {
-                    ("Sin conexión", ERR_COLOR, egui_phosphor::regular::X_CIRCLE)
+                    (
+                        "Sin conexión",
+                        palette().err,
+                        egui_phosphor::regular::X_CIRCLE,
+                    )
                 } else if !self.api_connected && self.labs_inflight {
-                    ("Conectando…", WARN_COLOR, egui_phosphor::regular::CIRCLE)
+                    (
+                        "Conectando…",
+                        palette().warn,
+                        egui_phosphor::regular::CIRCLE,
+                    )
                 } else if !self.api_connected {
-                    ("Sin conexión", ERR_COLOR, egui_phosphor::regular::X_CIRCLE)
+                    (
+                        "Sin conexión",
+                        palette().err,
+                        egui_phosphor::regular::X_CIRCLE,
+                    )
                 } else {
                     (
                         "Conectado",
-                        RUNNING_COLOR,
+                        palette().running,
                         egui_phosphor::regular::CHECK_CIRCLE,
                     )
                 };
@@ -312,12 +328,12 @@ impl NativeApp {
                 ui.strong(label);
             });
             if let Some(error) = &self.connection_error {
-                ui.label(egui::RichText::new(error).small().color(ERR_COLOR));
+                ui.label(egui::RichText::new(error).small().color(palette().err));
             } else if self.api_connected {
                 ui.label(
                     egui::RichText::new("Servicio local disponible")
                         .small()
-                        .color(MUTED),
+                        .color(palette().muted),
                 );
             }
         });
@@ -332,15 +348,15 @@ impl NativeApp {
                     for (index, check) in preflight.checks.iter().enumerate() {
                         ui.push_id(("welcome-health", index), |ui| {
                             let (icon, color) = if check.ok {
-                                (egui_phosphor::regular::CHECK_CIRCLE, RUNNING_COLOR)
+                                (egui_phosphor::regular::CHECK_CIRCLE, palette().running)
                             } else if check.required {
-                                (egui_phosphor::regular::X_CIRCLE, ERR_COLOR)
+                                (egui_phosphor::regular::X_CIRCLE, palette().err)
                             } else {
-                                (egui_phosphor::regular::WARNING, WARN_COLOR)
+                                (egui_phosphor::regular::WARNING, palette().warn)
                             };
                             egui::Frame::new()
-                                .fill(PANEL_FILL)
-                                .stroke(egui::Stroke::new(1.0, BORDER))
+                                .fill(palette().panel_fill)
+                                .stroke(egui::Stroke::new(1.0, palette().border))
                                 .corner_radius(egui::CornerRadius::same(RADIUS_SM))
                                 .inner_margin(egui::Margin::same(6))
                                 .show(ui, |ui| {
@@ -352,7 +368,7 @@ impl NativeApp {
                                             ui.label(
                                                 egui::RichText::new(&check.detail)
                                                     .small()
-                                                    .color(MUTED),
+                                                    .color(palette().muted),
                                             );
                                         });
                                     });
@@ -368,12 +384,12 @@ impl NativeApp {
                 });
         } else {
             ui.add_space(SPACE_SM);
-            ui.label(egui::RichText::new("Comprobando requisitos…").color(MUTED));
+            ui.label(egui::RichText::new("Comprobando requisitos…").color(palette().muted));
         }
         ui.add_space(SPACE_SM);
         egui::Frame::new()
-            .fill(PANEL_FILL)
-            .stroke(egui::Stroke::new(1.0, BORDER))
+            .fill(palette().panel_fill)
+            .stroke(egui::Stroke::new(1.0, palette().border))
             .corner_radius(egui::CornerRadius::same(RADIUS_SM))
             .inner_margin(egui::Margin::same(SPACE_SM as i8))
             .show(ui, |ui| {
@@ -382,7 +398,7 @@ impl NativeApp {
                 ui.label(
                     egui::RichText::new(self.home.display().to_string())
                         .small()
-                        .color(MUTED),
+                        .color(palette().muted),
                 );
             });
         ui.add_space(SPACE_SM);

@@ -26,6 +26,7 @@ pub(in crate::native) enum ShortcutAction {
     Delete,
     Cancel,
     Rename,
+    CycleTheme,
 }
 
 /// Definición única de un atajo: teclas visibles, descripción y enlaces
@@ -40,6 +41,14 @@ pub(in crate::native) struct ShortcutSpec {
 const fn sc(modifiers: egui::Modifiers, key: egui::Key) -> egui::KeyboardShortcut {
     egui::KeyboardShortcut::new(modifiers, key)
 }
+
+const CTRL_SHIFT: egui::Modifiers = egui::Modifiers {
+    alt: false,
+    ctrl: true,
+    shift: true,
+    mac_cmd: false,
+    command: false,
+};
 
 /// Orden de prioridad: los atajos con más modificadores van antes que sus
 /// variantes simples (p. ej. `Shift+F5` antes de `F5`).
@@ -85,6 +94,12 @@ pub(in crate::native) const SHORTCUTS: &[ShortcutSpec] = &[
         keys: "Ctrl+,",
         label: "Ajustes",
         bindings: &[sc(egui::Modifiers::CTRL, egui::Key::Comma)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::CycleTheme,
+        keys: "Ctrl+Mayús+T",
+        label: "Cambiar al siguiente tema",
+        bindings: &[sc(CTRL_SHIFT, egui::Key::T)],
     },
     ShortcutSpec {
         action: ShortcutAction::Resources,
@@ -201,8 +216,8 @@ impl NativeApp {
         egui::Panel::top("office-header")
             .frame(
                 egui::Frame::new()
-                    .fill(HEADER_FILL)
-                    .stroke(egui::Stroke::new(1.0, HEADER_DARK))
+                    .fill(palette().header_fill)
+                    .stroke(egui::Stroke::new(1.0, palette().header_dark))
                     .inner_margin(egui::Margin::ZERO),
             )
             .show(ui, |ui| {
@@ -223,8 +238,8 @@ impl NativeApp {
             egui::Panel::top("ribbon")
                 .frame(
                     egui::Frame::new()
-                        .fill(RIBBON_FILL)
-                        .stroke(egui::Stroke::new(1.0, BORDER))
+                        .fill(palette().ribbon_fill)
+                        .stroke(egui::Stroke::new(1.0, palette().border))
                         .inner_margin(egui::Margin::symmetric(8, 6)),
                 )
                 .show(ui, |ui| self.show_ribbon_body(ui));
@@ -234,8 +249,8 @@ impl NativeApp {
         egui::Panel::top("document-tabs")
             .frame(
                 egui::Frame::new()
-                    .fill(MENU_FILL)
-                    .stroke(egui::Stroke::new(1.0, BORDER))
+                    .fill(palette().menu_fill)
+                    .stroke(egui::Stroke::new(1.0, palette().border))
                     .inner_margin(egui::Margin::symmetric(6, 3)),
             )
             .show(ui, |ui| {
@@ -246,8 +261,8 @@ impl NativeApp {
         egui::Panel::bottom("status-bar")
             .frame(
                 egui::Frame::new()
-                    .fill(STATUS_FILL)
-                    .stroke(egui::Stroke::new(1.0, STATUS_FILL))
+                    .fill(palette().status_fill)
+                    .stroke(egui::Stroke::new(1.0, palette().border))
                     .inner_margin(egui::Margin::symmetric(8, 4)),
             )
             .show(ui, |ui| self.show_status_bar(ui));
@@ -267,8 +282,8 @@ impl NativeApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(CANVAS_FILL)
-                    .stroke(egui::Stroke::new(1.0, BORDER))
+                    .fill(palette().canvas_fill)
+                    .stroke(egui::Stroke::new(1.0, palette().border))
                     .inner_margin(egui::Margin::ZERO),
             )
             .show(ui, |ui| match self.view {
@@ -334,11 +349,11 @@ impl NativeApp {
             fired
         });
         for action in fired {
-            self.apply_shortcut(action);
+            self.apply_shortcut(action, ctx);
         }
     }
 
-    fn apply_shortcut(&mut self, action: ShortcutAction) {
+    fn apply_shortcut(&mut self, action: ShortcutAction, ctx: &egui::Context) {
         let has_lab = self.current_lab.is_some();
         match action {
             ShortcutAction::Home => self.view = View::Welcome,
@@ -387,6 +402,7 @@ impl NativeApp {
             ShortcutAction::Delete => self.delete_selected(),
             ShortcutAction::Rename => self.rename_selected_resource(),
             ShortcutAction::Cancel => self.cancel_selection_or_help(),
+            ShortcutAction::CycleTheme => self.cycle_theme(ctx),
         }
     }
 

@@ -11,8 +11,8 @@ impl NativeApp {
             .min_size(90.0)
             .frame(
                 egui::Frame::new()
-                    .fill(PANEL_FILL)
-                    .stroke(egui::Stroke::new(1.0, BORDER))
+                    .fill(palette().panel_fill)
+                    .stroke(egui::Stroke::new(1.0, palette().border))
                     .inner_margin(egui::Margin::symmetric(8, 6)),
             )
             .show(ui, |ui| {

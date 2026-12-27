@@ -174,7 +174,9 @@ impl NativeApp {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.strong(format!("Bridges ({})", lab.bridges.len()));
             if lab.bridges.is_empty() {
-                ui.label(egui::RichText::new("Sin bridges en el laboratorio.").color(MUTED));
+                ui.label(
+                    egui::RichText::new("Sin bridges en el laboratorio.").color(palette().muted),
+                );
             }
             for bridge in &lab.bridges {
                 let row = ui.push_id(("bridge-row", &bridge.name), |ui| {
@@ -197,10 +199,14 @@ impl NativeApp {
                                     bridge.ports.join(", ")
                                 }
                             ))
-                            .color(MUTED),
+                            .color(palette().muted),
                         );
                         if bridge.internal {
-                            ui.label(egui::RichText::new("auxiliar").small().color(WARN_COLOR));
+                            ui.label(
+                                egui::RichText::new("auxiliar")
+                                    .small()
+                                    .color(palette().warn),
+                            );
                         }
                         if ui.small_button("Eliminar").clicked() {
                             self.confirm_delete_bridge(&bridge.name);
