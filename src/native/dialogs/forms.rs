@@ -76,6 +76,37 @@ pub(super) fn build_vm_spec(form: &VmForm) -> Result<VmSpec, String> {
     }
     let iso = non_empty(&form.iso);
     let disk_image = non_empty(&form.disk_image);
+    let mut shared_folders = Vec::with_capacity(form.shared_folders.len());
+    let mut folder_names = std::collections::HashSet::new();
+    for folder in &form.shared_folders {
+        let folder_name = folder.name.trim();
+        crate::validate::validate_shared_folder_name(folder_name).map_err(|e| e.to_string())?;
+        if !folder_names.insert(folder_name.to_string()) {
+            return Err(format!("Carpeta compartida duplicada: {folder_name}"));
+        }
+        let folder_path = folder.path.trim();
+        if folder_path.is_empty() {
+            return Err(format!(
+                "Indica la ruta de la carpeta compartida {folder_name}"
+            ));
+        }
+        let path = std::path::Path::new(folder_path);
+        if !path.is_absolute() {
+            return Err(format!(
+                "La carpeta compartida {folder_name} debe tener una ruta absoluta del host"
+            ));
+        }
+        if !path.is_dir() {
+            return Err(format!(
+                "La carpeta compartida {folder_name} no existe o no es un directorio: {folder_path}"
+            ));
+        }
+        shared_folders.push(crate::protocol::SharedFolder {
+            name: folder_name.to_string(),
+            path: folder_path.to_string(),
+            read_only: folder.read_only,
+        });
+    }
     let cloud_init = if form.cloud_init {
         let profile = if form.ci_profile == "alpine-tiny" {
             "alpine-tiny"
@@ -128,6 +159,7 @@ pub(super) fn build_vm_spec(form: &VmForm) -> Result<VmSpec, String> {
         offline: form.offline,
         role: String::new(),
         subtype: String::new(),
+        shared_folders,
     })
 }
 
@@ -188,6 +220,7 @@ pub(super) fn build_node_request(form: &NodeForm) -> Result<NodeCreateRequest, S
             offline: false,
             role: String::new(),
             subtype: form.subtype.clone(),
+            shared_folders: Vec::new(),
         })
     } else {
         None

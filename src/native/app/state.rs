@@ -267,6 +267,7 @@ pub(in crate::native) struct VmForm {
     pub(in crate::native) ci_user: String,
     pub(in crate::native) ci_password: String,
     pub(in crate::native) ci_ssh_key: String,
+    pub(in crate::native) shared_folders: Vec<crate::protocol::SharedFolder>,
 }
 
 impl VmForm {
@@ -285,6 +286,7 @@ impl VmForm {
             ci_user: "root".into(),
             ci_password: String::new(),
             ci_ssh_key: String::new(),
+            shared_folders: Vec::new(),
         }
     }
 }
@@ -566,6 +568,8 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) snapshot_new: String,
     pub(in crate::native) iso_edit_vm: Option<String>,
     pub(in crate::native) iso_edit_value: String,
+    pub(in crate::native) shared_edit_vm: Option<String>,
+    pub(in crate::native) shared_edit_folders: Vec<crate::protocol::SharedFolder>,
     pub(in crate::native) confirm: Option<ConfirmDialog>,
 }
 
@@ -694,6 +698,8 @@ impl NativeApp {
             snapshot_new: String::new(),
             iso_edit_vm: None,
             iso_edit_value: String::new(),
+            shared_edit_vm: None,
+            shared_edit_folders: Vec::new(),
             confirm: None,
         };
         app.refresh_labs();

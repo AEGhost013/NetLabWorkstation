@@ -313,6 +313,7 @@ impl Sup {
                     offline: false,
                     role: String::new(),
                     subtype: String::new(),
+                    shared_folders: Vec::new(),
                 });
                 let role = match kind {
                     NodeKind::Router => "router_vm",
