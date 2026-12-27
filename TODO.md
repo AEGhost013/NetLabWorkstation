@@ -117,4 +117,4 @@
 - [x] 2. Frontend: paleta runtime con `palette()`, temas integrados y modo Sistema, carga validada de temas personalizados, acento y tests de contraste WCAG.
 - [x] 3. Frontend: migración de tokens/colores literales, persistencia con debounce, sección Apariencia en Ajustes, menú Ver, selector en barra de estado y atajo `Ctrl+Mayús+T`.
 - [x] 4. Documentación sincronizada (`README.md`, `docs/`, `AGENTS.md`).
-- [ ] 5. Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `node --check`, `bash -n`) y limpieza.
+- [x] 5. Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `node --check`, `bash -n`) y limpieza.
