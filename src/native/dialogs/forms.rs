@@ -76,6 +76,37 @@ pub(super) fn build_vm_spec(form: &VmForm) -> Result<VmSpec, String> {
     }
     let iso = non_empty(&form.iso);
     let disk_image = non_empty(&form.disk_image);
+    let mut shared_folders = Vec::with_capacity(form.shared_folders.len());
+    let mut folder_names = std::collections::HashSet::new();
+    for folder in &form.shared_folders {
+        let folder_name = folder.name.trim();
+        crate::validate::validate_shared_folder_name(folder_name).map_err(|e| e.to_string())?;
+        if !folder_names.insert(folder_name.to_string()) {
+            return Err(format!("Carpeta compartida duplicada: {folder_name}"));
+        }
+        let folder_path = folder.path.trim();
+        if folder_path.is_empty() {
+            return Err(format!(
+                "Indica la ruta de la carpeta compartida {folder_name}"
+            ));
+        }
+        let path = std::path::Path::new(folder_path);
+        if !path.is_absolute() {
+            return Err(format!(
+                "La carpeta compartida {folder_name} debe tener una ruta absoluta del host"
+            ));
+        }
+        if !path.is_dir() {
+            return Err(format!(
+                "La carpeta compartida {folder_name} no existe o no es un directorio: {folder_path}"
+            ));
+        }
+        shared_folders.push(crate::protocol::SharedFolder {
+            name: folder_name.to_string(),
+            path: folder_path.to_string(),
+            read_only: folder.read_only,
+        });
+    }
     let cloud_init = if form.cloud_init {
         let profile = if form.ci_profile == "alpine-tiny" {
             "alpine-tiny"
@@ -128,6 +159,7 @@ pub(super) fn build_vm_spec(form: &VmForm) -> Result<VmSpec, String> {
         offline: form.offline,
         role: String::new(),
         subtype: String::new(),
+        shared_folders,
     })
 }
 
@@ -188,6 +220,7 @@ pub(super) fn build_node_request(form: &NodeForm) -> Result<NodeCreateRequest, S
             offline: false,
             role: String::new(),
             subtype: form.subtype.clone(),
+            shared_folders: Vec::new(),
         })
     } else {
         None
@@ -236,6 +269,49 @@ mod tests {
         let spec = build_vm_spec(&f).expect("spec válido");
         assert!(spec.nics.is_empty());
         assert!(spec.bridge.is_empty());
+    }
+
+    #[test]
+    fn vm_incluye_y_valida_carpetas_compartidas() {
+        let mut f = vm_form();
+        f.shared_folders.push(SharedFolder {
+            name: " docs ".into(),
+            path: " /tmp ".into(),
+            read_only: true,
+        });
+        let spec = build_vm_spec(&f).expect("spec válido");
+        assert_eq!(spec.shared_folders.len(), 1);
+        assert_eq!(spec.shared_folders[0].name, "docs");
+        assert_eq!(spec.shared_folders[0].path, "/tmp");
+        assert!(spec.shared_folders[0].read_only);
+
+        f.shared_folders.push(SharedFolder {
+            name: "docs".into(),
+            path: "/tmp".into(),
+            read_only: false,
+        });
+        assert!(build_vm_spec(&f).unwrap_err().contains("duplicada"));
+
+        f.shared_folders = vec![SharedFolder {
+            name: "docs".into(),
+            path: "relativa".into(),
+            read_only: true,
+        }];
+        assert!(build_vm_spec(&f).unwrap_err().contains("absoluta"));
+
+        f.shared_folders = vec![SharedFolder {
+            name: "docs".into(),
+            path: "/ruta/que/no/existe-netlab".into(),
+            read_only: true,
+        }];
+        assert!(build_vm_spec(&f).unwrap_err().contains("no existe"));
+
+        f.shared_folders = vec![SharedFolder {
+            name: "../mala".into(),
+            path: "/tmp".into(),
+            read_only: true,
+        }];
+        assert!(build_vm_spec(&f).is_err());
     }
 
     #[test]

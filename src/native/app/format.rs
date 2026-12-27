@@ -56,6 +56,19 @@ pub(in crate::native) fn backend_label(backend: NodeBackend) -> &'static str {
     }
 }
 
+/// Comando para montar en el invitado una carpeta compartida por virtio-9p.
+pub(in crate::native) fn shared_mount_command(folder: &crate::protocol::SharedFolder) -> String {
+    let name = folder.name.trim();
+    let tag = crate::protocol::shared_mount_tag(name);
+    let mount = format!("/mnt/{name}");
+    let opts = if folder.read_only {
+        "trans=virtio,version=9p2000.L,ro"
+    } else {
+        "trans=virtio,version=9p2000.L"
+    };
+    format!("sudo mkdir -p {mount} && sudo mount -t 9p -o {opts} {tag} {mount}")
+}
+
 pub(in crate::native) fn base_name(path: &str) -> String {
     if path.trim().is_empty() {
         return "—".into();
@@ -162,6 +175,25 @@ mod tests {
         assert_eq!(fmt_bytes(2 * 1024 * 1024 * 1024), "2.00 GiB");
         assert_eq!(base_name("/isos/debian.iso"), "debian.iso");
         assert_eq!(base_name("  "), "—");
+    }
+
+    #[test]
+    fn comando_de_montaje_9p_indica_etiqueta_y_permisos() {
+        let ro = crate::protocol::SharedFolder {
+            name: "docs".into(),
+            path: "/tmp".into(),
+            read_only: true,
+        };
+        let cmd = shared_mount_command(&ro);
+        assert!(cmd.contains("version=9p2000.L,ro"));
+        assert!(cmd.contains("netlab_docs /mnt/docs"));
+        let rw = crate::protocol::SharedFolder {
+            read_only: false,
+            ..ro
+        };
+        let cmd = shared_mount_command(&rw);
+        assert!(cmd.contains("version=9p2000.L "));
+        assert!(!cmd.contains(",ro"));
     }
 
     #[test]

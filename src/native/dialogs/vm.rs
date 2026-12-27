@@ -4,6 +4,112 @@ use super::forms::*;
 use super::*;
 use eframe::egui;
 
+/// Aplana el árbol de la biblioteca en pares `(etiqueta, ruta absoluta)` para
+/// el desplegable de carpetas compartidas. Incluye la raíz de la biblioteca.
+fn resource_dir_choices(
+    home: &std::path::Path,
+    nodes: &[crate::resources::ResourceNode],
+) -> Vec<(String, String)> {
+    fn walk(
+        nodes: &[crate::resources::ResourceNode],
+        base: &std::path::Path,
+        out: &mut Vec<(String, String)>,
+    ) {
+        for node in nodes {
+            let abs = base.join(&node.path);
+            out.push((node.path.clone(), abs.to_string_lossy().to_string()));
+            walk(&node.children, base, out);
+        }
+    }
+    let base = home.join("recursos");
+    let mut out = vec![("biblioteca".to_string(), base.to_string_lossy().to_string())];
+    walk(nodes, &base, &mut out);
+    out
+}
+
+/// Editor reutilizable de la lista de carpetas compartidas (formulario de VM
+/// nueva y diálogo de VM existente): nombre, ruta del host o de la biblioteca,
+/// solo lectura y comando de montaje 9p para el invitado.
+fn shared_folders_editor(
+    ui: &mut egui::Ui,
+    folders: &mut Vec<crate::protocol::SharedFolder>,
+    library_dirs: &[(String, String)],
+) {
+    ui.horizontal(|ui| {
+        ui.strong("Carpetas compartidas (virtio-9p)");
+        if folders.len() < 16 && ui.small_button("+ Añadir carpeta").clicked() {
+            folders.push(crate::protocol::SharedFolder {
+                name: String::new(),
+                path: String::new(),
+                read_only: true,
+            });
+        }
+    });
+    if folders.is_empty() {
+        ui.label(
+            egui::RichText::new(
+                "Sin carpetas compartidas. El invitado las verá como dispositivos 9p al arrancar.",
+            )
+            .small()
+            .color(MUTED),
+        );
+        return;
+    }
+    let mut remove = None;
+    for (i, folder) in folders.iter_mut().enumerate() {
+        ui.push_id(("shared-folder", i), |ui| {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Nombre");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut folder.name)
+                            .desired_width(120.0)
+                            .hint_text("docs"),
+                    );
+                    ui.checkbox(&mut folder.read_only, "Solo lectura");
+                    if ui
+                        .small_button("×")
+                        .on_hover_text("Quitar carpeta compartida")
+                        .clicked()
+                    {
+                        remove = Some(i);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Ruta host");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut folder.path)
+                            .desired_width(260.0)
+                            .hint_text("/ruta/en/host o carpeta de la biblioteca"),
+                    );
+                    browse_folder_button(ui, &mut folder.path, "Elegir carpeta del host");
+                    egui::ComboBox::from_id_salt("shared-folder-library")
+                        .selected_text("Biblioteca…")
+                        .show_ui(ui, |ui| {
+                            for (label, abs) in library_dirs {
+                                ui.selectable_value(&mut folder.path, abs.clone(), label);
+                            }
+                        });
+                });
+                if !folder.name.trim().is_empty() && !folder.path.trim().is_empty() {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Etiqueta 9p: {} · {}",
+                            crate::protocol::shared_mount_tag(folder.name.trim()),
+                            shared_mount_command(folder)
+                        ))
+                        .small()
+                        .color(MUTED),
+                    );
+                }
+            });
+        });
+    }
+    if let Some(i) = remove {
+        folders.remove(i);
+    }
+}
+
 impl NativeApp {
     pub(super) fn dialog_new_vm(&mut self, ctx: &egui::Context) {
         if !self.show_vm_form {
@@ -25,6 +131,7 @@ impl NativeApp {
             })
             .unwrap_or_default();
         let bridges: Vec<String> = lab.bridges.iter().map(|b| b.name.clone()).collect();
+        let library_dirs = resource_dir_choices(&self.home, &self.resource_tree);
         let mut open = true;
         let mut cancel = false;
         let mut submit = false;
@@ -221,6 +328,8 @@ impl NativeApp {
                                 ui.end_row();
                             });
                         }
+                        ui.separator();
+                        shared_folders_editor(ui, &mut form.shared_folders, &library_dirs);
                         if escape_pressed(ui) {
                             cancel = true;
                         }
@@ -461,6 +570,74 @@ impl NativeApp {
             self.iso_edit_vm = None;
         } else if !open {
             self.iso_edit_vm = None;
+        }
+    }
+
+    pub(super) fn dialog_shared_folders(&mut self, ctx: &egui::Context) {
+        let Some(vm) = self.shared_edit_vm.clone() else {
+            return;
+        };
+        let Some(lab_id) = self.current_lab.clone() else {
+            self.shared_edit_vm = None;
+            return;
+        };
+        let library_dirs = resource_dir_choices(&self.home, &self.resource_tree);
+        let running = self
+            .lab_state
+            .as_ref()
+            .and_then(|lab| lab.vms.iter().find(|v| v.name == vm))
+            .map(|v| v.state == "running")
+            .unwrap_or(false);
+        let mut open = true;
+        let mut cancel = false;
+        let mut submit = false;
+        let mut folders = self.shared_edit_folders.clone();
+        egui::Window::new(format!("Carpetas compartidas de {vm}"))
+            .movable(true)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(620.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(if running {
+                        "VM en marcha: los cambios se aplicarán cuando la reinicies (virtio-9p no admite cambios en caliente)."
+                    } else {
+                        "Las carpetas se exponen con virtio-9p al arrancar la VM. Por defecto son de solo lectura."
+                    })
+                    .color(MUTED),
+                );
+                ui.separator();
+                shared_folders_editor(ui, &mut folders, &library_dirs);
+                if escape_pressed(ui) {
+                    cancel = true;
+                }
+                let (footer_cancel, footer_submit) =
+                    dialog_actions(ui, "Guardar carpetas");
+                cancel |= footer_cancel;
+                submit |= footer_submit;
+            });
+        self.shared_edit_folders = folders.clone();
+        if submit {
+            let vm2 = vm.clone();
+            let lab2 = lab_id.clone();
+            self.spawn_action("Carpetas compartidas", move |c| {
+                let res = c.set_vm_shared_folders(&lab2, &vm2, &folders)?;
+                let suffix = if res
+                    .get("restart_required")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
+                    " (reinicia la VM para aplicarlas)"
+                } else {
+                    ""
+                };
+                Ok(format!("{vm2} · {} carpeta(s){suffix}", folders.len()))
+            });
+            self.shared_edit_vm = None;
+        } else if !open || cancel {
+            self.shared_edit_vm = None;
         }
     }
 }

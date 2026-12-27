@@ -908,6 +908,7 @@ fn changes_topology(req: &Request) -> bool {
             | Request::DelVm { .. }
             | Request::AttachVm { .. }
             | Request::SetVmIso { .. }
+            | Request::SetVmSharedFolders { .. }
             | Request::CreateNode { .. }
             | Request::DeleteNode { .. }
             | Request::ConnectCable { .. }
@@ -989,6 +990,18 @@ async fn apply_config_to_socket(socket: &Path, config: &LabConfig) -> Result<Vec
                 spec.iso = None;
             }
         }
+        let mut kept_folders = Vec::with_capacity(spec.shared_folders.len());
+        for folder in std::mem::take(&mut spec.shared_folders) {
+            if Path::new(&folder.path).is_dir() {
+                kept_folders.push(folder);
+            } else {
+                warnings.push(format!(
+                    "VM {}: la carpeta compartida {} ({}) no existe; se omitió",
+                    spec.name, folder.name, folder.path
+                ));
+            }
+        }
+        spec.shared_folders = kept_folders;
         if let Err(err) = rpc(
             socket,
             &Request::AddVm {
@@ -1117,6 +1130,7 @@ mod tests {
             offline: false,
             role: String::new(),
             subtype: String::new(),
+            shared_folders: Vec::new(),
         };
         for req in [
             Request::AddBridge { name: "b".into() },
@@ -1147,6 +1161,10 @@ mod tests {
             Request::SetVmIso {
                 name: "vm1".into(),
                 iso: None,
+            },
+            Request::SetVmSharedFolders {
+                name: "vm1".into(),
+                folders: Vec::new(),
             },
         ] {
             assert!(changes_topology(&req), "{req:?} debe autoguardar");

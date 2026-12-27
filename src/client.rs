@@ -628,6 +628,20 @@ impl ApiClient {
         )
     }
 
+    /// Reemplaza las carpetas compartidas de una VM (virtio-9p).
+    pub fn set_vm_shared_folders(
+        &self,
+        lab: &str,
+        name: &str,
+        folders: &[crate::protocol::SharedFolder],
+    ) -> Result<Value, String> {
+        self.request(
+            "PUT",
+            &format!("/api/labs/{}/vms/{}/shared-folders", enc(lab), enc(name)),
+            Some(&json!({ "folders": folders })),
+        )
+    }
+
     pub fn snapshots(&self, lab: &str, vm: &str) -> Result<Vec<String>, String> {
         let res: SnapshotsResponse =
             self.get(&format!("/api/labs/{}/vms/{}/snapshots", enc(lab), enc(vm)))?;

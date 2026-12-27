@@ -58,6 +58,38 @@ pub(in crate::native) fn browse_open_button(
     false
 }
 
+/// Botón «Examinar…» para elegir una carpeta existente del host en `value`.
+///
+/// Devuelve `true` si el usuario eligió una carpeta y se actualizó `value`.
+pub(in crate::native) fn browse_folder_button(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    title: &str,
+) -> bool {
+    let clicked = ui
+        .button(format!("{} Examinar…", egui_phosphor::regular::FOLDER_OPEN))
+        .on_hover_text(format!("{title}: abre el selector de carpetas del sistema"))
+        .clicked();
+    if !clicked {
+        return false;
+    }
+    let mut dialog = rfd::FileDialog::new().set_title(title);
+    let trimmed = value.trim();
+    if !trimmed.is_empty() {
+        let path = Path::new(trimmed);
+        if path.is_dir() {
+            dialog = dialog.set_directory(path);
+        } else if let Some(parent) = path.parent().filter(|p| p.is_dir()) {
+            dialog = dialog.set_directory(parent);
+        }
+    }
+    if let Some(path) = dialog.pick_folder() {
+        *value = path.display().to_string();
+        return true;
+    }
+    false
+}
+
 /// Botón «Examinar…» para elegir el destino de un archivo que se va a guardar.
 ///
 /// Si `value` ya contiene una ruta se propone su carpeta y nombre. Devuelve
