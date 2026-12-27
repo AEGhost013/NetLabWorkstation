@@ -262,7 +262,7 @@ impl NativeApp {
             .frame(
                 egui::Frame::new()
                     .fill(palette().status_fill)
-                    .stroke(egui::Stroke::new(1.0, palette().status_fill))
+                    .stroke(egui::Stroke::new(1.0, palette().border))
                     .inner_margin(egui::Margin::symmetric(8, 4)),
             )
             .show(ui, |ui| self.show_status_bar(ui));

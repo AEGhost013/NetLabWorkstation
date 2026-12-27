@@ -118,3 +118,4 @@
 - [x] 3. Frontend: migración de tokens/colores literales, persistencia con debounce, sección Apariencia en Ajustes, menú Ver, selector en barra de estado y atajo `Ctrl+Mayús+T`.
 - [x] 4. Documentación sincronizada (`README.md`, `docs/`, `AGENTS.md`).
 - [x] 5. Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `node --check`, `bash -n`) y limpieza.
+- [x] 6. Hacer que las barras superior (cabecera/ribbon) e inferior (estado) cambien de color con cada tema, incluidos los temas claros y de alto contraste, con pruebas de contraste.

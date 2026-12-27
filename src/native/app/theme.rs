@@ -148,11 +148,11 @@ pub fn light_palette() -> ThemePalette {
         err: rgb(185, 28, 28),
         warn: rgb(180, 83, 9),
         muted: rgb(100, 116, 139),
-        header_fill: rgb(0, 120, 212),
-        header_dark: rgb(0, 90, 158),
-        header_text: Color32::WHITE,
-        header_muted: rgb(255, 255, 255),
-        tab_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 36),
+        header_fill: rgb(232, 240, 249),
+        header_dark: rgb(203, 219, 235),
+        header_text: rgb(15, 23, 42),
+        header_muted: rgb(51, 65, 85),
+        tab_hover: Color32::from_rgba_unmultiplied(15, 23, 42, 24),
         menu_fill: rgb(238, 242, 247),
         ribbon_fill: rgb(248, 250, 252),
         ribbon_hover: rgb(226, 234, 244),
@@ -160,7 +160,7 @@ pub fn light_palette() -> ThemePalette {
         panel_fill: rgb(241, 245, 249),
         canvas_fill: Color32::WHITE,
         canvas_deep: rgb(248, 250, 252),
-        status_fill: rgb(0, 120, 212),
+        status_fill: rgb(214, 231, 246),
         border: rgb(203, 213, 225),
         text: rgb(15, 23, 42),
         disabled_text: rgb(148, 163, 184),
@@ -187,8 +187,8 @@ pub fn light_palette() -> ThemePalette {
         terminal_bg: rgb(15, 23, 42),
         terminal_fg: rgb(226, 232, 240),
         terminal_cursor: rgb(96, 165, 250),
-        status_connected_icon: rgb(220, 252, 231),
-        status_error_icon: rgb(254, 226, 226),
+        status_connected_icon: rgb(0, 90, 158),
+        status_error_icon: rgb(185, 28, 28),
     }
 }
 
@@ -254,11 +254,11 @@ pub fn contrast_light_palette() -> ThemePalette {
         err: rgb(192, 0, 0),
         warn: rgb(138, 75, 0),
         muted: rgb(64, 64, 64),
-        header_fill: rgb(0, 0, 0),
-        header_dark: rgb(51, 51, 51),
-        header_text: Color32::WHITE,
-        header_muted: Color32::WHITE,
-        tab_hover: rgb(64, 64, 64),
+        header_fill: Color32::WHITE,
+        header_dark: rgb(224, 224, 224),
+        header_text: Color32::BLACK,
+        header_muted: Color32::BLACK,
+        tab_hover: rgb(224, 224, 224),
         menu_fill: Color32::WHITE,
         ribbon_fill: Color32::WHITE,
         ribbon_hover: rgb(224, 224, 224),
@@ -266,7 +266,7 @@ pub fn contrast_light_palette() -> ThemePalette {
         panel_fill: Color32::WHITE,
         canvas_fill: Color32::WHITE,
         canvas_deep: Color32::WHITE,
-        status_fill: rgb(0, 0, 0),
+        status_fill: Color32::WHITE,
         border: rgb(0, 0, 0),
         text: Color32::BLACK,
         disabled_text: rgb(90, 90, 90),
@@ -293,8 +293,8 @@ pub fn contrast_light_palette() -> ThemePalette {
         terminal_bg: rgb(0, 0, 0),
         terminal_fg: Color32::WHITE,
         terminal_cursor: rgb(255, 255, 0),
-        status_connected_icon: rgb(0, 255, 127),
-        status_error_icon: rgb(255, 85, 85),
+        status_connected_icon: rgb(0, 122, 0),
+        status_error_icon: rgb(192, 0, 0),
     }
 }
 
@@ -940,12 +940,17 @@ pub(in crate::native) fn window_control_button(
         ui.painter()
             .rect_filled(rect, egui::CornerRadius::same(RADIUS_SM), fill);
     }
+    let icon_color = if close && (hovered || pressed) {
+        egui::Color32::WHITE
+    } else {
+        p.header_text
+    };
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         icon,
         egui::FontId::proportional(13.0),
-        p.header_text,
+        icon_color,
     );
     response.on_hover_text(tooltip).clicked()
 }
@@ -1173,6 +1178,25 @@ mod tests {
         assert_ne!(p.text, p.disabled_text);
         assert!(p.ribbon_hover != p.ribbon_active);
         assert_eq!(p.header_text, egui::Color32::WHITE);
+    }
+
+    #[test]
+    fn barras_superior_e_inferior_cambian_con_el_tema() {
+        let dark = dark_palette();
+        let light = light_palette();
+        let contrast = contrast_light_palette();
+        let contrast_dark = contrast_dark_palette();
+        // Cabecera y barra de estado son claramente distintas entre los temas
+        // claro/oscuro y entre alto contraste claro/oscuro.
+        assert_ne!(dark.header_fill, light.header_fill);
+        assert_ne!(dark.status_fill, light.status_fill);
+        assert_ne!(light.header_fill, contrast.header_fill);
+        assert_ne!(light.status_fill, contrast.status_fill);
+        assert_ne!(contrast.header_fill, contrast_dark.header_fill);
+        assert_ne!(contrast.status_fill, contrast_dark.status_fill);
+        // En los temas claros ambas barras usan superficies claras y texto oscuro.
+        assert_ne!(light.header_text, Color32::WHITE);
+        assert_ne!(contrast.header_text, Color32::WHITE);
     }
 
     #[test]

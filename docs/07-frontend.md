@@ -337,6 +337,11 @@ netlab-workstation gui --connect-only --port 8787
 - Toda la interfaz nativa (shell, vistas, diálogos, lienzos, consola y barra de estado)
   lee los colores de `palette()`; no hay literales de color fuera de `app/theme.rs`
   salvo en el emulador VNC/terminal y los preajustes de nodos.
+- La **barra superior** (cabecera, pestañas, ribbon y pestañas de documento) y la
+  **barra de estado inferior** usan `header_fill`, `header_dark`, `header_text`,
+  `ribbon_fill`, `menu_fill` y `status_fill`, que cambian con cada tema: los temas
+  claros y el alto contraste claro usan superficies claras con texto oscuro, mientras
+  el oscuro y el alto contraste oscuro mantienen superficies oscuras y texto claro.
 - **Acento**: color `#RRGGBB` que sobrescribe `palette.accent`; vacío usa el acento
   propio del tema. Se edita en Ajustes → Apariencia con selector de color, preajustes
   y botón «Usar acento del tema».
