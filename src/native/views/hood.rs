@@ -234,20 +234,18 @@ impl NativeApp {
         if !ui.is_rect_visible(rect) {
             return;
         }
-        if response.hovered() {
+        if let Some(ptr) = response.hover_pos() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll.abs() > 0.1 {
-                if let Some(ptr) = ui.input(|i| i.pointer.hover_pos()) {
-                    let old_zoom = self.hood_zoom;
-                    let new_zoom = (old_zoom * (1.0 + scroll * 0.0015)).clamp(0.35, 2.4);
-                    if (new_zoom - old_zoom).abs() > f32::EPSILON {
-                        let world = screen_to_world(rect, self.hood_pan, old_zoom, ptr);
-                        self.hood_zoom = new_zoom;
-                        self.hood_pan = Vec2::new(
-                            ptr.x - rect.min.x - world.x * new_zoom,
-                            ptr.y - rect.min.y - world.y * new_zoom,
-                        );
-                    }
+                let old_zoom = self.hood_zoom;
+                let new_zoom = (old_zoom * (1.0 + scroll * 0.0015)).clamp(0.35, 2.4);
+                if (new_zoom - old_zoom).abs() > f32::EPSILON {
+                    let world = screen_to_world(rect, self.hood_pan, old_zoom, ptr);
+                    self.hood_zoom = new_zoom;
+                    self.hood_pan = Vec2::new(
+                        ptr.x - rect.min.x - world.x * new_zoom,
+                        ptr.y - rect.min.y - world.y * new_zoom,
+                    );
                 }
             }
         }
@@ -265,10 +263,6 @@ impl NativeApp {
                 worlds.insert(key.clone(), Pos2::new(p.x as f32, p.y as f32));
             }
         }
-
-        let pointer = ui.input(|i| i.pointer.interact_pos());
-        let primary_pressed = ui.input(|i| i.pointer.primary_pressed());
-        let primary_released = ui.input(|i| i.pointer.primary_released());
 
         // Lista de elementos con tamaño para hit-testing (el último dibujado
         // queda encima: primero bridges, luego VMs y finalmente interfaces).
@@ -298,24 +292,36 @@ impl NativeApp {
             });
         }
 
-        if primary_pressed {
-            if let Some(ptr) = pointer {
-                if rect.contains(ptr) {
-                    let picked = hit_hood_at(rect, pan, zoom, &worlds, &hits, ptr);
-                    if let Some(hit) = picked {
-                        let key = format!("{}:{}", hit.kind, hit.name);
-                        let world = screen_to_world(rect, pan, zoom, ptr);
-                        self.hood_selected = Some((hit.kind.to_string(), hit.name.clone()));
-                        self.selected_node = None;
-                        self.selected_cable = None;
-                        if let Some(pos) = worlds.get(&key).copied() {
-                            self.hood_drag = Some((key, world - pos));
-                            self.hood_drag_moved = false;
-                        }
-                        ui.ctx().request_repaint();
-                    } else if self.hood_selected.take().is_some() {
-                        ui.ctx().request_repaint();
+        // Clic primario (el `Response` respeta ventanas, menús y capas
+        // superiores): selecciona el elemento bajo el puntero o limpia la
+        // selección sobre el fondo.
+        if response.clicked() {
+            if let Some(ptr) = response.interact_pointer_pos() {
+                if let Some(hit) = hit_hood_at(rect, pan, zoom, &worlds, &hits, ptr) {
+                    self.hood_selected = Some((hit.kind.to_string(), hit.name));
+                    self.selected_node = None;
+                    self.selected_cable = None;
+                    ui.ctx().request_repaint();
+                } else if self.hood_selected.take().is_some() {
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+
+        // Inicio de arrastre de un elemento del lienzo.
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(ptr) = response.interact_pointer_pos() {
+                if let Some(hit) = hit_hood_at(rect, pan, zoom, &worlds, &hits, ptr) {
+                    let key = format!("{}:{}", hit.kind, hit.name);
+                    let world = screen_to_world(rect, pan, zoom, ptr);
+                    self.hood_selected = Some((hit.kind.to_string(), hit.name.clone()));
+                    self.selected_node = None;
+                    self.selected_cable = None;
+                    if let Some(pos) = worlds.get(&key).copied() {
+                        self.hood_drag = Some((key, world - pos));
+                        self.hood_drag_moved = false;
                     }
+                    ui.ctx().request_repaint();
                 }
             }
         }
@@ -323,7 +329,7 @@ impl NativeApp {
         // Clic derecho: selecciona el elemento bajo el puntero (o limpia la
         // selección sobre el fondo) antes de abrir el menú contextual.
         if response.secondary_clicked() {
-            if let Some(ptr) = pointer.filter(|ptr| rect.contains(*ptr)) {
+            if let Some(ptr) = response.interact_pointer_pos() {
                 match hit_hood_at(rect, pan, zoom, &worlds, &hits, ptr) {
                     Some(hit) => {
                         self.hood_selected = Some((hit.kind.to_string(), hit.name));
@@ -338,30 +344,32 @@ impl NativeApp {
             }
         }
 
-        // Aplicar el arrastre también en el frame de soltar: `primary_down`
-        // ya es false pero `primary_released` es true.
-        if let (Some((key, offset)), Some(ptr)) = (self.hood_drag.clone(), pointer) {
-            let world = screen_to_world(rect, pan, zoom, ptr);
-            let new_pos = world - offset;
-            if let Some(old) = worlds.get(&key).copied() {
-                if (old - new_pos).length() > 1.5 {
-                    self.hood_drag_moved = true;
+        // Arrastre en curso; el `Response` mantiene la captura aunque el
+        // puntero salga del lienzo.
+        if let Some((key, offset)) = self.hood_drag.clone() {
+            if let Some(ptr) = response.interact_pointer_pos() {
+                let world = screen_to_world(rect, pan, zoom, ptr);
+                let new_pos = world - offset;
+                if let Some(old) = worlds.get(&key).copied() {
+                    if (old - new_pos).length() > 1.5 {
+                        self.hood_drag_moved = true;
+                    }
                 }
-            }
-            worlds.insert(key.clone(), new_pos);
-            // Conservar la última posición aunque el puntero se suelte fuera.
-            if self.hood_drag_moved {
-                self.hood_positions.insert(
-                    key,
-                    Position {
-                        x: new_pos.x as f64,
-                        y: new_pos.y as f64,
-                    },
-                );
+                worlds.insert(key.clone(), new_pos);
+                // Conservar la última posición aunque el puntero se suelte fuera.
+                if self.hood_drag_moved {
+                    self.hood_positions.insert(
+                        key,
+                        Position {
+                            x: new_pos.x as f64,
+                            y: new_pos.y as f64,
+                        },
+                    );
+                }
             }
         }
 
-        if primary_released {
+        if response.drag_stopped_by(egui::PointerButton::Primary) {
             if let Some((key, _)) = self.hood_drag.take() {
                 if self.hood_drag_moved {
                     if let Some(p) = worlds.get(&key).copied() {

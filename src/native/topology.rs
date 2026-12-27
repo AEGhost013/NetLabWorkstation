@@ -272,20 +272,18 @@ impl NativeApp {
         }
 
         // Zoom con rueda manteniendo fijo el punto bajo el cursor.
-        if response.hovered() {
+        if let Some(ptr) = response.hover_pos() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll.abs() > 0.1 {
-                if let Some(ptr) = ui.input(|i| i.pointer.hover_pos()) {
-                    let old_zoom = self.topo_zoom;
-                    let new_zoom = (old_zoom * (1.0 + scroll * 0.0015)).clamp(0.4, 2.4);
-                    if (new_zoom - old_zoom).abs() > f32::EPSILON {
-                        let world = screen_to_world(rect, self.topo_pan, old_zoom, ptr);
-                        self.topo_zoom = new_zoom;
-                        self.topo_pan = Vec2::new(
-                            ptr.x - rect.min.x - world.x * new_zoom,
-                            ptr.y - rect.min.y - world.y * new_zoom,
-                        );
-                    }
+                let old_zoom = self.topo_zoom;
+                let new_zoom = (old_zoom * (1.0 + scroll * 0.0015)).clamp(0.4, 2.4);
+                if (new_zoom - old_zoom).abs() > f32::EPSILON {
+                    let world = screen_to_world(rect, self.topo_pan, old_zoom, ptr);
+                    self.topo_zoom = new_zoom;
+                    self.topo_pan = Vec2::new(
+                        ptr.x - rect.min.x - world.x * new_zoom,
+                        ptr.y - rect.min.y - world.y * new_zoom,
+                    );
                 }
             }
         }
@@ -297,9 +295,6 @@ impl NativeApp {
         let pan = self.topo_pan;
         let zoom = self.topo_zoom;
         let mut worlds = world_positions(&lab);
-        let pointer = ui.input(|i| i.pointer.interact_pos());
-        let primary_pressed = ui.input(|i| i.pointer.primary_pressed());
-        let primary_released = ui.input(|i| i.pointer.primary_released());
 
         // Geometría previa para hit-testing (aplicando arrastre en curso).
         let mut geoms: HashMap<String, NodeGeom> = HashMap::new();
@@ -308,91 +303,117 @@ impl NativeApp {
             geoms.insert(node.id.clone(), node_geom(node, world, rect, pan, zoom));
         }
 
-        if primary_pressed {
-            if let Some(ptr) = pointer {
-                if rect.contains(ptr) {
-                    let mut hit_port: Option<CableEndpoint> = None;
-                    for node in &lab.logical.nodes {
-                        if let Some(g) = geoms.get(&node.id) {
-                            for (port_id, pos) in &g.ports {
-                                if (*pos - ptr).length() <= 11.0 {
-                                    hit_port = Some(CableEndpoint {
-                                        node: node.id.clone(),
-                                        port: port_id.clone(),
-                                    });
-                                    break;
-                                }
+        // Clic primario sobre el lienzo (el `Response` ya respeta ventanas,
+        // menús y capas superiores): puertos, cables o nodos.
+        if response.clicked() {
+            if let Some(ptr) = response.interact_pointer_pos() {
+                let mut hit_port: Option<CableEndpoint> = None;
+                for node in &lab.logical.nodes {
+                    if let Some(g) = geoms.get(&node.id) {
+                        for (port_id, pos) in &g.ports {
+                            if (*pos - ptr).length() <= 11.0 {
+                                hit_port = Some(CableEndpoint {
+                                    node: node.id.clone(),
+                                    port: port_id.clone(),
+                                });
+                                break;
                             }
-                        }
-                        if hit_port.is_some() {
-                            break;
                         }
                     }
-                    if let Some(endpoint) = hit_port {
-                        match self.port_pick.clone() {
-                            None => {
-                                self.port_pick = Some(endpoint);
-                            }
-                            Some(pick) if pick == endpoint => {
-                                self.port_pick = None;
-                            }
-                            Some(pick) if pick.node == endpoint.node => {
-                                self.toast("No se puede conectar un nodo consigo mismo", true);
-                            }
-                            Some(pick) => {
-                                self.port_pick = None;
-                                if let Some(lab_id) = self.current_lab.clone() {
-                                    let a = pick.clone();
-                                    let b = endpoint.clone();
-                                    self.spawn_action("Conectar cable", move |c| {
-                                        c.connect_cable(&lab_id, &a, &b)?;
-                                        Ok(String::new())
-                                    });
-                                }
+                    if hit_port.is_some() {
+                        break;
+                    }
+                }
+                if let Some(endpoint) = hit_port {
+                    match self.port_pick.clone() {
+                        None => {
+                            self.port_pick = Some(endpoint);
+                        }
+                        Some(pick) if pick == endpoint => {
+                            self.port_pick = None;
+                        }
+                        Some(pick) if pick.node == endpoint.node => {
+                            self.toast("No se puede conectar un nodo consigo mismo", true);
+                        }
+                        Some(pick) => {
+                            self.port_pick = None;
+                            if let Some(lab_id) = self.current_lab.clone() {
+                                let a = pick.clone();
+                                let b = endpoint.clone();
+                                self.spawn_action("Conectar cable", move |c| {
+                                    c.connect_cable(&lab_id, &a, &b)?;
+                                    Ok(String::new())
+                                });
                             }
                         }
+                    }
+                } else {
+                    // Clic en cable o en nodo.
+                    let mut hit_cable = None;
+                    for cable in &lab.logical.cables {
+                        let pa = port_screen(&lab, &geoms, &cable.a);
+                        let pb = port_screen(&lab, &geoms, &cable.b);
+                        if let (Some(a), Some(b)) = (pa, pb) {
+                            if point_cubic_distance(ptr, cable_curve(a, b, zoom)) <= 9.0 {
+                                hit_cable = Some(cable.id.clone());
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(cable_id) = hit_cable {
+                        self.selected_cable = Some(cable_id);
+                        self.selected_node = None;
+                        self.hood_selected = None;
+                        self.drag_node = None;
                     } else {
-                        // Clic en cable o en nodo.
-                        let mut hit_cable = None;
-                        for cable in &lab.logical.cables {
-                            let pa = port_screen(&lab, &geoms, &cable.a);
-                            let pb = port_screen(&lab, &geoms, &cable.b);
-                            if let (Some(a), Some(b)) = (pa, pb) {
-                                if point_cubic_distance(ptr, cable_curve(a, b, zoom)) <= 9.0 {
-                                    hit_cable = Some(cable.id.clone());
+                        let mut hit_node = None;
+                        for node in lab.logical.nodes.iter().rev() {
+                            if let Some(g) = geoms.get(&node.id) {
+                                if g.rect.expand(8.0).contains(ptr) {
+                                    hit_node = Some(node);
                                     break;
                                 }
                             }
                         }
-                        if let Some(cable_id) = hit_cable {
-                            self.selected_cable = Some(cable_id);
-                            self.selected_node = None;
+                        if let Some(node) = hit_node {
+                            self.selected_node = Some(node.id.clone());
+                            self.selected_cable = None;
                             self.hood_selected = None;
-                            self.drag_node = None;
                         } else {
-                            let mut hit_node = None;
-                            for node in lab.logical.nodes.iter().rev() {
-                                if let Some(g) = geoms.get(&node.id) {
-                                    if g.rect.expand(8.0).contains(ptr) {
-                                        hit_node = Some(node);
-                                        break;
-                                    }
-                                }
+                            self.selected_node = None;
+                            self.selected_cable = None;
+                            self.hood_selected = None;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Inicio de arrastre de un nodo (solo si el gesto nace sobre el
+        // lienzo y no sobre otra capa superior).
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(ptr) = response.interact_pointer_pos() {
+                let over_port = geoms
+                    .values()
+                    .any(|g| g.ports.iter().any(|(_, pos)| (*pos - ptr).length() <= 11.0));
+                if !over_port {
+                    let mut hit_node = None;
+                    for node in lab.logical.nodes.iter().rev() {
+                        if let Some(g) = geoms.get(&node.id) {
+                            if g.rect.expand(8.0).contains(ptr) {
+                                hit_node = Some(node);
+                                break;
                             }
-                            if let Some(node) = hit_node {
-                                self.selected_node = Some(node.id.clone());
-                                self.selected_cable = None;
-                                self.hood_selected = None;
-                                if let Some(world) = worlds.get(&node.id) {
-                                    let ptr_world = screen_to_world(rect, pan, zoom, ptr);
-                                    self.drag_node = Some((node.id.clone(), ptr_world - *world));
-                                    self.drag_moved = false;
-                                }
-                            } else {
-                                self.selected_node = None;
-                                self.selected_cable = None;
-                                self.hood_selected = None;
-                            }
+                        }
+                    }
+                    if let Some(node) = hit_node {
+                        self.selected_node = Some(node.id.clone());
+                        self.selected_cable = None;
+                        self.hood_selected = None;
+                        if let Some(world) = worlds.get(&node.id) {
+                            let ptr_world = screen_to_world(rect, pan, zoom, ptr);
+                            self.drag_node = Some((node.id.clone(), ptr_world - *world));
+                            self.drag_moved = false;
                         }
                     }
                 }
@@ -401,7 +422,7 @@ impl NativeApp {
 
         // Clic derecho: fija el objetivo contextual y la selección asociada.
         if response.secondary_clicked() {
-            if let Some(ptr) = pointer.filter(|ptr| rect.contains(*ptr)) {
+            if let Some(ptr) = response.interact_pointer_pos() {
                 let mut node_hit = None;
                 for node in lab.logical.nodes.iter().rev() {
                     if let Some(g) = geoms.get(&node.id) {
@@ -443,33 +464,34 @@ impl NativeApp {
             }
         }
 
-        // Aplicar el arrastre en curso también en el frame de soltar, cuando
-        // `primary_down` ya es false pero `primary_released` es true; si no,
-        // el nodo se dibujaría y guardaría en su posición original.
-        if let (Some((node_id, offset)), Some(ptr)) = (self.drag_node.clone(), pointer) {
-            let ptr_world = screen_to_world(rect, pan, zoom, ptr);
-            let new_world = ptr_world - offset;
-            if let Some(old) = worlds.get(&node_id) {
-                if (*old - new_world).length() > 1.5 {
-                    self.drag_moved = true;
+        // Arrastre en curso (el `Response` mantiene la captura aunque el
+        // puntero salga del lienzo).
+        if let Some((node_id, offset)) = self.drag_node.clone() {
+            if let Some(ptr) = response.interact_pointer_pos() {
+                let ptr_world = screen_to_world(rect, pan, zoom, ptr);
+                let new_world = ptr_world - offset;
+                if let Some(old) = worlds.get(&node_id) {
+                    if (*old - new_world).length() > 1.5 {
+                        self.drag_moved = true;
+                    }
                 }
-            }
-            worlds.insert(node_id.clone(), new_world);
-            // Mantener el estado sincronizado para no perder la última
-            // posición si el puntero se libera fuera del lienzo.
-            if self.drag_moved {
-                if let Some(state) = &mut self.lab_state {
-                    for node in &mut state.logical.nodes {
-                        if node.id == node_id {
-                            node.x = new_world.x as f64;
-                            node.y = new_world.y as f64;
+                worlds.insert(node_id.clone(), new_world);
+                // Mantener el estado sincronizado para no perder la última
+                // posición si el puntero se libera fuera del lienzo.
+                if self.drag_moved {
+                    if let Some(state) = &mut self.lab_state {
+                        for node in &mut state.logical.nodes {
+                            if node.id == node_id {
+                                node.x = new_world.x as f64;
+                                node.y = new_world.y as f64;
+                            }
                         }
                     }
                 }
             }
         }
 
-        if primary_released {
+        if response.drag_stopped_by(egui::PointerButton::Primary) {
             if let Some((node_id, _)) = self.drag_node.take() {
                 if self.drag_moved {
                     if let Some(state) = &mut self.lab_state {

@@ -87,6 +87,14 @@ impl NativeApp {
         let Some(pos) = pointer else {
             return;
         };
+        // No redimensionar si el puntero está sobre una capa superior
+        // (diálogo, menú, panel flotante o toast).
+        if ctx
+            .layer_id_at(pos)
+            .is_some_and(|layer| layer != egui::LayerId::background())
+        {
+            return;
+        }
         let Some(direction) =
             window_resize_direction(pos, ctx.content_rect(), WINDOW_RESIZE_BORDER)
         else {
