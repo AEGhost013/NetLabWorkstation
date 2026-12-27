@@ -22,10 +22,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+fn default_theme_setting() -> String {
+    crate::settings::DEFAULT_THEME.to_string()
+}
+
 /// Respuesta de `GET /api/settings`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct SettingsResponse {
     pub iso_dir: Option<String>,
+    #[serde(default = "default_theme_setting")]
+    pub theme: String,
+    #[serde(default)]
+    pub accent: String,
 }
 
 /// Respuesta de `GET /api/preflight`.
@@ -332,6 +340,12 @@ impl ApiClient {
 
     pub fn settings(&self) -> Result<SettingsResponse, String> {
         self.get("/api/settings")
+    }
+
+    /// Guarda el tema y el color de acento sin modificar el directorio de ISOs.
+    /// `accent` vacío usa el acento propio del tema.
+    pub fn set_appearance(&self, theme: &str, accent: &str) -> Result<Value, String> {
+        self.post_ok("/api/settings", json!({ "theme": theme, "accent": accent }))
     }
 
     pub fn isos(&self) -> Result<crate::settings::IsoListing, String> {

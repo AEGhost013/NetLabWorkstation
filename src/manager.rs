@@ -139,21 +139,49 @@ impl LabManager {
         self.settings.lock().await.clone()
     }
 
-    /// Cambia (o limpia, con `None`/vacío) el directorio de ISOs y lo persiste.
-    pub async fn set_iso_dir(&self, raw: Option<String>) -> Result<Settings> {
-        let mut guard = self.settings.lock().await;
-        let new_dir = match raw {
-            Some(value) if !value.trim().is_empty() => {
+    /// Actualiza de forma atómica los ajustes indicados y los persiste.
+    ///
+    /// `iso_dir`: `None` deja el valor actual; `Some(None)` lo limpia y
+    /// `Some(Some(ruta))` lo valida y lo sustituye. `theme` y `accent` solo se
+    /// validan y cambian si se pasan; el acento vacío restablece el del tema.
+    pub async fn update_settings(
+        &self,
+        iso_dir: Option<Option<String>>,
+        theme: Option<String>,
+        accent: Option<String>,
+    ) -> Result<Settings> {
+        let new_dir = match iso_dir {
+            Some(Some(value)) if !value.trim().is_empty() => {
                 let canon = settings::validate_iso_dir(&value)?;
-                Some(canon.to_string_lossy().to_string())
+                Some(Some(canon.to_string_lossy().to_string()))
             }
-            _ => None,
+            Some(_) => Some(None),
+            None => None,
         };
+        let new_theme = theme.as_deref().map(settings::validate_theme).transpose()?;
+        let new_accent = accent
+            .as_deref()
+            .map(settings::validate_accent)
+            .transpose()?;
+        let mut guard = self.settings.lock().await;
         let mut next = guard.clone();
-        next.iso_dir = new_dir;
+        if let Some(dir) = new_dir {
+            next.iso_dir = dir;
+        }
+        if let Some(theme) = new_theme {
+            next.theme = theme;
+        }
+        if let Some(accent) = new_accent {
+            next.accent = accent;
+        }
         settings::save(&self.home, &next)?;
         *guard = next.clone();
         Ok(next)
+    }
+
+    /// Cambia (o limpia, con `None`/vacío) el directorio de ISOs y lo persiste.
+    pub async fn set_iso_dir(&self, raw: Option<String>) -> Result<Settings> {
+        self.update_settings(Some(raw), None, None).await
     }
 
     /// Listado de ISOs del directorio configurado, las recientes y los

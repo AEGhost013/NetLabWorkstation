@@ -479,3 +479,74 @@ fn iso_upload_endpoint() {
     assert_eq!(upload("debian.iso&overwrite=true", b"otra").0, 200);
     assert_eq!(std::fs::read(&saved).unwrap(), b"otra");
 }
+
+#[test]
+fn settings_apariencia_y_compatibilidad_iso() {
+    let server = Server::start("settings-theme");
+    let (status, settings) = server.api("GET", "/api/settings", None);
+    assert_eq!(status, 200);
+    assert_eq!(settings["theme"], json!("dark"));
+    assert_eq!(settings["accent"], json!(""));
+
+    // Cambiar solo apariencia no toca el directorio de ISOs existente.
+    let dir = std::env::temp_dir().join(format!("netlab-settings-iso-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (status, _) = server.api(
+        "POST",
+        "/api/settings",
+        Some(json!({ "iso_dir": dir.to_string_lossy() })),
+    );
+    assert_eq!(status, 200);
+    let (status, saved) = server.api(
+        "POST",
+        "/api/settings",
+        Some(json!({ "theme": "light", "accent": "#38bdf8" })),
+    );
+    assert_eq!(status, 200, "apariencia: {saved}");
+    assert_eq!(saved["theme"], json!("light"));
+    assert_eq!(saved["accent"], json!("#38BDF8"));
+    assert_eq!(
+        saved["iso_dir"].as_str(),
+        Some(dir.to_string_lossy().as_ref())
+    );
+
+    // Persistencia y vuelta al acento del tema sin perder el tema ni iso_dir.
+    let (status, saved) = server.api("POST", "/api/settings", Some(json!({ "accent": "" })));
+    assert_eq!(status, 200);
+    assert_eq!(saved["theme"], json!("light"));
+    assert_eq!(saved["accent"], json!(""));
+    assert_eq!(
+        saved["iso_dir"].as_str(),
+        Some(dir.to_string_lossy().as_ref())
+    );
+    let (_, settings) = server.api("GET", "/api/settings", None);
+    assert_eq!(settings["theme"], json!("light"));
+    assert_eq!(settings["accent"], json!(""));
+    assert_eq!(
+        settings["iso_dir"].as_str(),
+        Some(dir.to_string_lossy().as_ref())
+    );
+
+    // Validación estricta: tema y acento inválidos no modifican nada.
+    for bad in [
+        json!({ "theme": "../fuera" }),
+        json!({ "theme": "con espacio" }),
+        json!({ "accent": "rojo" }),
+        json!({ "accent": "#12345" }),
+        json!({ "iso_dir": 42 }),
+    ] {
+        let (status, _) = server.api("POST", "/api/settings", Some(bad.clone()));
+        assert_eq!(status, 400, "debe rechazar {bad}");
+    }
+    let (_, settings) = server.api("GET", "/api/settings", None);
+    assert_eq!(settings["theme"], json!("light"));
+    assert_eq!(settings["accent"], json!(""));
+
+    // Limpiar iso_dir con null mantiene la apariencia.
+    let (status, saved) = server.api("POST", "/api/settings", Some(json!({ "iso_dir": null })));
+    assert_eq!(status, 200);
+    assert!(saved["iso_dir"].is_null());
+    assert_eq!(saved["theme"], json!("light"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
