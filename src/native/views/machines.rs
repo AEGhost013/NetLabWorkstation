@@ -169,7 +169,7 @@ impl NativeApp {
                 ui.label(
                     egui::RichText::new(format!("Carpetas compartidas: {}", folders.join(" · ")))
                         .small()
-                        .color(MUTED),
+                        .color(palette().muted),
                 );
             }
             if let Some(err) = &vm.error {

@@ -51,7 +51,7 @@ fn shared_folders_editor(
                 "Sin carpetas compartidas. El invitado las verá como dispositivos 9p al arrancar.",
             )
             .small()
-            .color(MUTED),
+            .color(palette().muted),
         );
         return;
     }
@@ -99,7 +99,7 @@ fn shared_folders_editor(
                             shared_mount_command(folder)
                         ))
                         .small()
-                        .color(MUTED),
+                        .color(palette().muted),
                     );
                 }
             });
@@ -610,7 +610,7 @@ impl NativeApp {
                     } else {
                         "Las carpetas se exponen con virtio-9p al arrancar la VM. Por defecto son de solo lectura."
                     })
-                    .color(MUTED),
+                    .color(palette().muted),
                 );
                 ui.separator();
                 shared_folders_editor(ui, &mut folders, &library_dirs);

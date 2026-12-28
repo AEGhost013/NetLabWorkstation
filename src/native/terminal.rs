@@ -9,7 +9,9 @@
 //! el cajón inferior como en las ventanas flotantes/nativas.
 
 use crate::native::api::{enc, ApiClient};
-use crate::native::app::{palette, DrawerTab, NativeApp, TermCmd, TerminalSession};
+use crate::native::app::{
+    palette, DrawerTab, NativeApp, TermCmd, TermSelection, TerminalSession,
+};
 use crate::native::term_emu::TermEmu;
 use crate::native::window_layout::WindowKind;
 use eframe::egui::{self, Color32};
