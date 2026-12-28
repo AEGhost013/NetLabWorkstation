@@ -332,7 +332,20 @@ impl ApiClient {
     }
 
     pub fn create_lab(&self, name: &str) -> Result<LabSummary, String> {
-        self.post("/api/labs", json!({ "name": name }))
+        self.create_lab_with_type(name, LabType::HighLevel)
+    }
+
+    /// Crea un laboratorio con el tipo indicado (`high_level`, `low_level` o
+    /// `realistic`).
+    pub fn create_lab_with_type(
+        &self,
+        name: &str,
+        lab_type: LabType,
+    ) -> Result<LabSummary, String> {
+        self.post(
+            "/api/labs",
+            json!({ "name": name, "lab_type": lab_type.key() }),
+        )
     }
 
     pub fn delete_lab(&self, id: &str) -> Result<Value, String> {

@@ -143,6 +143,7 @@ tipo de nodo); se persisten en `lab.json` y en las exportaciones.
 ```json
 {
   "lab_id": "abc123",
+  "lab_type": "high_level | low_level | realistic",
   "interfaces": [ /* Iface[] */ ],
   "bridges": [ /* BridgeInfo[] */ ],
   "vms": [ /* VmInfo[] */ ],
@@ -162,7 +163,9 @@ tipo de nodo); se persisten en `lab.json` y en las exportaciones.
   `cloud_init`, `cloud_init_profile`, `disk_image`, `offline`, `vnc`, `role`,
   `subtype`.
 - `AuditEvent`: `{ ts, action, ok, detail }`.
-- `LabSummary`: `{ id, name, alive, created_at }`.
+- `LabSummary`: `{ id, name, lab_type, alive, created_at }`.
+- `LabType`: `high_level` (por defecto), `low_level` o `realistic`. Los JSON
+  antiguos sin `lab_type` se interpretan como `high_level`.
 
 ## Persistencia de laboratorios (`lab.json`)
 
@@ -188,6 +191,7 @@ Estructura aproximada:
   "version": 2,
   "id": "abc123",
   "name": "Práctica VLAN",
+  "lab_type": "high_level",
   "created_at": 1700000000,
   "config": {
     "bridges": ["lab0"],
@@ -202,7 +206,8 @@ Estructura aproximada:
 ## Instantáneas de topología
 
 - Ruta: `<home>/topology-snapshots/<lab_id>/<name>.json`.
-- Guardan `LabConfig` completo (topología L2 + lógica).
+- Guardan `LabConfig` completo (topología L2 + lógica) y el `lab_type` del
+  laboratorio de origen (opcional; los archivos antiguos usan `high_level`).
 - Restaurar crea un **laboratorio nuevo** recreando bridges, veth, VLAN, VMs
   (con discos nuevos, ISO y cloud-init reaplicados cuando procede).
 - Resumen: `TopologySnapshotSummary` (nombre y metadatos para la UI).

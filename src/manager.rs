@@ -52,6 +52,7 @@ pub struct LabRuntime {
 /// Laboratorio activo: metadatos, socket RPC y proceso supervisor.
 struct LabEntry {
     name: String,
+    lab_type: LabType,
     dir: PathBuf,
     socket: PathBuf,
     child: Child,
@@ -71,6 +72,8 @@ struct LabRecord {
     id: String,
     name: String,
     #[serde(default)]
+    lab_type: LabType,
+    #[serde(default)]
     created_at: u64,
     #[serde(default)]
     saved_at: u64,
@@ -85,6 +88,8 @@ pub struct TopologySnapshot {
     pub saved_at: u64,
     pub lab_id: String,
     pub lab_name: String,
+    #[serde(default)]
+    pub lab_type: LabType,
     pub config: LabConfig,
 }
 
@@ -247,6 +252,7 @@ impl LabManager {
             .map(|(id, entry)| LabSummary {
                 id: id.clone(),
                 name: entry.name.clone(),
+                lab_type: entry.lab_type,
                 alive: entry.child.try_wait().ok().flatten().is_none(),
                 created_at: entry.created_at,
             })
@@ -260,10 +266,16 @@ impl LabManager {
         self.labs.lock().await.get(lab_id).map(|e| e.name.clone())
     }
 
+    /// Tipo del laboratorio guardado en memoria, si existe.
+    pub async fn lab_type(&self, lab_id: &str) -> Option<LabType> {
+        self.labs.lock().await.get(lab_id).map(|e| e.lab_type)
+    }
+
     /// Crea un laboratorio nuevo: valida el nombre, prepara su directorio y
     /// arranca un supervisor dentro de `unshare -Urnm`, esperando a que
     /// responda al `Ping` inicial.
-    pub async fn create(&self, name: &str) -> Result<LabSummary> {
+    /// Crea un laboratorio del tipo indicado (por defecto `high_level`).
+    pub async fn create_with_type(&self, name: &str, lab_type: LabType) -> Result<LabSummary> {
         validate_lab_name(name)?;
         let name = name.trim();
         let id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
@@ -283,6 +295,7 @@ impl LabManager {
         let summary = LabSummary {
             id: id.clone(),
             name: name.to_string(),
+            lab_type,
             alive: true,
             created_at: now_secs(),
         };
@@ -290,6 +303,7 @@ impl LabManager {
             id.clone(),
             LabEntry {
                 name: name.to_string(),
+                lab_type,
                 dir,
                 socket,
                 child,
@@ -329,7 +343,12 @@ impl LabManager {
         let value = self
             .request(lab_id, Request::State, Duration::from_secs(10))
             .await?;
-        serde_json::from_value(value).context("estado del laboratorio inválido")
+        let mut state: LabState =
+            serde_json::from_value(value).context("estado del laboratorio inválido")?;
+        if let Some(lab_type) = self.lab_type(lab_id).await {
+            state.lab_type = lab_type;
+        }
+        Ok(state)
     }
 
     /// Apaga el supervisor, limpia el uplink si lo hubiera y borra el
@@ -432,6 +451,7 @@ impl LabManager {
             .lab_name(lab_id)
             .await
             .ok_or_else(|| anyhow!("laboratorio no encontrado"))?;
+        let lab_type = self.lab_type(lab_id).await.unwrap_or_default();
         let config = self
             .request(lab_id, Request::Config, Duration::from_secs(10))
             .await?;
@@ -440,18 +460,21 @@ impl LabManager {
             "version": 2,
             "exported_at": now_secs(),
             "name": name,
+            "lab_type": lab_type.key(),
             "config": config,
         }))
     }
 
     /// Crea un laboratorio nuevo reproduciendo una topología exportada.
     /// Devuelve el resumen y avisos de elementos que no se pudieron recrear.
-    pub async fn create_from_config(
+    /// Crea un laboratorio del tipo indicado reproduciendo una topología exportada.
+    pub async fn create_from_config_with_type(
         &self,
         name: &str,
         config: &LabConfig,
+        lab_type: LabType,
     ) -> Result<(LabSummary, Vec<String>)> {
-        let summary = self.create(name).await?;
+        let summary = self.create_with_type(name, lab_type).await?;
         let Some(socket) = self
             .labs
             .lock()
@@ -485,7 +508,7 @@ impl LabManager {
 
     async fn try_autosave_lab(&self, lab_id: &str) -> Result<()> {
         let _guard = self.persist.lock().await;
-        let (name, dir, created_at, socket) = {
+        let (name, lab_type, dir, created_at, socket) = {
             let mut labs = self.labs.lock().await;
             let entry = labs
                 .get_mut(lab_id)
@@ -495,6 +518,7 @@ impl LabManager {
             }
             (
                 entry.name.clone(),
+                entry.lab_type,
                 entry.dir.clone(),
                 entry.created_at,
                 entry.socket.clone(),
@@ -508,6 +532,7 @@ impl LabManager {
             version: LAB_RECORD_VERSION,
             id: lab_id.to_string(),
             name,
+            lab_type,
             created_at,
             saved_at: now_secs(),
             config,
@@ -595,6 +620,7 @@ impl LabManager {
             record.id.clone(),
             LabEntry {
                 name: name.to_string(),
+                lab_type: record.lab_type,
                 dir: dir.to_path_buf(),
                 socket: socket.clone(),
                 child,
@@ -652,11 +678,13 @@ impl LabManager {
             .await?;
         let config: LabConfig =
             serde_json::from_value(value).context("configuración del laboratorio inválida")?;
+        let lab_type = self.lab_type(lab_id).await.unwrap_or_default();
         let snap = TopologySnapshot {
             name: name.to_string(),
             saved_at: now_secs(),
             lab_id: lab_id.to_string(),
             lab_name,
+            lab_type,
             config,
         };
         let dir = self.topology_dir(lab_id);
@@ -703,7 +731,8 @@ impl LabManager {
         let snap: TopologySnapshot =
             serde_json::from_slice(&bytes).context("instantánea de topología inválida")?;
         let new_name = format!("{} (restaurado)", snap.lab_name);
-        self.create_from_config(&new_name, &snap.config).await
+        self.create_from_config_with_type(&new_name, &snap.config, snap.lab_type)
+            .await
     }
 
     /* ---------------- uplink autorizado ---------------- */
@@ -1264,6 +1293,7 @@ mod tests {
             version: LAB_RECORD_VERSION,
             id: "abc123".into(),
             name: "Lab".into(),
+            lab_type: LabType::LowLevel,
             created_at: 42,
             saved_at: 43,
             config: LabConfig {
@@ -1275,7 +1305,13 @@ mod tests {
         let back: LabRecord = serde_json::from_str(&text).unwrap();
         assert_eq!(back.id, "abc123");
         assert_eq!(back.version, LAB_RECORD_VERSION);
+        assert_eq!(back.lab_type, LabType::LowLevel);
         assert_eq!(back.config.bridges, vec!["sw1".to_string()]);
+        // Los lab.json antiguos sin `lab_type` se abren como alto nivel.
+        let legacy: LabRecord =
+            serde_json::from_str(r#"{"version":2,"id":"old","name":"Antiguo","config":{}}"#)
+                .unwrap();
+        assert_eq!(legacy.lab_type, LabType::HighLevel);
         // Campos opcionales ausentes de versiones futuras/antiguas no rompen.
         let minimal: LabRecord = serde_json::from_str(r#"{"id":"x","name":"Y"}"#).unwrap();
         assert_eq!(minimal.version, LAB_RECORD_VERSION);

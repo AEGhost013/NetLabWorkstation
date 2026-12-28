@@ -902,6 +902,14 @@ async fn import_topology_resource(
         .map_err(|e| anyhow::anyhow!("leyendo topología: {e}"))?;
     let value: Value =
         serde_json::from_slice(&bytes).map_err(|e| anyhow::anyhow!("JSON inválido: {e}"))?;
+    let lab_type = match value.get("lab_type").and_then(Value::as_str) {
+        Some(raw) => LabType::parse(raw).ok_or_else(|| {
+            anyhow::anyhow!(
+                "tipo de laboratorio inválido en la topología «{raw}»; usa high_level, low_level o realistic"
+            )
+        })?,
+        None => LabType::HighLevel,
+    };
     let config_value = value.get("config").cloned().unwrap_or(value);
     let config: LabConfig = serde_json::from_value(config_value)
         .map_err(|e| anyhow::anyhow!("topología inválida: {e}"))?;
@@ -914,7 +922,10 @@ async fn import_topology_resource(
                 .map(str::to_string)
         })
         .unwrap_or_else(|| "Laboratorio importado".to_string());
-    let (summary, warnings) = app.manager.create_from_config(name.trim(), &config).await?;
+    let (summary, warnings) = app
+        .manager
+        .create_from_config_with_type(name.trim(), &config, lab_type)
+        .await?;
     Ok(Json(json!({
         "lab": summary,
         "warnings": warnings,
@@ -1165,6 +1176,23 @@ async fn list_labs(State(app): State<Arc<AppState>>) -> Json<Vec<LabSummary>> {
 #[derive(Deserialize)]
 struct CreateLabBody {
     name: String,
+    /// Tipo de laboratorio (`high_level`, `low_level` o `realistic`); si falta,
+    /// se usa `high_level` para conservar el contrato anterior.
+    #[serde(default)]
+    lab_type: Option<String>,
+}
+
+/// Convierte el campo opcional `lab_type` de la API en un [`LabType`] validado.
+fn parse_lab_type_field(raw: Option<&str>) -> ApiResult<LabType> {
+    match raw {
+        None => Ok(LabType::HighLevel),
+        Some(value) => LabType::parse(value).ok_or_else(|| {
+            anyhow::anyhow!(
+                "tipo de laboratorio inválido «{value}»; usa high_level, low_level o realistic"
+            )
+            .into()
+        }),
+    }
 }
 
 async fn create_lab(
@@ -1172,7 +1200,10 @@ async fn create_lab(
     Json(body): Json<CreateLabBody>,
 ) -> ApiResult<Json<LabSummary>> {
     app.auth.touch();
-    Ok(Json(app.manager.create(&body.name).await?))
+    let lab_type = parse_lab_type_field(body.lab_type.as_deref())?;
+    Ok(Json(
+        app.manager.create_with_type(&body.name, lab_type).await?,
+    ))
 }
 
 async fn delete_lab(
@@ -1221,6 +1252,8 @@ async fn export_lab(
 #[derive(Deserialize)]
 struct ImportBody {
     name: Option<String>,
+    #[serde(default)]
+    lab_type: Option<String>,
     config: LabConfig,
 }
 
@@ -1233,7 +1266,11 @@ async fn import_lab(
         .name
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "Laboratorio importado".to_string());
-    let (summary, warnings) = app.manager.create_from_config(&name, &body.config).await?;
+    let lab_type = parse_lab_type_field(body.lab_type.as_deref())?;
+    let (summary, warnings) = app
+        .manager
+        .create_from_config_with_type(&name, &body.config, lab_type)
+        .await?;
     Ok(Json(json!({
         "lab": summary,
         "warnings": warnings,

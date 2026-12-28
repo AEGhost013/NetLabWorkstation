@@ -536,6 +536,7 @@ impl Sup {
         }
         let state = LabState {
             lab_id: self.lab_id.clone(),
+            lab_type: LabType::HighLevel,
             interfaces,
             bridges,
             vms,

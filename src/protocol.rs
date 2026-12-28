@@ -591,10 +591,48 @@ pub struct AuditEvent {
     pub detail: String,
 }
 
+/// Tipo de laboratorio: define la terminología y las herramientas de la UI.
+///
+/// Es opcional al deserializar para que los laboratorios y exportaciones
+/// antiguos se abran como [`LabType::HighLevel`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LabType {
+    /// Equipos comerciales (router, switch, PC, servidor) y enlaces simples.
+    #[default]
+    HighLevel,
+    /// Primitivas de red Linux: VMs QEMU, bridges, veth, taps, VLAN y netns.
+    LowLevel,
+    /// Plano físico 2D, catálogo de cables y costos (Fase 3).
+    Realistic,
+}
+
+impl LabType {
+    /// Los tres tipos en el orden de presentación.
+    pub const ALL: [LabType; 3] = [LabType::HighLevel, LabType::LowLevel, LabType::Realistic];
+
+    /// Clave estable usada en JSON y en la API (`high_level`, `low_level`, `realistic`).
+    pub fn key(self) -> &'static str {
+        match self {
+            LabType::HighLevel => "high_level",
+            LabType::LowLevel => "low_level",
+            LabType::Realistic => "realistic",
+        }
+    }
+
+    /// Interpreta una clave de tipo de laboratorio; ignora espacios y mayúsculas.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let key = raw.trim().to_ascii_lowercase();
+        Self::ALL.into_iter().find(|kind| kind.key() == key)
+    }
+}
+
 /// Foto completa del laboratorio: interfaces, bridges, VMs y auditoría.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LabState {
     pub lab_id: String,
+    #[serde(default)]
+    pub lab_type: LabType,
     pub interfaces: Vec<Iface>,
     pub bridges: Vec<BridgeInfo>,
     pub vms: Vec<VmInfo>,
@@ -609,6 +647,8 @@ pub struct LabState {
 pub struct LabSummary {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub lab_type: LabType,
     pub alive: bool,
     pub created_at: u64,
 }
@@ -619,4 +659,32 @@ pub fn now_secs() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lab_type_parsea_claves_y_rechaza_desconocidas() {
+        assert_eq!(LabType::parse("high_level"), Some(LabType::HighLevel));
+        assert_eq!(LabType::parse(" LOW_LEVEL "), Some(LabType::LowLevel));
+        assert_eq!(LabType::parse("realistic"), Some(LabType::Realistic));
+        assert_eq!(LabType::parse(""), None);
+        assert_eq!(LabType::parse("otro"), None);
+        assert_eq!(LabType::default(), LabType::HighLevel);
+        assert_eq!(LabType::HighLevel.key(), "high_level");
+    }
+
+    #[test]
+    fn lab_summary_y_state_antiguos_sin_tipo_usan_alto_nivel() {
+        let summary: LabSummary =
+            serde_json::from_str(r#"{"id":"a","name":"Lab","alive":true,"created_at":1}"#).unwrap();
+        assert_eq!(summary.lab_type, LabType::HighLevel);
+        let state: LabState = serde_json::from_str(
+            r#"{"lab_id":"a","interfaces":[],"bridges":[],"vms":[],"events":[],"generated_at":1}"#,
+        )
+        .unwrap();
+        assert_eq!(state.lab_type, LabType::HighLevel);
+    }
 }

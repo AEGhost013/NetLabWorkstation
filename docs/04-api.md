@@ -96,12 +96,12 @@ estado real del laboratorio (`lab` ignora el nombre). Lanzar un plugin registra
 
 | Método | Ruta | Cuerpo / query | Respuesta |
 |---|---|---|---|
-| `GET` | `/api/labs` | — | `LabSummary[]` = `{id, name, alive, created_at}` |
-| `POST` | `/api/labs` | `{name}` | `LabSummary` |
+| `GET` | `/api/labs` | — | `LabSummary[]` = `{id, name, lab_type, alive, created_at}` |
+| `POST` | `/api/labs` | `{name, lab_type?}` | `LabSummary`; `lab_type` es `high_level` (por defecto), `low_level` o `realistic` |
 | `DELETE` | `/api/labs/{id}` | — | `{ok: true}`; cancela jobs del lab y limpia uplink |
-| `GET` | `/api/labs/{id}/state` | — | `LabState` (interfaces, bridges, VMs, logical, events, generated_at) |
+| `GET` | `/api/labs/{id}/state` | — | `LabState` (lab_type, interfaces, bridges, VMs, logical, events, generated_at) |
 | `GET` | `/api/labs/{id}/export` | — | Descarga JSON (`netlab-<id>.json`) con la topología exportable |
-| `POST` | `/api/labs/import` | `{name?, config: LabConfig}` | `{lab: LabSummary, warnings: string[]}` |
+| `POST` | `/api/labs/import` | `{name?, lab_type?, config: LabConfig}` | `{lab: LabSummary, warnings: string[]}` |
 | `GET` | `/api/labs/{id}/topology-snapshots` | — | `{snapshots: TopologySnapshotSummary[]}` |
 | `POST` | `/api/labs/{id}/topology-snapshots` | `{name}` | `TopologySnapshotSummary` |
 | `POST` | `/api/labs/{id}/topology-snapshots/{name}/restore` | — | `{lab, warnings}` (crea lab nuevo) |
