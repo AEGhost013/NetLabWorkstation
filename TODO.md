@@ -1,5 +1,14 @@
 # TODO — Seguimiento de tareas
 
+## Fase 3 — Laboratorio Realista (plano 2D, cables y costos)
+
+- [ ] Catálogo de cables y medios con ficha comparativa (velocidad, distancia, EMI, ventajas/desventajas, conectores y costos).
+- [ ] Plano 2D a escala con paredes, canaletas, interferencias, posiciones, puntos de paso y longitud real; validación en vivo de distancia, EMI y compatibilidad de puerto.
+- [ ] Calculador de costos (BOM) en el inspector con costos de equipos editables y exportación CSV/JSON/Markdown a `<home>/recursos`.
+- [ ] Documentación sincronizada y verificación completa de la fase.
+
+---
+
 ## Fase 2 — Base de los 3 tipos de laboratorio
 
 - [x] Modelo retrocompatible `lab_type` (`high_level`, `low_level`, `realistic`) en `lab.json` v2, API REST, cliente, MCP, export/import, instantáneas y pruebas.
