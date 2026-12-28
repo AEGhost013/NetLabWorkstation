@@ -1,5 +1,10 @@
 # TODO — Seguimiento de tareas
 
+## Corrección de autorización de uplink
+
+- [x] Corregir la regla sudoers de uplink en instalación de solo binario y mejorar el diagnóstico del error de autorización.
+- [x] Sincronizar documentación de instalación/uplink y verificar formato, lint, tests y scripts.
+
 ## Fase 4 — Laboratorio Realista ampliado (simulación, alertas, edición y exportación)
 
 - [x] Protocolo, núcleo realista (`src/realistic.rs`) y biblioteca de recursos (`src/resources.rs`): parámetros de simulación (`tc netem`), conectores con velocidad mínima, radio de curvatura, capacidad de bandejas, línea eléctrica, cable personalizado, BOM con mano de obra/descuento/impuestos, ruta automática A*, exportación SVG y categoría `planos/`.

@@ -91,8 +91,11 @@ muestra la ayuda y las variables; las opciones desconocidas fallan con código 2
      en `/usr/local/share/netlab-workstation/plugins` y un lanzador en el menú
      (`/usr/local/bin/netlab-workstation-launch`) que abre el frontend nativo
      (`gui`, con backend embebido) en la sesión del usuario con estado en
-     `~/.netlab-workstation`. No crea usuario `netlab`, servicio systemd ni
-     helper de uplink.
+     `~/.netlab-workstation`. No crea usuario `netlab` ni servicio systemd.
+     Si se ejecuta con `sudo` desde una cuenta normal, instala
+     `/etc/sudoers.d/netlab-workstation` autorizando solo a esa cuenta a invocar
+     `/usr/local/bin/netlab-workstation uplink-helper` sin contraseña. Así puede
+     autorizar uplinks desde la aplicación sin ejecutar el backend como root.
    - **Servicio del sistema** (opción por defecto): crea el usuario `netlab`
      (o reutiliza uno existente respetando su home), su estado
      `/home/netlab/.netlab-workstation`, el servicio
@@ -119,6 +122,15 @@ unidad systemd y la regla sudoers (validada con `visudo -cf` antes de colocarla)
 para poder reinstalar sin fallos si el servicio está en marcha y sin dejar
 archivos a medias si algo falla. Los plugins se copian de forma atómica por
 directorio.
+
+Para habilitar el uplink, instala o reinstala desde la sesión de la cuenta que
+ejecuta la aplicación con `sudo ./install.sh`. Si se inicia el instalador desde
+una sesión root que no proporciona `SUDO_USER`, no puede asociar la regla al
+usuario de escritorio y avisa que el uplink no quedará autorizado. La opción
+«solo binario» también necesita esa regla: `sudo -n` no solicita ni acepta una
+contraseña durante la autorización del uplink. Inicia la app desde el launcher
+instalado para que `sudoers` autorice la misma ruta de binario; ejecutar una
+copia de desarrollo con `cargo run` usa otra ruta y no hereda ese permiso.
 
 Si el usuario que invocó `sudo` (`SUDO_USER`) tiene una copia antigua en
 `~/.local/bin/netlab-workstation` o `~/bin/netlab-workstation`, esa ruta suele ir

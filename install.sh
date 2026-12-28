@@ -5,8 +5,8 @@
 #   sudo ./install.sh
 #
 # Pregunta qué instalar:
-#   1. Solo el binario: copia el ejecutable, los plugins y un lanzador en el
-#      menú que ejecuta la aplicación en la sesión del usuario (sin servicio).
+#   1. Solo el binario: copia el ejecutable, los plugins, un lanzador en el
+#      menú y una regla sudoers acotada al usuario que invocó sudo para uplink.
 #   2. Servicio del sistema: crea el usuario `netlab`, su home de estado, el
 #      servicio systemd, el helper de uplink por sudoers y precarga los módulos
 #      de red. Además pregunta si el servicio debe arrancar con el sistema o
@@ -200,6 +200,36 @@ remove_user_command_copies() {
       rm -f -- "$cand"
     fi
   done
+}
+
+install_uplink_sudoers() {
+  local run_as_user="$1" passwd_user
+  if ! id "$run_as_user" >/dev/null 2>&1; then
+    echo "No existe el usuario '$run_as_user'; no se puede instalar la regla sudoers de uplink." >&2
+    return 1
+  fi
+  passwd_user="$(getent passwd "$run_as_user" | cut -d: -f1)"
+  if [[ -z "$passwd_user" || ! "$passwd_user" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*\$?$ ]]; then
+    echo "Nombre de usuario no válido para la regla sudoers de uplink." >&2
+    return 1
+  fi
+
+  install -d -m 0750 /etc/sudoers.d
+  local sudoers_tmp
+  sudoers_tmp="$(mktemp "/etc/sudoers.d/.$SERVICE.XXXXXX")"
+  TMP_FILES+=("$sudoers_tmp")
+  cat >"$sudoers_tmp" <<EOF
+# NetLab Workstation: helper de uplink (veth host<->lab y NAT opcional).
+$passwd_user ALL=(root) NOPASSWD: $BIN_DST uplink-helper *
+EOF
+  chmod 0440 "$sudoers_tmp"
+  if command -v visudo >/dev/null 2>&1; then
+    if ! visudo -cf "$sudoers_tmp" >/dev/null; then
+      echo "Regla sudoers inválida" >&2
+      return 1
+    fi
+  fi
+  mv -f -- "$sudoers_tmp" "$SUDOERS_FILE"
 }
 
 # Desinstalación: elimina todos los artefactos de ambos modos y conserva los
@@ -491,14 +521,22 @@ EOF
   chmod 0755 "$LAUNCHER_DST"
   install_icon_and_menu "$LAUNCHER_DST"
 
+  if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]] && id "$SUDO_USER" >/dev/null 2>&1; then
+    install_uplink_sudoers "$SUDO_USER"
+  fi
+
   echo
   echo "NetLab Workstation instalado (solo binario)."
   echo "  Binario:  $BIN_DST"
   echo "  Menú:     NetLab Workstation (Desarrollo e Internet)"
   echo "  Estado:   ~/.netlab-workstation"
   echo "  Plugins:  $PLUGINS_SYSTEM_DIR"
-  echo "  Nota:     sin servicio del sistema ni helper de uplink autorizado;"
-  echo "            el uplink L2/L3 requiere instalar en modo servicio."
+  if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]] && id "$SUDO_USER" >/dev/null 2>&1; then
+    echo "  Uplink:   helper autorizado para el usuario $SUDO_USER."
+  else
+    echo "  Aviso:    no se identificó un usuario normal que invocara sudo."
+    echo "            el uplink requiere reinstalar con: sudo ./install.sh"
+  fi
   echo
   echo "Desinstalar: sudo ./install.sh --uninstall"
   exit 0
@@ -543,25 +581,9 @@ if [[ -n "$ISO_SRC" ]]; then
 fi
 copy_plugins "$STATE_DIR/plugins" "$USER_NAME"
 
-# Uplink autorizado: el usuario netlab solo puede ejecutar el subcomando oculto
-# `uplink-helper` como root y sin contraseña. El helper valida el PID (debe ser
-# el supervisor de ese laboratorio), el id del lab y el nombre de la interfaz,
-# y se niega a ejecutarse sin root.
-install -d -m 0750 /etc/sudoers.d
-SUDOERS_TMP="$(mktemp /etc/sudoers.d/.$SERVICE.XXXXXX)"
-TMP_FILES+=("$SUDOERS_TMP")
-cat >"$SUDOERS_TMP" <<EOF
-# NetLab Workstation: helper de uplink (veth host<->lab y NAT opcional).
-$USER_NAME ALL=(root) NOPASSWD: $BIN_DST uplink-helper *
-EOF
-chmod 0440 "$SUDOERS_TMP"
-if command -v visudo >/dev/null 2>&1; then
-  if ! visudo -cf "$SUDOERS_TMP" >/dev/null; then
-    echo "Regla sudoers inválida" >&2
-    exit 1
-  fi
-fi
-mv -f -- "$SUDOERS_TMP" "$SUDOERS_FILE"
+# El helper solo está permitido para el usuario del servicio; valida que el
+# PID, el laboratorio y la interfaz correspondan a una petición válida.
+install_uplink_sudoers "$USER_NAME"
 
 # Nota: NoNewPrivileges se deja desactivado a propósito porque el helper de
 # uplink se invoca con `sudo -n` (setuid root); el resto de la operación sigue
