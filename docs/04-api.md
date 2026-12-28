@@ -1,22 +1,22 @@
 # API HTTP y WebSockets
 
-Base: `http://127.0.0.1:8787` (o el `--port` configurado). La UI y todos los
-clientes hablan con esta API.
+Base: `http://127.0.0.1:8787` (o el `--port` configurado). El frontend nativo
+y el MCP hablan con esta API.
 
 ## Autenticación, CSRF y cabeceras
 
-- **Token**: `<home>/session.token` (0600, 64 hex). Se inyecta en `index.html`
-  como `<meta name="netlab-token">`. Toda la API salvo `GET /api/health` exige
+- **Token**: `<home>/session.token` (0600, 64 hex). El frontend nativo y el MCP
+  lo leen del archivo. Toda la API salvo `GET /api/health` exige
   `x-netlab-token: <token>` o `?token=<token>` (descargas y WebSocket).
 - **Sesión**: caduca por inactividad (`NETLAB_IDLE_SECS`, 12 h por defecto).
   Al caducar, el backend rota el token y responde con error de sesión caducada;
-  la UI avisa y hay que recargar. Los `GET` pasivos no renuevan la sesión; los
+  los clientes releen el token del archivo. Los `GET` pasivos no renuevan la sesión; los
   `POST`/`PUT`/`DELETE` y la interacción en terminales sí (`auth.touch()`).
 - **CSRF**: se valida `Origin` / `Sec-Fetch-Site` (solo loopback y
   same-origin) en peticiones que modifican estado.
 - **Host**: se valida la cabecera `Host` (anti DNS-rebinding) contra loopback.
-- **Cabeceras de seguridad**: CSP estricta (`default-src 'self'`, sin scripts
-  inline), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
+- **Cabeceras de seguridad**: CSP estricta (`default-src 'self'`),
+  `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
   `Referrer-Policy: no-referrer`, `Cache-Control: no-store`.
 - **Errores**: validación → 400; recurso inexistente → 404; conflicto de estado
   (p. ej. VM en marcha o socket ausente) → 409. El cuerpo suele ser texto con
@@ -164,7 +164,7 @@ laboratorio existente. Los binarios/texto se reenvían tal cual.
 | `/ws/labs/{id}/shell` | Shell PTY dentro del netns del lab (`shell.sock`) | 404 si no existe el lab |
 | `/ws/labs/{id}/routers/{name}/shell` | Shell PTY dentro del netns de un router ligero | 400 parámetros, 409 si no está en ejecución |
 | `/ws/labs/{id}/vms/{name}/serial` | Consola serial interactiva de una VM (`term.sock`) | 400/404/409 |
-| `/ws/labs/{id}/vms/{name}/vnc` | Proxy VNC/RFB para el cliente nativo o noVNC legacy (`vnc.sock`) | 400/404/409 |
+| `/ws/labs/{id}/vms/{name}/vnc` | Proxy VNC/RFB para el cliente nativo (`vnc.sock`) | 400/404/409 |
 | `/ws/host/shell?confirm=host&token=…` | Shell del host fuera del netns | Exige `confirm=host` |
 
 El shell del host imprime un aviso de que se ejecuta fuera del netns y mata el

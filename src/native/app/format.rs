@@ -337,6 +337,19 @@ pub(in crate::native) fn fmt_datetime(ts: u64) -> String {
     }
 }
 
+/// Comando de montaje 9p listo para copiar en el invitado.
+pub(in crate::native) fn shared_mount_command(folder: &crate::protocol::SharedFolder) -> String {
+    let name = folder.name.trim();
+    let tag = crate::protocol::shared_mount_tag(name);
+    let mount = format!("/mnt/{name}");
+    let opts = if folder.read_only {
+        "trans=virtio,version=9p2000.L,ro"
+    } else {
+        "trans=virtio,version=9p2000.L"
+    };
+    format!("sudo mkdir -p {mount} && sudo mount -t 9p -o {opts} {tag} {mount}")
+}
+
 #[allow(dead_code)]
 pub(in crate::native) fn fmt_gps_time(ts: u64) -> String {
     fmt_datetime(ts)

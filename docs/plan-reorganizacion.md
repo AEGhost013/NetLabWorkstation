@@ -2,21 +2,17 @@
 
 Plan incremental para reducir el tamaño de los módulos monolíticos y mejorar la
 navegabilidad del código **sin cambiar comportamiento, contrato de la API,
-formato de `lab.json` ni la arquitectura de un único binario con assets
-embebidos**.
+formato de `lab.json` ni la arquitectura de un único binario**.
 
 > **Decisión de producto (frontend):** el **frontend nativo** `gui`
-> (`src/native/`, egui/eframe) es el cliente activo y el que se mantiene y
-> amplía. La **UI web embebida** (`assets/*.js`) queda en modo **legacy**:
-> congelada, sin refactor ni funcionalidades nuevas, disponible solo como
-> respaldo mientras el nativo alcanza la paridad.
+> (`src/native/`, egui/eframe) es la única interfaz y el foco de mantenimiento
+> y evolución del proyecto.
 
 ## Diagnóstico
 
 | Área | Volumen | Observación |
 |---|---|---|
 | Rust backend + nativo | ~17.500 líneas en 24 archivos | Un solo crate, un binario con subcomandos |
-| JS propio de la UI | ~4.200 líneas en 8 archivos | IIFE sobre `window.NL`, sin build |
 | Tests | ~37 unitarios + 12 E2E | Todos los E2E en un único `tests/integration.rs` (2.086 líneas) |
 | Docs | README 780 + 13 docs (~3.500) | Duplicación entre README, `roadmap.md`, `docs/` y reglas de agentes |
 
@@ -32,28 +28,22 @@ Puntos calientes:
 4. Duplicación: validadores de componentes en `server.rs`, `manager.rs` y
    `supervisor.rs`; dos clientes HTTP con token (`mcp.rs` y `native/api.rs`);
    `mcp.rs` con herramientas y despacho en bloques de ~400 líneas.
-5. Frontend web (**legacy**): `app.js` concentra orquestación, `bindTopology()` y
-   `runAction()`; `views.js` y `logical.js` mezclan vistas y modales. No se
-   refactoriza: solo se toca ante fallos críticos de seguridad o bloqueantes.
-6. Frontend nativo (**cliente principal**): `app.rs`, `dialogs.rs` y `views.rs`
+5. Frontend nativo (**única interfaz**): `app.rs`, `dialogs.rs` y `views.rs`
    son monolitos por área; es el objetivo de mantenimiento y evolución.
-7. Tests: `tests/integration.rs` mezcla helpers y 12 escenarios largos.
-8. Docs: `roadmap.md` y `docs/12-roadmap.md` divergen; README asume detalles
+6. Tests: `tests/integration.rs` mezcla helpers y 12 escenarios largos.
+7. Docs: `roadmap.md` y `docs/12-roadmap.md` divergen; README asume detalles
    que ya están en `docs/`.
-9. Higiene: mantener las claves SSH (`github`, `github.pub`) fuera del control
+8. Higiene: mantener las claves SSH (`github`, `github.pub`) fuera del control
    de versiones; nunca commitear la clave privada.
 
 ## Restricciones
 
 - Cero cambios de comportamiento, API REST, formato de `lab.json`, nombres de
   sockets o contrato con el supervisor/frontend nativo.
-- No tocar `assets/vendor/`, `assets/novnc/` ni introducir crates, Node ni
-  pasos de build.
-- No crear un workspace de Cargo: el binario único con assets embebidos es una
-  decisión deliberada.
+- No introducir crates, Node, pasos de build ni interfaz web.
+- No crear un workspace de Cargo: el binario único es una decisión deliberada.
 - Cada fase en su rama y PR, con `cargo fmt --check`,
-  `cargo clippy --all-targets -- -D warnings`, `cargo test`,
-  `node --check` y `bash -n` verdes.
+  `cargo clippy --all-targets -- -D warnings`, `cargo test` y `bash -n` verdes.
 
 ## Fases
 
@@ -109,10 +99,10 @@ src/
 - Separar en `logical.rs` los cálculos puros de los efectos de red/nsenter.
 - Añadir tests unitarios para funciones puras y validadores compartidos.
 
-### Fase 3 — Frontend nativo (cliente principal)
+### Fase 3 — Frontend nativo (única interfaz)
 
-Objetivo: mantener y evolucionar `src/native/` como cliente de referencia sin
-depender de la UI web legacy.
+Objetivo: mantener y evolucionar `src/native/` como única interfaz del
+proyecto.
 
 - `app.rs`: separar estado/`Msg`/canal de polling del bucle `eframe::App`
   (`app/mod.rs` + submódulos por área).
@@ -121,36 +111,25 @@ depender de la UI web legacy.
 - `dialogs.rs`: un archivo por diálogo o familia de diálogos.
 - Mantener `api.rs` como reexportación fina de `crate::client` y no duplicar
   lógica de red, auth ni validaciones en el cliente.
-- Priorizar la paridad funcional con la UI web legacy: VNC/noVNC embebido,
-  vista «Bajo el capó», subida de ISOs/discos y emulador de terminal completo.
+- Completar la paridad funcional: VNC nativo, vista «Bajo el capó», subida de
+  ISOs/discos y emulador de terminal.
 - Añadir pruebas propias del cliente nativo (lógica pura de estado/formato de
   respuestas y, si es viable, pruebas de integración del subcomando `gui`).
 
-### Fase 4 — Frontend web legacy (congelado)
+### Fase 4 — Interfaz nativa única
 
-- **No refactorizar** `assets/*.js` ni las tareas antiguas de dividir `app.js`,
-  `views.js` o `logical.js`.
-- No añadir funcionalidades nuevas a la UI web; toda mejora funcional va al
-  frontend nativo.
-- Solo aceptar correcciones críticas de seguridad, compatibilidad con el
-  contrato de la API existente o fallos bloqueantes mientras el nativo no haya
-  alcanzado la paridad.
-- Mantener intactos el orden de `<script>` en `index.html`, el patrón IIFE/
-  `window.NL`, la CSP y los assets vendorizados (`assets/vendor/`,
-  `assets/novnc/`).
-- Documentar su condición de legacy en `AGENTS.md`, `README.md`,
-  `docs/01-arquitectura.md` y `docs/07-frontend.md`. La retirada definitiva se
-  decidirá cuando el frontend nativo cubra la paridad funcional.
+- No existe una segunda interfaz web: toda mejora funcional y de presentación
+  va al frontend nativo (`src/native/`).
+- El backend sirve únicamente la API REST/WebSocket local.
 
 ### Fase 5 — Tests y documentación
 
 - `tests/integration.rs` → `tests/common/mod.rs` + `tests/<dominio>.rs`.
 - Reorganizar README y mover detalle a `docs/`; reflejar el frontend nativo
-  como cliente principal y la UI web como legacy.
+  como única interfaz.
 - Actualizar `docs/01-arquitectura.md` y `AGENTS.md` con el nuevo árbol y la
   política de mantenimiento del frontend nativo.
-- Mantener `node --check` solo como comprobación de no-regresión de la UI web
-  legacy; las pruebas nuevas de interfaz se orientan al frontend nativo.
+- Todas las pruebas nuevas de interfaz se orientan al frontend nativo.
 
 ## Orden y entregables
 
@@ -163,7 +142,7 @@ depender de la UI web legacy.
 | 5 | Frontend nativo: modularización (`app/views/dialogs`) | Bajo/medio | Hecho (`refactor/native-frontend-modular`) |
 | 6 | Paridad nativa: VNC, «Bajo el capó», ISOs/discos, terminal | Medio | Hecho (misma rama) |
 | 7 | Tests + docs (enfoque nativo; web solo no-regresión) | Bajo | Hecho (`refactor/tests-docs`) |
-| — | Frontend web legacy: sin PR de refactor | — | Congelado |
+| 8 | Interfaz nativa única y versión 1.2 | Bajo | Hecho |
 
 Cada PR debe compilar y pasar la batería completa. Si un movimiento exige
 cambiar lógica, se parte en un PR aparte para que el diff siga siendo
@@ -176,11 +155,8 @@ revisable.
   temporales.
 - No trocear en crates, no introducir traits/abstracciones nuevas ni
   reescribir la lógica de cables/netns. El objetivo es navegabilidad.
-- Los cambios en el frontend embebido requieren reiniciar el backend; los tests
-  E2E cubren API y red, no la UI. Cualquier cambio en la UI web legacy debe ser
-  mínimo y justificado (seguridad/compatibilidad/bloqueo).
-- El frontend nativo es el cliente mantenido: no debe quedar bloqueado por la
-  deuda técnica de la UI web legacy ni por un refactor de sus IIFE.
+- Los cambios en el frontend nativo requieren recompilar el binario y reiniciar
+  la instancia; los tests E2E cubren API y red, no la UI.
 - Partir de una rama `refactor/...`; las claves SSH no forman parte del repo.
 - `server.rs`, `manager.rs` y `plugins.rs` permanecen como módulos únicos
   cohesivos por decisión de esta iteración: no son una división pendiente.

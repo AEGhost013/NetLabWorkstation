@@ -18,11 +18,11 @@ Estación de trabajo para prácticas de redes con:
 | Comunicación | Backend ⇄ supervisor por socket Unix con JSON por línea |
 | Red | `ip` (netlink), `sysfs` remontado para no filtrar nombres del host |
 | Hipervisor | `qemu-system-x86_64` con `-accel kvm:tcg`, tap por NIC, serial multiplexado, QMP y VNC por sockets Unix |
-| Frontend | Un binario: cliente nativo principal egui/eframe (`gui`) y UI web legacy congelada con assets embebidos (`rust-embed`, xterm.js/noVNC vendorizados) |
+| Frontend | Un único binario con frontend nativo de escritorio egui/eframe (`gui`); sin interfaz web |
 | Persistencia | `lab.json` por lab con restauración al arrancar + discos, ajustes, ISOs recientes y snapshots de topología en `<home>` |
 | Privilegios | Root solo en instalación y helper de uplink (`sudo -n` acotado por sudoers) |
 | Auth | Loopback + token rotativo, CSRF, CSP estricta, idle-expiry |
-| Consolas | Terminal nativo VT/ANSI y VNC/RFB sobre PTY/WebSocket; en la UI web legacy, paneles flotantes con xterm.js/noVNC |
+| Consolas | Terminal nativo VT/ANSI y VNC/RFB sobre PTY/WebSocket en ventanas nativas |
 | Plugins | Directorios locales con `plugin.json` + ejecutable; sin shell, timeout/cancelación por grupo, nunca desde la red |
 | Contenedores | Podman rootless **no incluido** (Fase 3 «si se aprueba», no aprobado) |
 
@@ -30,7 +30,7 @@ Estación de trabajo para prácticas de redes con:
 
 ### Fase 0 — MVP (implementado; pendiente probar el instalador en una instalación real)
 
-- Backend Axum con API REST y assets embebidos.
+- Backend Axum con API REST y WebSockets.
 - Supervisor por laboratorio (`unshare -Urnm`, sysfs fresco, `lo`).
 - Bridge por defecto `lab0`, creación de bridges, veth y VLAN 802.1Q.
 - VMs KVM: alta por ISO, disco qcow2, arranque/parada, tap al bridge.
@@ -57,7 +57,7 @@ Pendiente (extras):
 ### Fase 2 — Uplink, terminal y seguridad (implementada)
 
 - Uplink autorizado con helper root y sudoers, NAT opcional.
-- Terminal del lab y del host en paneles flotantes con confirmación.
+- Terminal del lab y del host con confirmación explícita.
 - Token de sesión rotativo, CSRF, CSP, validación de entrada.
 
 ### Fase 3 — Laboratorio avanzado (implementada; contenedores no aprobados)
@@ -85,8 +85,8 @@ Pendiente (extras):
 
 ### Fase 3.4 — Mejora de la interfaz (implementada)
 
-- Responsive, cajón lateral, accesibilidad de modales, foco visible,
-  `prefers-reduced-motion`.
+- Accesibilidad de modales, foco visible y navegación por teclado en el
+  frontend nativo.
 
 ### Fase 3.5 — Servidor MCP para agentes de IA (implementada)
 
@@ -107,7 +107,6 @@ Pendiente (extras):
 - Vistas nativas para labs, topología lógica interactiva, «Bajo el capó», VMs/snapshots,
   red L2, terminales WebSocket con emulador VT/ANSI, pantalla VNC nativa (RFB), subida de
   ISOs y discos, auditoría, plugins y ajustes/preflight.
-- La UI web embebida queda como legacy congelada de respaldo.
 
 ### Fase 3.8 — Reorganización modular, tests y documentación (implementada)
 
@@ -118,7 +117,7 @@ Pendiente (extras):
 - Tests de integración divididos en `tests/common/mod.rs` y archivos por dominio
   (`auth`, `topology`, `vms`, `uplink`, `plugins`, `mcp`).
 - README reorganizado como guía rápida con el detalle en `docs/`; documentación e
-  instrucciones de agentes alineadas con el frontend nativo principal y la UI web legacy.
+  instrucciones de agentes alineadas con el frontend nativo.
 - Plan detallado: `docs/plan-reorganizacion.md`.
 
 ## No objetivos
@@ -145,14 +144,10 @@ Pendiente (extras):
 - Instalador validado en sintaxis pero no probado en instalación real como root
   en esta máquina; el uplink requiere la regla sudoers.
 - ISO sin consola serial → usar VNC.
-- Posiciones de paneles flotantes en `localStorage`; posiciones de nodos en el
-  servidor.
-- El frontend nativo es el cliente activo y mantenido con paridad funcional (VNC,
-  «Bajo el capó», ISOs/discos y terminal VT/ANSI). La UI web embebida queda como
-  **legacy congelada** (solo seguridad, compatibilidad o fallos bloqueantes) y sigue
-  disponible como respaldo contra el mismo backend. Sus límites: emulador de terminal
-  mínimo sin scrollback completo/bracketed paste y VNC `Raw` sin compresión ni
-  portapapeles bidireccional.
+- Posiciones de nodos y layout de ventanas nativas en el servidor/estado local.
+- El frontend nativo es la única interfaz (VNC, «Bajo el capó», ISOs/discos y
+  terminal VT/ANSI). Sus límites: emulador de terminal mínimo sin scrollback
+  completo/bracketed paste y VNC `Raw` sin compresión ni portapapeles bidireccional.
 - Jobs de plugins en memoria, salida truncada a 64 KiB por flujo, no
   persistentes; la captura de prueba queda como `.pcap` en el lab.
 - «Abrir en Wireshark» requiere sesión gráfica en el backend; el servicio

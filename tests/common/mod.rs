@@ -2,7 +2,7 @@
 //!
 //! Cada test arranca el binario real con un `NETLAB_HOME` temporal y un puerto
 //! libre, habla HTTP crudo por `TcpStream` y usa el token de sesión del archivo
-//! `<home>/session.token`, igual que la UI. No requieren root; si el entorno no
+//! `<home>/session.token`, igual que el frontend nativo. No requieren root; si el entorno no
 //! permite `unshare -Urnm` los tests que necesitan laboratorio se omiten.
 //!
 //! Cada archivo `tests/<dominio>.rs` es una crate de pruebas independiente que
@@ -55,7 +55,7 @@ impl Server {
         // El token rota en cada arranque; evita leer el de la instancia anterior.
         let _ = std::fs::remove_file(home.join("session.token"));
         let mut cmd = Command::new(BIN);
-        cmd.args(["serve", "--port", &port.to_string(), "--no-open"])
+        cmd.args(["serve", "--port", &port.to_string()])
             .env("NETLAB_HOME", &home)
             .env("NETLAB_IDLE_SECS", "3600")
             .env("RUST_LOG", "warn");

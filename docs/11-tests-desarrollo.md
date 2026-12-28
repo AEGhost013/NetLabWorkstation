@@ -6,21 +6,17 @@
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-for f in assets/*.js; do node --check "$f"; done
 bash -n install.sh plugins/wireshark/run
 ```
 
-Y para actualizar el binario con assets embebidos:
+Y para actualizar el binario de release:
 
 ```bash
 cargo build --release
 ```
 
-El frontend activo y mantenido es el **nativo** (`src/native/`, egui/eframe);
-sus pruebas unitarias viven en `#[cfg(test)]` dentro de sus módulos. La **UI web**
-(`assets/*.js`) es legacy y está congelada: `node --check` se mantiene solo como
-comprobación de no-regresión de sintaxis, no como objetivo de refactor o de
-pruebas nuevas de interfaz.
+La interfaz es el **frontend nativo** (`src/native/`, egui/eframe); sus pruebas
+unitarias viven en `#[cfg(test)]` dentro de sus módulos.
 
 ## Tests unitarios
 
@@ -57,7 +53,7 @@ Cada archivo de dominio es una crate de pruebas independiente que declara
 
 | Archivo | Cobertura principal |
 |---|---|
-| `tests/auth.rs` | Autenticación, token, CSRF, cabeceras de seguridad y rutas de la UI web |
+| `tests/auth.rs` | Autenticación, token, CSRF, cabeceras de seguridad y rutas de la API |
 | `tests/topology.rs` | Ciclo de vida L2 (bridges, veth, VLAN, multi-NIC), autoguardado/restauración en `lab.json` v2 y topología lógica con routers netns, cables y layout |
 | `tests/vms.rs` | VM real QEMU/KVM, cloud-init Alpine sin red, borrado de VM/nodo sin restos, consola serial, snapshots en caliente/frío y backup/restauración de disco |
 | `tests/uplink.rs` | Fallo limpio del uplink sin autorización/regla sudoers |
@@ -68,7 +64,7 @@ Los tests de integración arrancan el **binario real**
 (`CARGO_BIN_EXE_netlab-workstation`) con:
 - `NETLAB_HOME` temporal (`netlab-it-<pid>-<tag>`),
 - puerto TCP libre,
-- `serve --port <p> --no-open`,
+- `serve --port <p>`,
 - `NETLAB_IDLE_SECS=3600`, `RUST_LOG=warn`.
 
 Hablan HTTP crudo por `TcpStream` (método, ruta, token, cuerpo, cabeceras) y
@@ -116,25 +112,16 @@ Variables útiles en tests:
 
 ### Frontend
 
-- El **frontend nativo** (`src/native/`, egui/eframe) es el cliente activo y el
-  foco de mantenimiento; añade mejoras funcionales y pruebas ahí.
-- La **UI web** (`assets/*.js`) es **legacy y está congelada**: no refactorizar
-  su estructura ni añadir funcionalidades. Solo tocar por seguridad,
-  compatibilidad con la API existente o fallos bloqueantes.
-- Cada archivo web es un IIFE en modo estricto que amplía `window.NL`; no añadas
-  frameworks ni pasos de compilación.
-- Todo dato dinámico de la UI web debe pasar por `NL.esc()` antes de insertarse
-  como HTML, y las URLs por `encodeURIComponent`/`NL.enc`; la API se llama con
-  `NL.api` y los WebSockets con `NL.wsUrl`.
+- El **frontend nativo** (`src/native/`, egui/eframe) es la única interfaz;
+  añade mejoras funcionales y pruebas ahí.
+- La red y el estado se manejan en `client.rs`/`api.rs` y los hilos de tareas;
+  no hagas HTTP bloqueante en las vistas ni dupliques validadores.
 - Mantén la UI, los textos, los comentarios y los mensajes de error en español.
-- No edites `assets/vendor/` ni `assets/novnc/` salvo que actualices la versión
-  vendorizada de forma deliberada y lo documentes.
 
 ### Shell / instalador
 
 - `install.sh` y `plugins/wireshark/run` con sintaxis Bash válida (`bash -n`).
-- Indentación de 2 espacios en JS/HTML/CSS/JSON/shell y 4 en Rust
-  (`.editorconfig`).
+- Indentación de 2 espacios en JSON/shell y 4 en Rust (`.editorconfig`).
 
 ## Git y estilo
 
@@ -160,7 +147,6 @@ Mantener actualizados los documentos afectados por un cambio:
 ## Licencia
 
 Proyecto open source bajo **AGPL-3.0-or-later** (ver `LICENSE` y `Cargo.toml`).
-No cambiar la licencia ni añadir dependencias incompatibles; los avisos de
-`assets/vendor/` y `assets/novnc/` se conservan. Cualquier contribución
-aceptada se entiende licenciada bajo los mismos términos salvo pacto escrito
-con el titular.
+No cambiar la licencia ni añadir dependencias incompatibles. Cualquier
+contribución aceptada se entiende licenciada bajo los mismos términos salvo
+pacto escrito con el titular.

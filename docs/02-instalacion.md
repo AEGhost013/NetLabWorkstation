@@ -51,7 +51,7 @@ El estado debe aislarse con `NETLAB_HOME` temporal para no tocar datos reales:
 # Comprobar el entorno sin modificar el sistema
 cargo run --release -- preflight
 
-# Compilar el binario de release (backend, GUI nativa y assets embebidos)
+# Compilar el binario de release (backend y GUI nativa)
 cargo build --release
 
 # Ejecutar el frontend nativo con backend embebido y estado aislado
@@ -60,25 +60,21 @@ NETLAB_HOME=/tmp/opencode/netlab-dev ./target/release/netlab-workstation gui --p
 # Equivalente en un solo paso (recompila si hay cambios)
 NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- gui --port 8787
 
-# Backend + UI web legacy en desarrollo con estado aislado
+# Backend/API local en desarrollo con estado aislado (sin interfaz gráfica)
 NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- serve --port 8787
 ```
 
-Tras editar `src/native/` o `assets/` hay que recompilar y reiniciar el binario
-en ejecución; una copia instalada en `/usr/local/bin/netlab-workstation` no se
+Tras editar `src/native/` hay que recompilar y reiniciar el binario en
+ejecución; una copia instalada en `/usr/local/bin/netlab-workstation` no se
 actualiza hasta volver a ejecutar `sudo ./install.sh`.
 
-La UI web legacy queda en `http://127.0.0.1:8787`; `serve` inyecta el token en
-`index.html` y, salvo `--no-open`, intenta abrir el navegador con `xdg-open`
-tras ~450 ms (mejor esfuerzo). El cliente principal es el frontend nativo:
+`serve` expone solo la API REST/WebSocket en `http://127.0.0.1:8787` (la usan
+el frontend nativo y el MCP). La interfaz de usuario es siempre el frontend
+nativo:
 
 ```bash
 NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- gui --port 8787
 ```
-
-> El frontend nativo se recompila con el binario (`src/native/`). La UI web
-> legacy no tiene build de JS; si se edita `assets/*.js` por seguridad o
-> compatibilidad, hay que recompilar el binario y reiniciar el backend.
 
 ## Instalación con `install.sh`
 
@@ -106,12 +102,12 @@ muestra la ayuda y las variables; las opciones desconocidas fallan con código 2
      systemd en ejecución.
 2. **Cuándo iniciar el servicio** (solo en modo servicio):
    - **Al arrancar el sistema** (por defecto): se habilita con systemd; el
-     lanzador del menú comprueba que el puerto responda y abre el navegador,
-     avisando si el servicio no está activo.
+     lanzador del menú comprueba que el puerto responda y abre el frontend
+     nativo, avisando si el servicio no está activo.
    - **Al hacer clic en la aplicación del menú**: no se habilita al arranque;
      el lanzador del menú hace `systemctl start`, espera a que el puerto
-     responda y abre el navegador; si falla muestra el error y sugiere revisar
-     el journal. Se instala la regla polkit
+     responda y abre el frontend nativo; si falla muestra el error y sugiere
+     revisar el journal. Se instala la regla polkit
      `/etc/polkit-1/rules.d/50-netlab-workstation.rules`, que permite a usuarios
      locales activos iniciar/detener únicamente `netlab-workstation.service`
      sin contraseña.
@@ -200,7 +196,7 @@ elimina solo si lo creó el instalador (marca
 
 ## Primer uso
 
-1. Abrir `http://127.0.0.1:8787`.
+1. Abrir NetLab Workstation desde el menú o ejecutar `netlab-workstation gui`.
 2. Crear un laboratorio (levanta supervisor + bridge `lab0`).
 3. Crear VMs con plantillas o parámetros propios, conectar NICs a bridges.
 4. Arrancar VMs y abrir consola serial o VNC desde paneles flotantes.

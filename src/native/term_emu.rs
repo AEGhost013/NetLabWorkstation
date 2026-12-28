@@ -4,7 +4,7 @@
 //! fondo y negrita; interpreta secuencias CSI (cursor, borrado, SGR 16/256/true
 //! color, pantalla alternativa, región de scroll) y controles básicos. La
 //! salida se decodifica como UTF-8 incremental aunque llegue troceada por el
-//! WebSocket. No sustituye a xterm.js (no implementa todos los modos), pero
+//! WebSocket. Es deliberadamente mínimo (no implementa todos los modos), pero
 //! cubre shells, editores de texto y `top`/`htop` básicos en 256 colores.
 
 use eframe::egui::Color32;

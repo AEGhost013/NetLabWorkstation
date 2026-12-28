@@ -1,9 +1,9 @@
 //! Frontend nativo alternativo de NetLab Workstation (egui/eframe).
 //!
 //! `netlab-workstation gui` abre una ventana de escritorio que habla con la
-//! misma API local que la UI web. Por defecto arranca un backend Axum embebido
-//! en el mismo proceso (salvo que ya haya uno sano en el puerto indicado, en
-//! cuyo caso se conecta a él); con `--connect-only` exige un `serve` previo.
+//! API local. Por defecto arranca un backend Axum embebido en el mismo proceso
+//! (salvo que ya haya uno sano en el puerto indicado, en cuyo caso se conecta a
+//! él); con `--connect-only` exige un `serve` previo.
 //! Al cerrar la ventana se apaga de forma ordenada el backend embebido.
 
 mod api;

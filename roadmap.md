@@ -9,7 +9,7 @@
 Una estación de trabajo para prácticas de redes con VMs KVM, topología visual en vivo,
 L2 real (bridges, veth, VLAN 802.1Q, taps) y terminal dentro del laboratorio.
 
-- **Stack:** Rust + Axum y frontend nativo egui/eframe en el mismo binario; UI web HTML/CSS/JS legacy embebida con `rust-embed`.
+- **Stack:** Rust + Axum y frontend nativo egui/eframe en el mismo binario.
 - **Puerto:** `127.0.0.1:8787`.
 - **Estado:** `~/.netlab-workstation` (en producción: `/home/netlab/.netlab-workstation`).
 - **Aislamiento:** `unshare -Urnm` por laboratorio; supervisor propio por lab.
@@ -24,11 +24,11 @@ L2 real (bridges, veth, VLAN 802.1Q, taps) y terminal dentro del laboratorio.
 | Comunicación | Backend ⇄ supervisor por socket Unix con JSON por línea |
 | Interfaz de red | `ip` (netlink), `sysfs` remontado para no filtrar nombres del host |
 | Hipervisor | `qemu-system-x86_64` con `-accel kvm:tcg`, un tap por NIC, serial multiplexado, QMP y VNC sobre sockets Unix |
-| Frontend | Un solo binario: cliente nativo principal egui/eframe (`gui`) y UI web legacy congelada con assets embebidos (`rust-embed`, xterm.js y noVNC vendorizados) como respaldo; topología con nodos arrastrables y posición persistida en el servidor (`lab.json`) |
+| Frontend | Un solo binario con frontend nativo de escritorio egui/eframe (`gui`); topología con nodos arrastrables y posición persistida en el servidor (`lab.json`) |
 | Persistencia | Autoguardado por defecto de cada laboratorio en `labs/<id>/lab.json` y restauración al arrancar + discos qcow2, ajustes, ISOs recientes e instantáneas de topología en `~/.netlab-workstation` |
 | Privilegios | Root solo en instalación y en el helper de uplink (`sudo -n` acotado por sudoers) |
-| Auth | Bind localhost + token de sesión rotativo, CSRF, CSP estricta y caducidad por inactividad |
-| Consolas | Terminal nativo VT/ANSI y pantalla VNC/RFB sobre PTY/WebSocket; en la UI web legacy, paneles flotantes con xterm.js/noVNC |
+| Auth | Bind localhost + token de sesión rotativo, CSRF, cabeceras de seguridad y caducidad por inactividad |
+| Consolas | Terminal nativo VT/ANSI y pantalla VNC/RFB sobre PTY/WebSocket en ventanas nativas |
 | Plugins | Directorios locales con `plugin.json` + ejecutable; el backend los lanza sin shell con contexto JSON/env, captura salida, impone timeout/cancelación por grupo de procesos y los expone por API y vista propia; nunca se descargan de la red |
 | Contenedores | Podman rootless **no incluido** (Fase 3 «si se aprueba»; no aprobado) |
 
@@ -37,7 +37,7 @@ L2 real (bridges, veth, VLAN 802.1Q, taps) y terminal dentro del laboratorio.
 Objetivo: crear labs aislados, conectar VMs entre sí y ver los nodos.
 
 - [x] Roadmap y estructura del proyecto
-- [x] Backend Axum con API REST y assets embebidos
+- [x] Backend Axum con API REST y WebSockets
 - [x] Supervisor por laboratorio (`unshare -Urnm`, sysfs fresco, `lo`)
 - [x] Bridge por defecto `lab0` y creación de bridges
 - [x] Veth y VLAN 802.1Q dentro del lab
@@ -87,8 +87,8 @@ Criterios de aceptación del MVP:
 - [x] Regla sudoers `NOPASSWD` limitada a `uplink-helper *` (instalada por `install.sh`).
 - [x] Terminal PTY interactiva del lab (`/ws/labs/{id}/shell`) y del host
       (`/ws/host/shell?confirm=host`, con casilla + confirmación en la UI).
-- [x] Token de sesión por arranque en `<home>/session.token` (0600), inyectado en
-      `index.html`; CSRF (`Origin`/`Sec-Fetch-Site`), CSP estricta sin inline,
+- [x] Token de sesión por arranque en `<home>/session.token` (0600), leído por el
+      frontend nativo y el MCP; CSRF (`Origin`/`Sec-Fetch-Site`), CSP estricta,
       `X-Frame-Options`, `nosniff`, `no-store`; caducidad por inactividad con rotación de token.
 - [x] Hardening systemd (`ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp`,
       `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`,
@@ -106,8 +106,8 @@ Criterios de aceptación del MVP:
 
 - [x] Múltiples NICs por VM (hasta 8) con bridge y MAC configurables; mover NICs entre
       bridges desde el inspector; un tap por NIC.
-- [x] VNC/noVNC: QEMU expone `-vnc unix:<vm>/vnc.sock`, proxy WebSocket del backend y
-      cliente noVNC embebido en un panel flotante (ver Fase 3.1).
+- [x] VNC: QEMU expone `-vnc unix:<vm>/vnc.sock` y el backend lo proxa por WebSocket
+      para el cliente VNC nativo.
 - [x] Cloud-init NoCloud (seed `cidata` con `xorriso`) y plantillas de VM (PC mínimo,
       doble NIC, servidor cloud-init).
 - [x] Instantáneas de VM: en caliente vía QMP→HMP (`savevm`/`loadvm`/`delvm`) y en frío
@@ -180,7 +180,7 @@ Criterios de aceptación del MVP:
       `core.eol=lf`, `merge.conflictStyle=zdiff3`, `diff.algorithm=histogram`,
       `rerere.enabled=true`, `pull.rebase=true`; `.gitattributes`, `.editorconfig` y
       `.gitignore` (sin `target/`, estado local, capturas ni logs).
-- [x] README con flujo de calidad (fmt/clippy/tests/`node --check`/`bash -n`),
+- [x] README con flujo de calidad (fmt/clippy/tests/`bash -n`),
       convenciones y guía breve para crear plugins.
 
 ## Fase 3.4 — Mejora de la interfaz (implementada)
@@ -262,14 +262,12 @@ Criterios de aceptación del MVP:
 - [x] Vistas nativas: labs, topología lógica interactiva (arrastre, cableado, inspector,
       router netns), VMs/snapshots, red L2, terminales WebSocket (lab/host/routers/serial),
       auditoría, plugins y ajustes/preflight; confirmaciones en acciones destructivas.
-- [x] Paridad funcional con la UI web legacy: VNC nativo RFB 3.8 sobre el WebSocket de
-      QEMU (sustituye a noVNC), vista «Bajo el capó» con disposición automática y layout
-      `hood` en servidor, subida en streaming de ISOs y discos/descarga atómica, y
-      emulador de terminal VT/ANSI mínimo con teclado interactivo (`TERM=xterm-256color`).
+- [x] VNC nativo RFB 3.8 sobre el WebSocket de QEMU, vista «Bajo el capó» con
+      disposición automática y layout `hood` en servidor, subida en streaming de ISOs y
+      discos/descarga atómica, y emulador de terminal VT/ANSI mínimo con teclado
+      interactivo (`TERM=xterm-256color`).
 - [x] Modularización del frontend nativo: `app/`, `views/` y `dialogs/` por archivo, con
       `api.rs` como reexportación fina de `crate::client` y pruebas unitarias propias.
-- [x] La UI web embebida (`assets/*.js`) queda **legacy congelada**: solo seguridad,
-      compatibilidad con la API o fallos bloqueantes; no recibe nuevas funcionalidades.
 
 ## Fase 3.8 — Reorganización modular, tests y documentación (implementada)
 
@@ -280,19 +278,19 @@ Plan incremental en `docs/plan-reorganizacion.md`, sin cambios de comportamiento
 - [x] Validadores compartidos (`src/validate.rs`), cliente HTTP único (`src/client.rs`),
       MCP dividido por dominios (`src/mcp/tools/`) y cálculos puros separados
       (`src/supervisor/logical_model.rs`).
-- [x] Frontend nativo modularizado y con paridad funcional (fase 3.7).
+- [x] Frontend nativo modularizado y única interfaz del proyecto (fase 3.7).
 - [x] Tests de integración divididos en `tests/common/mod.rs` + un archivo por dominio
       (`auth`, `topology`, `vms`, `uplink`, `plugins`, `mcp`), con pruebas unitarias del
       frontend nativo.
 - [x] Documentación reorganizada: README como guía rápida, detalle por subsistema en
       `docs/`, e instrucciones de agentes (`AGENTS.md`, `CLAUDE.md`, Cursor y Copilot)
-      alineadas con el frontend nativo principal y la UI web legacy.
+      alineadas con el frontend nativo.
 
 ## No objetivos
 
 - Tocar `wlan0`, `br0` o las VMs del host.
 - Usar el daemon de Docker o libvirt del sistema.
-- Depender de internet para la UI (assets y fuentes del sistema).
+- Depender de internet para la UI (fuentes del sistema).
 - Exponer la API fuera de `127.0.0.1`.
 
 ## Riesgos conocidos

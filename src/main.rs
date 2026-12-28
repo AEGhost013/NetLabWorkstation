@@ -3,7 +3,7 @@
 //!
 //! Un único binario cumple varios roles:
 //! - `gui` (por defecto): frontend nativo de escritorio con backend embebido.
-//! - `serve`: backend Axum en `127.0.0.1` que sirve la UI embebida y la API.
+//! - `serve`: backend Axum en `127.0.0.1` que expone la API REST/WebSocket.
 //! - `preflight`: comprueba namespaces, KVM, QEMU y módulos del kernel.
 //! - `mcp`: servidor MCP por stdio que expone herramientas a agentes de IA y
 //!   las traduce a la API local del backend en marcha.
@@ -11,10 +11,9 @@
 //!   `unshare -Urnm` que administra bridges, veth, VLAN, taps, QEMU y serial.
 //! - `uplink-helper` (interno, root vía sudo): crea el uplink autorizado y su NAT.
 //!
-//! La UI (HTML/CSS/JS) se incrusta en el binario con `rust-embed`; no hay
-//! servidor de assets ni runtime de Node en ejecución.
+//! El frontend nativo (egui/eframe) y el backend se compilan en el mismo
+//! binario; no hay runtime de Node ni assets web en ejecución.
 
-mod assets;
 mod auth;
 mod client;
 mod manager;
@@ -58,14 +57,11 @@ struct Cli {
 /// Subcomandos; sin subcomando se abre `gui` en el puerto 8787.
 #[derive(Subcommand)]
 enum Command {
-    /// Arranca la interfaz web en 127.0.0.1
+    /// Arranca el backend/API local en 127.0.0.1 (sin interfaz gráfica)
     Serve {
         /// Puerto TCP en loopback (por defecto 8787).
         #[arg(long, default_value_t = 8787)]
         port: u16,
-        /// No intentar abrir el navegador
-        #[arg(long)]
-        no_open: bool,
     },
     /// Comprueba namespaces, KVM, QEMU y módulos del kernel
     Preflight,
@@ -131,7 +127,7 @@ async fn main() -> anyhow::Result<()> {
     let home = resolve_home(cli.home);
 
     match cli.command.unwrap_or_else(default_command) {
-        Command::Serve { port, no_open } => {
+        Command::Serve { port } => {
             init_tracing();
             let manager = Arc::new(LabManager::new(home.clone())?);
             manager.restore_saved().await;
@@ -140,9 +136,6 @@ async fn main() -> anyhow::Result<()> {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(12 * 3600);
             let auth = Arc::new(Auth::new(&home, Duration::from_secs(idle_secs))?);
-            if !no_open {
-                open_browser_later(port);
-            }
             crate::client::ApiClient::write_backend_port(&home, port);
             let result = server::run(Arc::clone(&manager), auth, port).await;
             manager.shutdown_all().await;
@@ -216,21 +209,6 @@ fn resolve_home(explicit: Option<PathBuf>) -> PathBuf {
     }
     let home = std::env::var_os("HOME").unwrap_or_default();
     PathBuf::from(home).join(".netlab-workstation")
-}
-
-/// Abre `http://127.0.0.1:<puerto>` en el navegador tras un breve retardo,
-/// cuando el servidor ya debería estar escuchando. Es un mejor esfuerzo: si
-/// `xdg-open` no existe o falla, la app sigue funcionando.
-fn open_browser_later(port: u16) {
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(450));
-        let url = format!("http://127.0.0.1:{port}");
-        let _ = std::process::Command::new("xdg-open")
-            .arg(url)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-    });
 }
 
 #[cfg(test)]

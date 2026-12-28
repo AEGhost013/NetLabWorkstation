@@ -1,4 +1,4 @@
-//! Autenticación, token, CSRF, cabeceras de seguridad y rutas de UI.
+//! Autenticación, token, CSRF, cabeceras de seguridad y rutas de la API.
 
 mod common;
 use common::*;
@@ -107,14 +107,11 @@ fn auth_and_security_headers() {
         .unwrap();
     assert_eq!(status, 403);
 
-    // La página inyecta el token de sesión y cabeceras de seguridad.
-    let (status, headers, body) = server.request("GET", "/", None, None, &[]).unwrap();
+    // La API solo sirve endpoints JSON y cabeceras de seguridad.
+    let (status, headers, _) = server
+        .request("GET", "/api/health", None, None, &[])
+        .unwrap();
     assert_eq!(status, 200);
-    let html = String::from_utf8_lossy(&body);
-    assert!(
-        html.contains(&server.token),
-        "index.html debe inyectar el token"
-    );
     let csp = headers
         .iter()
         .find(|(k, _)| k == "content-security-policy")
@@ -130,28 +127,18 @@ fn auth_and_security_headers() {
         Some("DENY")
     );
 
-    // Archivos estáticos embebidos disponibles sin token.
-    for asset in [
-        "/app.js",
-        "/core.js",
-        "/topology.js",
-        "/views.js",
-        "/plugins.js",
-        "/terminals.js",
-        "/vendor/xterm.js",
-        "/novnc/core/rfb.js",
-    ] {
+    // La antigua interfaz web y los estáticos ya no se sirven.
+    for route in ["/", "/index.html", "/app.js", "/no-existe"] {
+        let (status, headers, body) = server.request("GET", route, None, None, &[]).unwrap();
+        assert_eq!(status, 404, "ruta {route}");
         assert_eq!(
-            server.request("GET", asset, None, None, &[]).unwrap().0,
-            200,
-            "asset {asset}"
+            headers
+                .iter()
+                .find(|(k, _)| k == "x-content-type-options")
+                .map(|(_, v)| v.as_str()),
+            Some("nosniff")
         );
+        let err: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        assert_eq!(err["error"], "ruta no encontrada");
     }
-    assert_eq!(
-        server
-            .request("GET", "/no-existe.js", None, None, &[])
-            .unwrap()
-            .0,
-        404
-    );
 }

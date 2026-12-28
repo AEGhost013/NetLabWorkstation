@@ -9,7 +9,7 @@
 //! el cajón inferior como en las ventanas flotantes/nativas.
 
 use crate::native::api::{enc, ApiClient};
-use crate::native::app::{palette, DrawerTab, NativeApp, TermCmd, TerminalSession};
+use crate::native::app::{palette, DrawerTab, NativeApp, TermCmd, TermSelection, TerminalSession};
 use crate::native::term_emu::TermEmu;
 use crate::native::window_layout::WindowKind;
 use eframe::egui::{self, Color32};
@@ -201,22 +201,22 @@ pub(in crate::native) fn draw_terminal_session(
     let focus_pending = session.focus_pending.swap(false, Ordering::SeqCst);
     let mut typed: Vec<u8> = Vec::new();
     egui::Frame::group(ui.style())
-    .fill(palette().terminal_bg)
-    .show(ui, |ui| {
-        egui::ScrollArea::both()
-            .id_salt(("terminal-output", &session.title))
-            .max_height(term_height)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                typed = draw_terminal(
-                    ui,
-                    &session.screen,
-                    &session.selection,
-                    input_id,
-                    focus_pending,
-                );
-            });
-    });
+        .fill(palette().terminal_bg)
+        .show(ui, |ui| {
+            egui::ScrollArea::both()
+                .id_salt(("terminal-output", &session.title))
+                .max_height(term_height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    typed = draw_terminal(
+                        ui,
+                        &session.screen,
+                        &session.selection,
+                        input_id,
+                        focus_pending,
+                    );
+                });
+        });
     if !typed.is_empty() && alive {
         let _ = session
             .input

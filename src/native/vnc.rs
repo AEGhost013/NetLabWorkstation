@@ -3,7 +3,7 @@
 //! Negocia el handshake RFB, pide formato de píxel BGRX de 32 bits y codificación
 //! `Raw` (sin compresión), y pinta el framebuffer en una textura egui. Los
 //! eventos de teclado y ratón se reenvían como mensajes RFB `KeyEvent` y
-//! `PointerEvent`. No necesita noVNC ni un navegador embebido.
+//! `PointerEvent`, sin depender de un navegador embebido.
 
 use crate::native::api::{enc, ApiClient};
 use crate::native::app::NativeApp;

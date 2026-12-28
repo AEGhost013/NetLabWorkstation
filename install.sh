@@ -583,7 +583,7 @@ Group=$USER_GROUP
 WorkingDirectory=$HOME_DIR
 Environment=HOME=$HOME_DIR
 Environment=NETLAB_HOME=$STATE_DIR
-ExecStart=$BIN_DST serve --port $PORT --no-open
+ExecStart=$BIN_DST serve --port $PORT
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=no
@@ -673,11 +673,7 @@ if ! (exec 3<>/dev/tcp/127.0.0.1/\$PORT) 2>/dev/null; then
   show_error "\$SERVICE.service no respondió en el puerto \$PORT. Revisa: journalctl -u \$SERVICE -n 30"
   exit 1
 fi
-if ! command -v xdg-open >/dev/null 2>&1; then
-  show_error "El servicio está activo en http://127.0.0.1:\$PORT pero falta xdg-open para abrir el navegador."
-  exit 1
-fi
-exec xdg-open "http://127.0.0.1:\$PORT/"
+exec "$BIN_DST" gui --port "\$PORT"
 EOF
   chmod 0755 "$LAUNCHER_DST"
   install_icon_and_menu "$LAUNCHER_DST"
@@ -700,11 +696,7 @@ if ! (exec 3<>/dev/tcp/127.0.0.1/\$PORT) 2>/dev/null; then
   show_error "\$SERVICE.service no responde en el puerto \$PORT. Inícialo con: sudo systemctl start \$SERVICE"
   exit 1
 fi
-if ! command -v xdg-open >/dev/null 2>&1; then
-  show_error "El servicio está activo en http://127.0.0.1:\$PORT pero falta xdg-open para abrir el navegador."
-  exit 1
-fi
-exec xdg-open "http://127.0.0.1:\$PORT/"
+exec "$BIN_DST" gui --port "\$PORT"
 EOF
   chmod 0755 "$LAUNCHER_DST"
   install_icon_and_menu "$LAUNCHER_DST"
@@ -752,7 +744,7 @@ if [[ "$SERVICE_START" == menu ]]; then
 else
   echo "NetLab Workstation instalado y habilitado al arranque."
 fi
-echo "  UI:       http://127.0.0.1:$PORT"
+echo "  API:      http://127.0.0.1:$PORT"
 echo "  Menú:     NetLab Workstation (Desarrollo e Internet)"
 echo "  Estado:   $STATE_DIR"
 echo "  ISOs:     $STATE_DIR/isos (copia aquí tus *.iso)"

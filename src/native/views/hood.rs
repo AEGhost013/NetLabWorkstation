@@ -2,7 +2,7 @@
 //! veth/VLAN y sus enlaces, con posiciones personalizables por laboratorio
 //! (`POST /layout` con `view: "hood"`), inspector y acciones directas.
 //!
-//! La disposición automática replica la de la UI web: bridges en una fila,
+//! La disposición automática coloca bridges en una fila,
 //! VMs alrededor de su bridge primario y el resto de interfaces debajo. Las
 //! posiciones arrastradas se guardan en `logical.hood_positions` con claves
 //! `bridge:<nombre>`, `vm:<nombre>` e `iface:<nombre>`.
