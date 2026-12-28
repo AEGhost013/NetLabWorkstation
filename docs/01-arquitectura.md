@@ -13,11 +13,11 @@ El host (`wlan0`, bridges, taps, rutas del sistema) queda fuera de alcance. La
 acotado por una regla `sudoers` y bajo petición explícita del usuario.
 
 ```
-Navegador web legacy (http://127.0.0.1:8787)   o   Frontend nativo principal (gui, egui/eframe)
+Frontend nativo de escritorio (gui, egui/eframe)
    │  HTTP/JSON + WebSocket (terminales, serial, VNC) con token de sesión
    ▼
 Backend Axum (usuario sin privilegios de red en el host)
-   ├─ Auth: token de sesión, CSRF, caducidad por inactividad, CSP
+   ├─ Auth: token de sesión, CSRF, caducidad por inactividad, cabeceras
    ├─ LabManager: laboratorios, ajustes/ISOs, topología, export/import, uplink
    ├─ PluginManager: plugins de integración y jobs en memoria
    ├─ Preflight: namespaces, KVM, QEMU, módulos, xorriso
@@ -37,8 +37,8 @@ Backend Axum (usuario sin privilegios de red en el host)
 
 | Módulo | Responsabilidad |
 |---|---|
-| `main.rs` | CLI (`serve`, `gui`, `preflight`, `mcp`, `supervisor`, `uplink-helper`), resolución de `--home`, tracing y apertura del navegador |
-| `server.rs` | Axum: rutas REST, WebSockets, middleware de auth/CSRF/headers, assets embebidos, descarga/subida de discos y validación de entrada |
+| `main.rs` | CLI (`serve`, `gui`, `preflight`, `mcp`, `supervisor`, `uplink-helper`), resolución de `--home` y tracing |
+| `server.rs` | Axum: rutas REST, WebSockets, middleware de auth/CSRF/headers, descarga/subida de discos y validación de entrada |
 | `auth.rs` | Token de sesión de 256 bits en `<home>/session.token` (0600), caducidad por inactividad y rotación |
 | `manager.rs` | Ciclo de vida de laboratorios, persistencia `lab.json`, instantáneas de topología, export/import, ajustes/ISOs y uplink |
 | `supervisor/` | Proceso interno por laboratorio, dividido por dominio: `mod.rs` (arranque, RPC, estado y auditoría), `l2.rs` (bridges, veth, VLAN, master), `vms.rs` (ciclo de vida e ISOs de VM), `qemu.rs` (QEMU, QMP/HMP, snapshots, cloud-init y hub serial), `logical.rs` (nodos, puertos, cables y layout) y `logical_model.rs` (cálculos puros), `routers.rs` (routers netns, forwarding y NAT), `uplink.rs` (extremo del uplink), `netns.rs` (helpers `ip`/`nsenter`, interfaces y validaciones), `terminal.rs` (shell PTY) y `tests.rs` |
@@ -52,23 +52,21 @@ Backend Axum (usuario sin privilegios de red en el host)
 | `settings.rs` | Ajustes persistentes (`settings.json`): `iso_dir`, `recent_isos`, `theme` y `accent`, con validadores de tema y acento |
 | `pty.rs` | PTY para shell del laboratorio y del host |
 | `protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
-| `assets.rs` | Assets embebidos con `rust-embed` |
-| `native/` | **Frontend principal** (egui/eframe): `api.rs` reexporta `client`, `app/` (estado, tema, shell modular Office 2013, barra de título/menús, ribbon, bienvenida, explorador, inspector, cajón inferior, barra de estado, tareas, actualización y selectores nativos de archivos en `files.rs`), `views/`, `dialogs/`, `topology.rs` (lienzo lógico), `terminal.rs`, `term_emu.rs`, `vnc.rs`, `window_layout.rs` (plantillas y persistencia de ventanas), `windows.rs` (consolas serial/VNC en ventanas flotantes integradas o nativas del SO) y `mod.rs` (arranque del backend embebido o conexión a uno existente) |
+| `native/` | **Frontend único** (egui/eframe): `api.rs` reexporta `client`, `app/` (estado, tema, shell modular Office 2013, barra de título/menús, ribbon, bienvenida, explorador, inspector, cajón inferior, barra de estado, tareas, actualización y selectores nativos de archivos en `files.rs`), `views/`, `dialogs/`, `topology.rs` (lienzo lógico), `terminal.rs`, `term_emu.rs`, `vnc.rs`, `window_layout.rs` (plantillas y persistencia de ventanas), `windows.rs` (consolas serial/VNC en ventanas flotantes integradas o nativas del SO) y `mod.rs` (arranque del backend embebido o conexión a uno existente) |
 
 ### Frontend nativo (`src/native/`)
 
-Cliente activo y mantenido del proyecto; la UI web queda como legacy congelada.
-Módulo Rust compilado dentro del mismo binario. No accede directamente a
-`LabManager`: usa la misma API HTTP/WebSocket que la UI web para respetar
-validaciones, auth, auditoría y contrato (`ApiClient` de `client.rs` lee `<home>/session.token`, añade
-`x-netlab-token` y reintenta una vez tras un 401 recargando el token). La UI se dibuja
-con egui/eframe (`glow`, X11/Wayland) en el hilo principal; las peticiones y los
-terminales WebSocket corren en hilos separados y devuelven resultados por canal. El
-subcomando `gui` puede embeber el backend Axum con `server::run_until` o conectarse a un
-`serve` existente (`--connect-only`). Incluye paridad funcional con la UI web legacy:
-vista «Bajo el capó» con layout `hood` en servidor, VNC nativo por RFB sobre el
-WebSocket de QEMU, subida en streaming de ISOs/discos y emulador de terminal VT/ANSI
-mínimo; no depende de `assets/` ni de noVNC/xterm.js. La shell sigue el modelo de
+Única interfaz del proyecto. Módulo Rust compilado dentro del mismo binario. No
+accede directamente a `LabManager`: usa la API HTTP/WebSocket local para respetar
+validaciones, auth, auditoría y contrato (`ApiClient` de `client.rs` lee
+`<home>/session.token`, añade `x-netlab-token` y reintenta una vez tras un 401
+releyendo el token). La UI se dibuja con egui/eframe (`glow`, X11/Wayland) en el
+hilo principal; las peticiones y los terminales WebSocket corren en hilos
+separados y devuelven resultados por canal. El subcomando `gui` puede embeber el
+backend Axum con `server::run_until` o conectarse a un `serve` existente
+(`--connect-only`). Incluye vista «Bajo el capó» con layout `hood` en servidor,
+VNC nativo por RFB sobre el WebSocket de QEMU, subida en streaming de ISOs/discos
+y emulador de terminal VT/ANSI mínimo. La shell sigue el modelo de
 navegación por pestañas de Office 2013: cabecera azul con acciones rápidas y
 pestañas de ribbon (Archivo, Inicio, Topología, Simulación, Diagnóstico, Vista),
 cuerpo contextual con grupos e iconos, y pestañas de documento para topología,
@@ -85,27 +83,6 @@ y Ajustes se abren como destinos temporales, sin cambiar el cliente ni el
 contrato HTTP. Los colores, espaciados, estilos y el sistema de temas (integrados,
 modo sistema, alto contraste, acento y temas personalizados en `<home>/temas/*.json`)
 se centralizan en `app/theme.rs`; la apariencia se persiste en `settings.json` vía la API.
-
-### Frontend web (`assets/`) — legacy congelado
-
-Se mantiene como respaldo mientras el frontend nativo alcanza la paridad; no se
-refactoriza ni recibe funcionalidades nuevas (solo seguridad, compatibilidad o
-fallos bloqueantes). IIFE en modo estricto que amplían `window.NL`, sin build ni
-framework:
-
-| Archivo | Responsabilidad |
-|---|---|
-| `index.html` | Estructura: sidebar, vistas, modales, capa de paneles flotantes |
-| `core.js` | Estado global `NL.state`, escape/formato, `NL.api`, toasts, modales, ISOs |
-| `panels.js` | Gestor de paneles flotantes: arrastre, resize, z-order, cierre |
-| `topology.js` | Topología SVG (vista Bajo el capó), zoom, posiciones, inspector |
-| `logical.js` | Vista Lógica: nodos, puertos, cables, routers netns y modales |
-| `views.js` | Vistas Máquinas, Red, Terminal, Auditoría, Ajustes y modales |
-| `plugins.js` | Vista Plugins: objetivos, lanzamiento y ejecuciones |
-| `terminals.js` | Paneles xterm.js (lab/host/serial) y visor noVNC |
-| `app.js` | Orquestación, polling, cambio de vista, arrastre de nodos y `init` |
-| `vendor/` | xterm.js 5.5 + addon-fit 0.10 (vendorizado) |
-| `novnc/` | noVNC 1.7.0 (vendorizado) |
 
 ### Extensiones y pruebas
 
@@ -248,16 +225,16 @@ El estado vive en `<home>` (por defecto `~/.netlab-workstation` en desarrollo,
 
 La guía operativa para agentes está en `AGENTS.md`; en resumen:
 
-- Un único crate/binario con assets embebidos y sin pasos de build de frontend.
+- Un único crate/binario con el frontend nativo compilado dentro y sin pasos de build de frontend ni interfaz web.
 - Cada dominio del backend vive en su módulo (`supervisor/`, `mcp/tools/`,
   `validate.rs`, `client.rs`, `logical_model.rs`); no dupliques validadores,
   cliente HTTP ni lógica pura.
 - `server.rs`, `manager.rs` y `plugins.rs` siguen como módulos únicos
   cohesivos por decisión actual; si crecen, se extraen submódulos con
   responsabilidad clara sin cambiar contratos.
-- El frontend nativo se amplía en `src/native/` (una vista por archivo en
+- Toda la interfaz se amplía en `src/native/` (una vista por archivo en
   `views/`, diálogos en `dialogs/`, estado/mensajes en `app/` y red en
-  `client.rs`/`api.rs`); la UI web `assets/` está congelada.
+  `client.rs`/`api.rs`).
 - Los tests unitarios viven con su módulo y los E2E en `tests/<dominio>.rs`
   sobre `tests/common/mod.rs`.
 - Al añadir o mover archivos, actualiza `AGENTS.md`, este documento y la
@@ -271,10 +248,10 @@ La guía operativa para agentes está en `AGENTS.md`; en resumen:
 | Comunicación backend↔supervisor | Socket Unix, JSON por línea |
 | Red del lab | `ip` (netlink) dentro del netns y `sysfs` remontado |
 | Hipervisor | QEMU directo con `-accel kvm:tcg`, un tap por NIC |
-| Frontend | Un binario con assets embebidos; sin Node en ejecución |
+| Frontend | Un único binario con frontend nativo egui/eframe; sin Node ni interfaz web |
 | Persistencia | Autoguardado `lab.json` v2 + restauración al arrancar |
 | Privilegios | Root solo en instalación y helper de uplink |
-| Auth | Loopback + token rotativo + CSRF + CSP + idle-expiry |
+| Auth | Loopback + token rotativo + CSRF + cabeceras de seguridad + idle-expiry |
 | Extensiones | Plugins locales con manifiesto; MCP por stdio sobre la API |
 | Contenedores | Podman rootless **no incluido** (no aprobado) |
 

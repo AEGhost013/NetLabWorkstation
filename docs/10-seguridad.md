@@ -18,32 +18,32 @@
 - Validación de la cabecera `Host` contra loopback (anti DNS-rebinding).
 - Validación de `Origin`/`Sec-Fetch-Site` (CSRF): solo loopback y same-origin
   en peticiones que modifican estado.
-- CORS no habilitado; la UI y la API comparten origen.
+- CORS no habilitado; el frontend nativo y el MCP usan la API local.
 
 ## Autenticación de sesión
 
 - Al arrancar se genera un token aleatorio de 256 bits (`/dev/urandom`, con
   fallback a dos UUID v4) y se escribe en `<home>/session.token` (0600,
   escritura atómica tmp+rename).
-- El token se inyecta en `index.html` como `<meta name="netlab-token">` y se
-  exige en `x-netlab-token` o `?token=` en toda la API salvo `/api/health`.
+- El frontend nativo y el MCP leen el token de `<home>/session.token` y lo
+  envían en `x-netlab-token` o `?token=`; se exige en toda la API salvo
+  `/api/health`.
 - **Caducidad por inactividad**: `NETLAB_IDLE_SECS` (por defecto 12 h). Los
   `GET` pasivos no renuevan; las operaciones que modifican estado y las
-  terminales llaman a `touch()`. Al expirar, el token rota y hay que recargar
-  la página.
+  terminales llaman a `touch()`. Al expirar, el token rota y los clientes lo
+  releen del archivo para renovar la sesión.
 - El token no se imprime en logs ni se incluye en ejemplos reales.
 
 ## Cabeceras y contenido
 
-- CSP estricta: `default-src 'self'` (sin scripts inline; el token va en un
-  `<meta>` y los JS son archivos servidos por el backend).
+- CSP estricta con `default-src 'self'` y `frame-ancestors 'none'` como
+  defensa adicional de la API local.
 - `X-Frame-Options: DENY`.
 - `X-Content-Type-Options: nosniff`.
 - `Referrer-Policy: no-referrer`.
 - `Cache-Control: no-store`.
-- Assets servidos con tipo MIME calculado. La UI web legacy escapa todo dato
-  dinámico con `NL.esc()` y codifica URLs; el frontend nativo dibuja con egui
-  sin HTML ni evaluar scripts del laboratorio.
+- El backend no sirve archivos estáticos ni HTML; el frontend nativo dibuja con
+  egui sin evaluar scripts del laboratorio.
 
 ## Aislamiento de laboratorios
 

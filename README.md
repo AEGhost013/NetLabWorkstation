@@ -5,9 +5,8 @@ Laboratorio de redes local con **aislamiento real**: cada laboratorio corre en s
 interfaces que ella crea. El host (`wlan0`, bridges, VMs del sistema) queda fuera de
 alcance salvo autorización explícita de uplink.
 
-- Backend **Rust + Axum** y **frontend nativo principal** de escritorio en Rust con
-  egui/eframe (`gui`), que consume la API local. La UI web HTML/CSS/JS embebida (sin
-  CDN) queda como **legacy/congelada** de respaldo.
+- Backend **Rust + Axum** y **frontend nativo** de escritorio en Rust con
+  egui/eframe (`gui`), única interfaz y consumidor de la API local.
 - VMs **QEMU/KVM** directas dentro del netns, sin libvirt ni Docker/Podman.
 - **Nodos lógicos** (equipo, router, switch e Internet) con **cableado puerto a puerto**
   por arrastre o clic origen→destino, router híbrido (VM con ISO propia o router ligero
@@ -41,7 +40,7 @@ El README es la guía rápida. El detalle de cada subsistema está en [`docs/`](
 | [`docs/04-api.md`](docs/04-api.md) | REST, WebSockets, auth y cuerpos |
 | [`docs/05-modelo-datos.md`](docs/05-modelo-datos.md) | Protocolo supervisor y persistencia |
 | [`docs/06-supervisor-red.md`](docs/06-supervisor-red.md) | Netns, L2, VMs, cloud-init, routers y uplink |
-| [`docs/07-frontend.md`](docs/07-frontend.md) | Frontend nativo principal y UI web legacy |
+| [`docs/07-frontend.md`](docs/07-frontend.md) | Frontend nativo de escritorio (egui/eframe) |
 | [`docs/08-plugins.md`](docs/08-plugins.md) | Manifiesto, jobs, API y plugin Wireshark |
 | [`docs/09-mcp.md`](docs/09-mcp.md) | Servidor MCP y herramientas `netlab_*` |
 | [`docs/10-seguridad.md`](docs/10-seguridad.md) | Modelo de seguridad y validación |
@@ -78,10 +77,10 @@ Desde la raíz del repositorio:
 # 1. Comprobar el entorno (no modifica el sistema)
 cargo run --release -- preflight
 
-# 2. Compilar el binario de release (incluye el backend, la GUI nativa y los assets embebidos)
+# 2. Compilar el binario de release (incluye el backend y la GUI nativa)
 cargo build --release
 
-# 3. Ejecutar el frontend nativo principal con backend embebido y estado aislado
+# 3. Ejecutar el frontend nativo con backend embebido y estado aislado
 NETLAB_HOME=/tmp/opencode/netlab-dev ./target/release/netlab-workstation gui --port 8787
 ```
 
@@ -91,8 +90,8 @@ También se puede compilar y ejecutar en un solo paso:
 NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- gui --port 8787
 ```
 
-> **Importante tras cambiar código:** `src/native/` (GUI), `assets/` y el backend
-> se compilan dentro del binario. Cierra cualquier instancia abierta, vuelve a
+> **Importante tras cambiar código:** `src/native/` (GUI) y el backend se
+> compilan dentro del binario. Cierra cualquier instancia abierta, vuelve a
 > ejecutar `cargo build --release` (o `cargo run --release`) y lanza el binario
 > recién compilado. Si usas una instalación previa en `/usr/local/bin/netlab-workstation`,
 > esa copia no se actualiza sola: vuelve a ejecutar `sudo ./install.sh` o lanza
@@ -101,13 +100,13 @@ NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- gui --port 8787
 ## Uso rápido (desarrollo)
 
 Sin subcomando se abre el frontend nativo (`gui`, puerto 8787 por defecto);
-`serve` queda para la UI web legacy:
+`serve` arranca solo el backend/API local:
 
 ```bash
-# Frontend nativo principal (equivale a `gui --port 8787`)
+# Frontend nativo (equivale a `gui --port 8787`)
 NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release
 
-# Backend + UI web legacy en http://127.0.0.1:8787 (token inyectado)
+# Backend/API local en http://127.0.0.1:8787 (sin interfaz gráfica)
 NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- serve --port 8787
 
 # Frontend nativo explícito: usa un backend en marcha o arranca uno embebido
@@ -117,13 +116,11 @@ NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- gui --port 8787
 NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- gui --connect-only --port 8787
 ```
 
-El frontend nativo y la UI web legacy comparten backend, token de sesión, validaciones y
-laboratorios: se puede alternar entre ambos sin migrar estado. El nativo cubre selección
-y alta de labs, topología lógica interactiva, vista «Bajo el capó», VMs y snapshots, red
-L2, terminales WebSocket con emulador VT/ANSI (lab, host con confirmación, routers y
-serial), pantalla VNC nativa, explorador de recursos para ISOs, discos y topologías,
-backup/descarga de discos, auditoría, plugins y ajustes/preflight. Al cerrar la ventana,
-el backend embebido se apaga de forma ordenada.
+El frontend nativo cubre selección y alta de labs, topología lógica interactiva, vista
+«Bajo el capó», VMs y snapshots, red L2, terminales WebSocket con emulador VT/ANSI (lab,
+host con confirmación, routers y serial), pantalla VNC nativa, explorador de recursos
+para ISOs, discos y topologías, backup/descarga de discos, auditoría, plugins y
+ajustes/preflight. Al cerrar la ventana, el backend embebido se apaga de forma ordenada.
 
 El estado se guarda en `~/.netlab-workstation` (cámbialo con `--home` o
 `NETLAB_HOME`). Cada laboratorio se **autoguarda** en `<home>/labs/<id>/lab.json`
@@ -147,8 +144,8 @@ partir de las VMs y los bridges existentes.
 3. **Conectar VMs**: cada NIC se conecta a un bridge; desde el inspector puedes mover
    cualquier NIC a otro bridge (con la VM detenida) o añadir bridges.
 4. **Arrancar y ver**: *Arrancar* lanza QEMU con KVM/TCG. El inspector ofrece *Consola
-   serial*, *Pantalla VNC* (cliente RFB nativo; noVNC en la UI web legacy) e
-   *Instantáneas*. Cada terminal o pantalla se abre en su propio panel/ventana.
+   serial*, *Pantalla VNC* (cliente RFB nativo) e *Instantáneas*. Cada terminal o
+   pantalla se abre en su propia ventana.
 5. **Terminal**: shell interactivo dentro del netns del laboratorio y, con confirmación
    explícita, shell del host; también shell de routers netns y consola serial por VM.
 6. **Topología**: vista *Lógica* para nodos, puertos, cables, routers netns y uplink;
@@ -182,9 +179,7 @@ restablecer al del tema. La apariencia se elige en **Ajustes → Apariencia**, e
 menú **Ver → Tema**, en el selector rápido de la barra de estado o con
 `Ctrl+Mayús+T`, y se guarda en `<home>/settings.json` (`theme`, `accent`).
 
-La UI web legacy es adaptable (cajón lateral en pantallas estrechas, modales con foco
-atrapado y cierre con Escape, `prefers-reduced-motion`). El detalle de vistas y
-estructura interna del cliente nativo y de la UI legacy está en
+El detalle de vistas y estructura interna del frontend nativo está en
 [`docs/07-frontend.md`](docs/07-frontend.md).
 
 ### Topología lógica, router netns y «Bajo el capó»
@@ -345,11 +340,11 @@ del helper, etc.). Detalle del flujo, hardening y grupo `wireshark`:
 ## Cómo funciona
 
 ```
-Frontend nativo principal (gui, egui/eframe)   o   UI web legacy (http://127.0.0.1:8787)
+Frontend nativo de escritorio (gui, egui/eframe)
    │  HTTP/JSON + WebSocket (terminales, serial, VNC) con token de sesión
    ▼
 Backend Axum (usuario sin privilegios de red en el host)
-   ├─ Auth: token de sesión, CSRF, idle-expiry, CSP
+   ├─ Auth: token de sesión, CSRF, idle-expiry, cabeceras de seguridad
    ├─ LabManager: labs, ajustes/ISOs, topología, export/import, uplink
    ├─ PluginManager: plugins locales y jobs en memoria
    ├─ Preflight: namespaces, KVM, QEMU, módulos, xorriso
@@ -409,7 +404,6 @@ Comprobaciones obligatorias antes de dar por bueno un cambio:
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-for f in assets/*.js; do node --check "$f"; done   # no-regresión de la UI web legacy
 bash -n install.sh plugins/wireshark/run
 ```
 
@@ -426,9 +420,8 @@ bash -n install.sh plugins/wireshark/run
   export/import e instalación de discos), uplink sin autorización, plugins/Wireshark y MCP. Si faltan
   `unshare -Urnm`, QEMU/KVM o requisitos del plugin Wireshark, los casos afectados se
   omiten o avisan. `NETLAB_TEST_ISO=/ruta/iso` verifica el arranque por consola serial.
-- **Frontend nativo**: es el cliente activo y el foco de mantenimiento; sus mejoras y
-  pruebas nuevas van en `src/native/`. La UI web legacy (`assets/*.js`) está congelada:
-  `node --check` solo comprueba no-regresión de sintaxis.
+- **Frontend nativo**: es la única interfaz y el foco de mantenimiento; sus mejoras y
+  pruebas nuevas van en `src/native/`.
 - Guía completa de tests, variables y convenciones: [`docs/11-tests-desarrollo.md`](docs/11-tests-desarrollo.md)
   y [`AGENTS.md`](AGENTS.md).
 
@@ -481,22 +474,19 @@ Esto significa, en resumen:
   servicio, le aplican las mismas obligaciones de copyleft en la medida en que la ley
   la considere una obra derivada.
 
-Las librerías de terceros incluidas en `assets/vendor/` y `assets/novnc/` conservan
-sus licencias originales (véanse sus archivos `LICENSE`/`*LICENSE*`).
-
 ## Estructura
 
 ```
 src/
   main.rs        # CLI: serve / gui / preflight / mcp / supervisor / uplink-helper
-  server.rs      # Axum, API REST, WebSockets, auth, CSP
+  server.rs      # Axum, API REST, WebSockets, auth y cabeceras de seguridad
   mcp/           # servidor MCP por stdio (JSON-RPC) que usa la API local
     mod.rs       # protocolo, sesión, errores y helpers de herramientas
     tools/       # catálogo y despacho por dominio (labs, l2, vms, logical, plugins, system)
   client.rs      # cliente HTTP local con token, subida/descarga y API de recursos (MCP y frontend nativo)
   resources.rs   # biblioteca local <home>/recursos sandboxed (listado, árbol, gestión y JSON)
   validate.rs    # validadores compartidos de ids, nombres y rutas
-  native/        # frontend principal egui/eframe (subcomando gui)
+  native/        # frontend nativo egui/eframe (subcomando gui)
     mod.rs       # arranque del backend embebido o conexión a un serve existente
     api.rs       # reexportación fina del cliente HTTP compartido
     app/         # estado, tareas, actualización, formato y bucle eframe
@@ -526,9 +516,8 @@ src/
   pty.rs         # shell PTY del laboratorio / host
   protocol.rs    # tipos compartidos
   preflight.rs   # comprobaciones del sistema
-assets/          # UI web legacy/congelada (HTML/CSS/JS + xterm.js y noVNC vendorizados)
-  index.html, core.js, panels.js, topology.js, logical.js,
-  views.js, plugins.js, terminals.js, app.js, app.css
+assets/
+  netlab-workstation.svg  # icono de la aplicación para el instalador y el menú
 plugins/
   wireshark/     # plugin de prueba: plugin.json + run (tcpdump en el netns → Wireshark)
 tests/

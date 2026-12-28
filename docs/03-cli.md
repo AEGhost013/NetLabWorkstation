@@ -3,20 +3,21 @@
 Binario: `netlab-workstation`. Todos los subcomandos aceptan la opción global
 `--home <dir>` (o la variable `NETLAB_HOME`) para fijar el directorio de estado;
 sin ella se usa `~/.netlab-workstation`. Sin subcomando se abre el frontend
-nativo (`gui`) en el puerto 8787; para la UI web hay que pedir `serve`.
+nativo (`gui`) en el puerto 8787; `serve` queda para arrancar solo el
+backend/API local.
 
 ## Subcomandos
 
 ### `serve`
 
 ```bash
-netlab-workstation serve [--port 8787] [--no-open]
+netlab-workstation serve [--port 8787]
 ```
 
-Arranca la interfaz web y la API en `127.0.0.1:<port>`.
+Arranca el backend y la API REST/WebSocket en `127.0.0.1:<port>` sin abrir
+interfaz gráfica.
 
 - `--port <u16>`: puerto TCP en loopback (por defecto `8787`).
-- `--no-open`: no intentar abrir el navegador.
 
 Al arrancar:
 1. Inicializa logs (`RUST_LOG`, nivel `info` por defecto).
@@ -32,8 +33,8 @@ Al arrancar:
 netlab-workstation gui [--port 8787] [--connect-only]
 ```
 
-Abre el frontend nativo de escritorio (egui/eframe) en Rust. Habla con la misma API
-REST/WebSocket local que la UI web y usa el mismo `<home>/session.token`.
+Abre el frontend nativo de escritorio (egui/eframe) en Rust. Habla con la API
+REST/WebSocket local y usa el mismo `<home>/session.token`.
 
 - Si ya hay un backend sano en `127.0.0.1:<port>` **y acepta el token** de
   `<home>/session.token`, se conecta a él.
@@ -133,7 +134,7 @@ existe y que la interfaz del host no exista ya. Subred determinista:
 - El backend solo escucha en `127.0.0.1`; no hay opción para exponerlo en otra
   interfaz.
 - Los supervisores mueren con el backend (`PR_SET_PDEATHSIG`).
-- Para que la UI sirva assets nuevos tras editar `assets/`, hay que recompilar
-  e reiniciar el backend.
+- Tras editar `src/native/` hay que recompilar el binario y reiniciar la
+  instancia en ejecución.
 - Si hay un backend en el puerto 8787 o supervisores/QEMU en ejecución, no se
   deben matar procesos ajenos sin permiso del usuario.

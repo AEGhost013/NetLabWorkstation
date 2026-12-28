@@ -11,21 +11,19 @@ está claro, pregunta antes de ejecutar acciones destructivas.
 Aplicación local para crear **laboratorios de red aislados**: cada laboratorio
 es un proceso supervisor dentro de `unshare -Urnm` (user + mount + net
 namespace) que crea bridges, veth, VLAN y taps, y lanza VMs **QEMU/KVM
-directamente** (sin libvirt). El backend es Rust/Axum y el **frontend principal y
-mantenido** es nativo de escritorio en Rust con egui/eframe (`gui`), que consume
-la misma API local. La UI web embebida (HTML/CSS/JS con `rust-embed`) queda como
-**legacy congelada** de respaldo. Escucha **solo en `127.0.0.1:8787`**.
+directamente** (sin libvirt). El backend es Rust/Axum y la interfaz es el
+**frontend nativo de escritorio** en Rust con egui/eframe (`gui`), que consume
+la API local. Escucha **solo en `127.0.0.1:8787`**.
 
-No hay Node/React en el proyecto: la UI web legacy son IIFE que amplían
-`window.NL`, con xterm.js/noVNC vendorizados; el cliente nativo no depende de
-esos assets.
+No hay Node/React ni interfaz web: toda la UI vive en `src/native/` y el
+backend sirve únicamente la API REST/WebSocket local.
 
 ## Mapa del código
 
 | Ruta | Responsabilidad |
 |---|---|
 | `src/main.rs` | CLI (`serve`, `preflight`, `mcp`, `supervisor`, `uplink-helper`), arranque y tracing |
-| `src/server.rs` | Axum, rutas REST, WebSockets, auth/CSRF, CSP, assets embebidos |
+| `src/server.rs` | Axum, rutas REST, WebSockets, auth/CSRF y cabeceras de seguridad |
 | `src/mcp/` | Servidor MCP por stdio (JSON-RPC) en `mod.rs`; catálogo y despacho de herramientas por dominio en `tools/` (`labs`, `l2`, `vms`, `logical`, `plugins`, `system`) |
 | `src/client.rs` | Cliente HTTP local compartido (token, reintento 401, `send`/`request`, subida/descarga en streaming y operaciones de la biblioteca de recursos), reexportado por el frontend nativo |
 | `src/resources.rs` | Biblioteca local de recursos (`<home>/recursos`): sandbox de rutas, validación, listado, árbol de carpetas, crear/renombrar/mover/copiar/eliminar/exportar JSON y tests unitarios |
@@ -40,7 +38,7 @@ esos assets.
 | `src/protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
 | `src/preflight.rs` | Comprobaciones del entorno (unshare, KVM, módulos, QEMU...) |
 | `src/plugins.rs` | Descubrimiento, validación y ejecución de plugins de integración |
-| `assets/` | UI web **legacy/congelada** (solo respaldo; ver reglas de frontend): `index.html`, `app.css`, JS y vendorizados |
+| `assets/netlab-workstation.svg` | Icono de la aplicación usado por el instalador y el menú del escritorio |
 | `tests/common/mod.rs` | Helpers compartidos de las pruebas E2E (servidor real, HTTP crudo, token, `Server`) |
 | `tests/*.rs` | Tests E2E por dominio (`auth`, `topology`, `vms`, `uplink`, `plugins`, `mcp`, `resources`) con labs descartables |
 | `plugins/wireshark/` | Plugin de referencia (captura en el netns) |
@@ -72,14 +70,6 @@ Estructura del frontend nativo (`src/native/`):
   flotantes integradas o nativas del SO para serial/VNC de todas las VMs (routers y
   switches virtualizados incluidos).
 
-Módulos JS legacy (`assets/`), en orden de carga: `core.js` (estado `window.NL.state`,
-API con token, modales, ISOs), `panels.js` (paneles flotantes),
-`topology.js` (SVG, zoom, posiciones, inspector «Bajo el capó»), `logical.js`
-(vista Lógica, nodos, puertos, cables, router netns y modales), `views.js`
-(tablas, vistas y modales), `plugins.js` (vista Plugins), `terminals.js`
-(xterm/noVNC y shell de router) y `app.js` (orquestación, polling, arrastre de
-nodos/puertos y arranque).
-
 ## Estructura y cómo mantenerla
 
 Objetivo: que el código siga siendo navegable y que cada cambio vaya al módulo
@@ -87,9 +77,10 @@ que ya tiene esa responsabilidad. No rehagas la estructura para una mejora
 pequeña ni cambies contratos (API REST/WebSocket, `lab.json` v2, sockets,
 protocolo supervisor o subcomandos) al reorganizar.
 
-- **Un solo crate y un solo binario** (`netlab-workstation`) con assets embebidos
-  y subcomandos. No introduzcas Node/React, pasos de build de frontend, un
-  workspace de Cargo ni daemons externos (Docker/Podman/libvirt).
+- **Un solo crate y un solo binario** (`netlab-workstation`) con el frontend
+  nativo compilado dentro y subcomandos. No introduzcas Node/React, interfaz
+  web, pasos de build de frontend, un workspace de Cargo ni daemons externos
+  (Docker/Podman/libvirt).
 - **Backend ya dividido por dominio**: `supervisor/` (L2, VMs/QEMU, lógica,
   routers, uplink, netns, terminal y pruebas), `mcp/` + `mcp/tools/` por dominio,
   `validate.rs` como única fuente de validadores, `client.rs` como único cliente
@@ -107,10 +98,8 @@ protocolo supervisor o subcomandos) al reorganizar.
   la navegación en `app/ui.rs`; el acceso a la API en `client.rs`/`api.rs`.
   No mezcles HTTP bloqueante en las vistas ni lógica de red en el cliente nativo
   fuera de `client.rs`.
-- **UI web legacy congelada**: `assets/*.js` no se refactoriza ni recibe
-  funcionalidades; solo correcciones de seguridad, compatibilidad con la API o
-  fallos bloqueantes. Mantén el orden de `<script>` de `index.html`, los IIFE
-  sobre `window.NL` y los assets vendorizados intactos.
+- **Interfaz única nativa**: toda mejora funcional y de presentación va en
+  `src/native/`; no se mantiene ni reintroduce una UI web paralela.
 - **Tests por dominio**: los unitarios van en `#[cfg(test)]` del módulo dueño
   (incluido el frontend nativo); los E2E van en `tests/<dominio>.rs` junto a
   `tests/common/mod.rs`, sin recrear un `tests/integration.rs` monolítico. Los
@@ -158,10 +147,9 @@ NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- serve --port 8787
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-for f in assets/*.js; do node --check "$f"; done
 bash -n install.sh plugins/wireshark/run
 
-# Binario de release (incluye los assets embebidos)
+# Binario de release (incluye backend y frontend nativo)
 cargo build --release
 
 # Frontend nativo (backend embebido o conexión a un serve existente)
@@ -186,9 +174,7 @@ Notas:
   tocar `<home>/plugins`; si está definida sustituye a los demás directorios.
 - Los tests de plugins usan `NETLAB_CAPTURE_SECS=1` para acortar la captura.
 - El frontend nativo se compila dentro del binario (`gui`): recompilar tras
-  editar `src/native/`. La UI web legacy no tiene build de JS; si se toca
-  `assets/*.js` por seguridad/compatibilidad, recompilar el binario y reiniciar
-  el backend para servir los assets embebidos.
+  editar `src/native/` y reiniciar la instancia en ejecución.
 
 ## Convenciones de código
 
@@ -208,20 +194,11 @@ Notas:
 
 ### Frontend
 
-- El **frontend nativo** (`src/native/`, egui/eframe) es el cliente activo y el
-  foco de mantenimiento; añade mejoras funcionales y pruebas ahí.
-- La **UI web** (`assets/*.js`) es **legacy y está congelada**: no refactorizar
-  su estructura ni añadir funcionalidades. Solo tocar por seguridad,
-  compatibilidad con la API existente o fallos bloqueantes.
-- Cada archivo web es un IIFE en modo estricto que amplía `window.NL`; no añadas
-  frameworks ni pasos de compilación.
-- Todo dato dinámico debe pasar por `NL.esc()` antes de insertarse como HTML, y
-  las URLs por `encodeURIComponent`/`NL.enc`.
-- La API se llama con `NL.api` (añade el token y gestiona la sesión caducada).
-- Los WebSockets usan `NL.wsUrl` para incluir el token.
+- El **frontend nativo** (`src/native/`, egui/eframe) es la única interfaz;
+  añade mejoras funcionales y pruebas ahí.
+- La red y el estado se manejan en `client.rs`/`api.rs` y los hilos de tareas;
+  no hagas HTTP bloqueante dentro de las vistas ni dupliques validadores.
 - Mantén la UI, los textos, los comentarios y los mensajes de error en español.
-- No edites `assets/vendor/` ni `assets/novnc/` salvo que actualices la versión
-  vendorizada de forma deliberada y lo documentes.
 
 ### Plugins
 
@@ -239,8 +216,6 @@ Notas:
 - No cambies `Cargo.toml` a otra licencia, no elimines `LICENSE` ni los avisos de
   autoría, y no añadas dependencias incompatibles con AGPL-3.0 (MIT, Apache-2.0,
   BSD, ISC y MPL-2.0 suelen ser compatibles; GPL-2.0-only no lo es).
-- Las librerías vendorizadas en `assets/vendor/` y `assets/novnc/` mantienen sus
-  licencias originales; no las sustituyas sin conservar sus avisos.
 - Cualquier contribución aceptada se entiende licenciada bajo los mismos términos,
   salvo pacto escrito con el titular.
 
@@ -281,5 +256,5 @@ Notas:
    ningún artefacto generado.
 5. La rama de trabajo está subida a `origin` y se ha abierto el pull request
    (o se ha dejado su URL si `gh` no está disponible).
-6. Si el cambio afecta al backend en ejecución, avisa de que hay que reiniciarlo
-   para que la UI sirva los assets nuevos.
+6. Si el cambio afecta al backend o a la GUI en ejecución, avisa de que hay que
+   recompilar y reiniciar la instancia.
