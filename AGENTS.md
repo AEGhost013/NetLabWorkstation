@@ -54,6 +54,8 @@ Estructura del frontend nativo (`src/native/`):
 - `app/`: `mod.rs` (reexportaciones), `state.rs` (`NativeApp`, navegación, paneles, formularios, sesión y ventanas abiertas),
   `tasks.rs` (hilos, polling y acciones masivas existentes), `update.rs` (mensajes y selección de lab),
   `format.rs` (etiquetas/tamaños/rutas), `terminology.rs` (tarjetas, capacidades y textos por tipo de laboratorio),
+  `help.rs` (ayuda contextual, modo «¿Qué es esto?» y botón `(i)` de fichas de cable),
+  `manual.rs` (manual integrado y renderizador Markdown ligero),
   `files.rs` (botones «Examinar…» con ventanas nativas `rfd`),
   `theme.rs` (paleta, tokens de espaciado,
   estilos, botones Office 2013 y filas de menú contextual), `ui.rs` (bucle eframe y toasts) y

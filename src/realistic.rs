@@ -34,6 +34,10 @@ pub struct CableSpec {
     pub cost_per_meter_eur: f64,
     /// Costo por conector/transceptor en cada extremo, en euros.
     pub connector_cost_eur: f64,
+    /// Explicación de cómo se representa y comporta este medio en NetLab Workstation.
+    pub simulator: &'static str,
+    /// Reseña técnica del cable en el mundo real (uso, física y limitaciones).
+    pub real_world: &'static str,
 }
 
 /// Catálogo inicial de medios recomendados, en orden de presentación.
@@ -54,6 +58,8 @@ pub const CATALOG: [CableSpec; 7] = [
         connector_label: "RJ45",
         cost_per_meter_eur: 0.35,
         connector_cost_eur: 1.50,
+        simulator: "Se simula como un enlace Ethernet virtual entre puertos RJ45: par de interfaces veth/bridge dentro del netns, con la longitud tomada de la ruta del plano 2D (máximo 100 m), conector RJ45 obligatorio y coste por metro más dos conectores. En NetLab no hay pérdida de señal real; las alertas de distancia, paredes, EMI o conector incompatible se calculan a partir del plano y de los puertos declarados.",
+        real_world: "El UTP Cat5e es un cable de cobre de 4 pares trenzados sin apantallar, con conector RJ45. Soporta hasta 1 Gbps en tramos de 100 m y es el estándar económico para cableado horizontal de oficina y aulas. Es sensible a interferencias electromagnéticas y a la diafonía, por lo que conviene separarlo de cables de potencia y no superar los 100 m.",
     },
     CableSpec {
         medium: CableMedium::UtpCat6,
@@ -71,6 +77,8 @@ pub const CATALOG: [CableSpec; 7] = [
         connector_label: "RJ45",
         cost_per_meter_eur: 0.55,
         connector_cost_eur: 2.00,
+        simulator: "Se simula como un enlace Ethernet virtual con conector RJ45 y alcance máximo de 100 m; el plano 2D mide la ruta real y añade la holgura de rack. Es compatible con puertos RJ45 y con dispositivos que negocien 1 Gbps o 10 Gbps en tramos cortos. El simulador aplica validación de distancia, EMI, paredes y compatibilidad de conector, sin modelar atenuación física.",
+        real_world: "El UTP Cat6 tiene 4 pares trenzados con mejor separación y trenzado que Cat5e. Ofrece 1 Gbps hasta 100 m y 10 Gbps hasta unos 55 m; usa conectores y rosetas de categoría 6. Es habitual en instalaciones nuevas de voz y datos, aunque es más rígido y costoso de instalar que Cat5e.",
     },
     CableSpec {
         medium: CableMedium::UtpCat6a,
@@ -85,6 +93,8 @@ pub const CATALOG: [CableSpec; 7] = [
         connector_label: "RJ45 (Cat6a apantallado)",
         cost_per_meter_eur: 0.95,
         connector_cost_eur: 3.00,
+        simulator: "Se simula como enlace Ethernet de hasta 10 Gbps con conector RJ45 y alcance de 100 m. En NetLab se representa con veth/bridge dentro del netns y recibe una penalización simulada menor en zonas de interferencia EMI por su apantallamiento. La longitud y la compatibilidad del conector RJ45 se validan contra la ruta del plano.",
+        real_world: "El UTP Cat6a (augmented) admite 10 Gbps en todo el tramo de 100 m. Sus pares suelen estar apantallados individualmente o en conjunto, lo que mejora la inmunidad EMI y reduce la diafonía externa. Es más grueso, caro y difícil de instalar, y requiere conectores apantallados y puesta a tierra correcta; se usa en data centers y cableado 10GBase-T.",
     },
     CableSpec {
         medium: CableMedium::FiberMultimode,
@@ -105,6 +115,8 @@ pub const CATALOG: [CableSpec; 7] = [
         connector_label: "SFP/SFP+ (transceptor)",
         cost_per_meter_eur: 2.20,
         connector_cost_eur: 18.00,
+        simulator: "Se simula como enlace óptico virtual entre puertos SFP/SFP+ (transceptores), con alcance máximo de 400 m y alta inmunidad a interferencias. En el netns se traduce en un enlace virtual entre interfaces del laboratorio; el plano 2D calcula la longitud por la ruta y comprueba que los extremos tengan conector SFP o SFP+. No modela atenuación, OM3/OM4 ni presupuesto óptico real.",
+        real_world: "La fibra multimodo OM3/OM4 tiene núcleo de 50 µm y transmite luz por reflexión total interna. Con transceptores SFP/SFP+ alcanza 10–100 Gbps según el módulo y el alcance típico de hasta 400 m (OM4). Es inmune a EMI y se usa en enlaces cortos de campus y data centers; el cable es más delicado y los transceptores son costosos.",
     },
     CableSpec {
         medium: CableMedium::FiberSinglemode,
@@ -122,6 +134,8 @@ pub const CATALOG: [CableSpec; 7] = [
         connector_label: "SFP/SFP+ (transceptor monomodo)",
         cost_per_meter_eur: 0.90,
         connector_cost_eur: 35.00,
+        simulator: "Se simula como enlace óptico de largo alcance entre puertos SFP/SFP+ con un máximo de 10.000 m (10 km). NetLab usa la misma abstracción de enlace virtual que en multimodo, pero con conectores SFP/SFP+ y validación de distancia a gran escala en el plano 2D. No se simulan empalmes, atenuación ni módulos concretos.",
+        real_world: "La fibra monomodo OS2 tiene núcleo muy estrecho (unos 9 µm) y permite kilómetros de distancia sin repetidores: hasta 10 km a 10–100 Gbps según transceptor. Se emplea en enlaces troncales, metro y largas distancias; requiere transceptores y conectores de precisión, y los empalmes por fusión deben cuidarse.",
     },
     CableSpec {
         medium: CableMedium::DacTwinax,
@@ -142,6 +156,8 @@ pub const CATALOG: [CableSpec; 7] = [
         connector_label: "SFP+/SFP (DAC)",
         cost_per_meter_eur: 1.80,
         connector_cost_eur: 12.00,
+        simulator: "Se simula como enlace directo de cobre de hasta 5 m con transceptores SFP+/SFP (DAC): en el netns es un enlace virtual entre interfaces, con validación estricta de distancia y conector. Su baja longitud máxima lo hace adecuado solo para conexiones entre racks o equipos próximos; el simulador no modela la electrónica del módulo.",
+        real_world: "El cable DAC/Twinax integra dos pares de cobre apantallado con transceptores SFP/SFP+ fijos en los extremos. Ofrece 10–100 Gbps con baja latencia y bajo coste para distancias muy cortas, normalmente de 0,5 a 5 m, entre servidores y switches del mismo rack. No sirve para cableado horizontal largo y los módulos fijados limitan el tendido.",
     },
     CableSpec {
         medium: CableMedium::SerialConsole,
@@ -159,6 +175,8 @@ pub const CATALOG: [CableSpec; 7] = [
         connector_label: "Serial/consola (DB9/RJ45)",
         cost_per_meter_eur: 0.80,
         connector_cost_eur: 4.00,
+        simulator: "Se simula como enlace de consola virtual de baja velocidad (hasta 115,2 kbps) con conector serial/consola y alcance máximo de 15 m. En NetLab representa el acceso de consola a routers, switches o dispositivos sin depender de IP; se valida la distancia y el conector serial en el plano y se usa para prácticas de administración fuera de banda.",
+        real_world: "El cable de consola serial (habitualmente rollover DB9/RJ45 o USB-serial) transporta una UART a 115,2 kbps o menos. Su alcance práctico es de unos 15 m y se usa para acceder a la consola de routers, switches y dispositivos embarcados sin red IP. Es lento para datos, pero imprescindible para recuperación y configuración inicial.",
     },
 ];
 
@@ -806,6 +824,9 @@ mod tests {
             assert!(!spec.connector_label.trim().is_empty());
             assert!(spec.cost_per_meter_eur > 0.0);
             assert!(spec.connector_cost_eur >= 0.0);
+            assert!(!spec.simulator.trim().is_empty());
+            assert!(!spec.real_world.trim().is_empty());
+            assert_ne!(spec.simulator.trim(), spec.real_world.trim());
         }
     }
 

@@ -27,6 +27,9 @@ impl eframe::App for NativeApp {
 
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root_ui.ctx().clone();
+        self.status_hint = None;
+        help::begin_frame(&ctx);
+        help::sync_mode(&ctx, self.help_mode);
         while let Ok(msg) = self.rx.try_recv() {
             self.handle_msg(msg);
         }
@@ -64,10 +67,21 @@ impl eframe::App for NativeApp {
             .retain(|toast| toast.at.elapsed() < toast_lifetime(toast.error));
 
         self.show_shell(root_ui, &ctx);
+        if let Some(popup) = help::take_popup(&ctx) {
+            self.help_popup = Some(popup);
+            self.help_mode = false;
+        }
+        // Propaga también los cambios hechos fuera de los helpers (Esc).
+        help::sync_mode(&ctx, self.help_mode);
+        self.help_mode = help::is_mode(&ctx);
+        self.status_hint = help::latest_hint(&ctx);
         self.show_terminal_windows(&ctx);
         self.show_dialogs(&ctx);
         self.show_toasts(&ctx);
         self.handle_window_chrome(&ctx);
+        if self.help_mode {
+            ctx.set_cursor_icon(egui::CursorIcon::Help);
+        }
         self.save_window_prefs_if_due(now);
         if fade_alpha > 0.0 {
             self.show_boot_screen(&ctx, fade_alpha);

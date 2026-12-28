@@ -6,6 +6,7 @@ use egui::containers::menu::MenuButton;
 
 impl NativeApp {
     pub(super) fn show_status_bar(&mut self, ui: &mut egui::Ui) {
+        self.status_hint = help::latest_hint(ui.ctx());
         let zoom = if self.bottom_drawer_visible && self.drawer_tab == DrawerTab::Hood {
             self.hood_zoom
         } else {
@@ -35,15 +36,18 @@ impl NativeApp {
             if let Some(lab) = &self.lab_state {
                 let running = lab.vms.iter().filter(|vm| vm.state == "running").count();
                 ui.separator();
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{} {}",
-                        lab_type_icon(lab.lab_type),
-                        lab_type_label(lab.lab_type)
-                    ))
-                    .monospace()
-                    .color(palette().header_text),
-                );
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(
+                        egui::RichText::new(lab_type_icon(lab.lab_type))
+                            .color(palette().header_text),
+                    );
+                    ui.label(
+                        egui::RichText::new(lab_type_label(lab.lab_type))
+                            .monospace()
+                            .color(palette().header_text),
+                    );
+                });
                 ui.separator();
                 ui.label(
                     egui::RichText::new(format!("VMs: {running}/{}", lab.vms.len()))
@@ -69,6 +73,30 @@ impl NativeApp {
                     .color(palette().header_text),
                 );
             }
+            if self.help_mode {
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(egui_phosphor::regular::QUESTION)
+                        .color(palette().warn),
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "Modo ¿Qué es esto?: haz clic en un botón o panel para ver su descripción (Esc para salir)",
+                    )
+                    .color(palette().header_text),
+                );
+            } else if let Some(hint) = &self.status_hint {
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(egui_phosphor::regular::INFO)
+                        .color(palette().header_muted),
+                );
+                ui.label(
+                    egui::RichText::new(hint)
+                        .small()
+                        .color(palette().header_text),
+                );
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
@@ -87,7 +115,13 @@ impl NativeApp {
                     .color(palette().header_text),
                 )
                 .frame(false);
-                MenuButton::from_button(theme_button).ui(ui, |ui| self.theme_menu_items(ui));
+                let (theme_response, _) =
+                    MenuButton::from_button(theme_button).ui(ui, |ui| self.theme_menu_items(ui));
+                help::note(
+                    ui,
+                    &theme_response,
+                    "Elegir el tema de la interfaz (integrados y personalizados)",
+                );
                 ui.separator();
                 ui.label(
                     egui::RichText::new(format!("Zoom: {:>3.0}%", zoom * 100.0))

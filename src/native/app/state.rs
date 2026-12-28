@@ -1,5 +1,6 @@
 //! Estado local, tipos de mensajes y formularios del frontend nativo.
 
+use super::help::HelpPopup;
 use super::theme::ThemeDefinition;
 use crate::native::api::*;
 use crate::native::boot::{BootCommand, BootEvent, BootUi};
@@ -549,6 +550,14 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) ribbon_collapsed: bool,
     pub(in crate::native) show_shortcuts: bool,
     pub(in crate::native) show_about: bool,
+    // ayuda contextual, manual integrado y fichas de cables
+    pub(in crate::native) status_hint: Option<String>,
+    pub(in crate::native) help_mode: bool,
+    pub(in crate::native) help_popup: Option<HelpPopup>,
+    pub(in crate::native) show_manual: bool,
+    pub(in crate::native) manual_doc: usize,
+    pub(in crate::native) manual_filter: String,
+    pub(in crate::native) cable_info: Option<CableMedium>,
     // laboratorio realista: catálogo, editor del plano, rutas y presupuesto
     pub(in crate::native) show_cable_catalog: bool,
     pub(in crate::native) realistic_plan_editor: Option<RealisticPlan>,
@@ -709,6 +718,13 @@ impl NativeApp {
             ribbon_collapsed: false,
             show_shortcuts: false,
             show_about: false,
+            status_hint: None,
+            help_mode: false,
+            help_popup: None,
+            show_manual: false,
+            manual_doc: 0,
+            manual_filter: String::new(),
+            cable_info: None,
             show_cable_catalog: false,
             realistic_plan_editor: None,
             cable_route_form: None,

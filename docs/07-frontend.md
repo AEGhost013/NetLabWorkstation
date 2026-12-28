@@ -59,6 +59,14 @@ netlab-workstation gui --connect-only --port 8787
     (`LabCapabilities`: equipos comerciales, primitivas Linux y herramientas
     realistas de plano 2D/cables/costos) usadas por bienvenida,
     explorador, inspector, ribón, lienzo y diálogos.
+  - `help.rs`: ayuda contextual y modo «¿Qué es esto?». Mantiene en memoria temporal
+    de egui el aviso de hover, el estado del modo y el popup pendiente; registra
+    descripciones breves y explicaciones detalladas para botones/paneles, intercepta
+    clics en modo ayuda (incluido el lienzo) y construye el botón `(i)` de las fichas
+    de cable.
+  - `manual.rs`: manual de usuario integrado en el binario con `include_str!` de
+    `README.md` y los documentos de `docs/`, índice lateral filtrable y visor Markdown
+    ligero (títulos, listas, tablas, citas, separadores, código y formato inline).
   - `files.rs`: botones «Examinar…» con las ventanas nativas del sistema (`rfd`,
     backend XDG Portal) para cargar archivos existentes o elegir destino de guardado,
     con filtros por extensión y punto de partida derivado de la ruta escrita.
@@ -215,7 +223,8 @@ netlab-workstation gui --connect-only --port 8787
   `Ctrl+RePág`/`Ctrl+AvPág` documento anterior/siguiente, `Ctrl+1..5` documento directo,
   `F5`/`Shift+F5` iniciar/detener todas las VMs, `Ctrl++`/`Ctrl+-`/`Ctrl+0` zoom del
   lienzo activo, `Supr` eliminar la selección con confirmación, `F2` renombrar recurso,
-  `Ctrl+Mayús+T` siguiente tema y `Esc` cancelar cableado, cerrar un menú/diálogo o
+  `Ctrl+Mayús+T` siguiente tema, `Shift+F1` activar/desactivar el modo «¿Qué es esto?»
+  y `Esc` cancelar cableado, salir del modo ayuda, cerrar un menú/diálogo o
   deseleccionar. Los atajos no se disparan mientras se escribe en un campo, terminal o
   hay un diálogo/menú abierto.
 
@@ -319,6 +328,32 @@ netlab-workstation gui --connect-only --port 8787
   app se cierran todas las ventanas y se envía `Close` a sus sesiones WebSocket.
 - Las plantillas, el ajuste al espacio, la persistencia y las claves de ventana tienen
   tests unitarios en `window_layout.rs` y `windows.rs`.
+
+#### Ayuda contextual, manual integrado y fichas de cables
+
+- **Ayuda contextual**: `NativeApp::status_hint` se limpia al inicio de cada frame y
+  recoge el aviso breve del control bajo el cursor; la barra de estado lo muestra junto
+  al icono `INFO`. Ribbon, cabecera, menús, explorador, inspector, controles del lienzo
+  (topología lógica y plano realista) y botones de catálogo registran su descripción.
+  La insignia del tipo de laboratorio en la barra de estado separa icono y etiqueta
+  usando un glifo Phosphor válido (sin el glifo roto `▯`).
+- **Modo «¿Qué es esto?» (`Shift+F1` o Ayuda → ¿Qué es esto?)**: cambia el cursor a
+  `Help`, muestra en la barra de estado el aviso «Modo ¿Qué es esto?: haz clic en un
+  botón o panel para ver su descripción (Esc para salir)», intercepta el siguiente clic
+  sobre un control o el lienzo sin ejecutar su acción, abre una `egui::Window` movible
+  con la explicación detallada y desactiva el modo. `Esc` sale del modo; los menús
+  contextuales y los botones deshabilitados no se interceptan.
+- **Manual de usuario** (Ayuda → Manual de usuario): ventana movible y redimensionable
+  con índice lateral filtrable y visor Markdown limpio; los documentos (`README.md`,
+  `docs/README.md`, `docs/01`–`12`, `plan-reorganizacion.md` y `roadmap.md`) se
+  incrustan en el binario con `include_str!`, sin dependencia adicional ni acceso a
+  disco en tiempo de ejecución.
+- **Fichas técnicas de cables**: botón `(i)` (`egui_phosphor::regular::INFO`) junto a
+  cada medio en el catálogo comparativo, en el selector de medio/ruta, en el inspector
+  del cable realista y en el inspector de cables de los laboratorios de alto/bajo nivel.
+  Abre una ventana con datos de velocidad, alcance, EMI y conector, y dos bloques
+  separados: **En el simulador** (`CableSpec::simulator`) y **En la vida real**
+  (`CableSpec::real_world`).
 
 #### Alcance y limitaciones
 

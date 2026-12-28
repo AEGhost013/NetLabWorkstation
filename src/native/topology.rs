@@ -198,21 +198,49 @@ impl NativeApp {
         ui.horizontal(|ui| {
             ui.heading(topology_heading(lab_type));
             ui.separator();
-            if ui.button("−").on_hover_text("Alejar (Ctrl+-)").clicked() {
+            let zoom_out = ui.button("−").on_hover_text("Alejar (Ctrl+-)");
+            help::note(ui, &zoom_out, "Alejar (Ctrl+-)");
+            if help::clicked(
+                ui,
+                &zoom_out,
+                "Alejar",
+                "Alejar (Ctrl+-)",
+                "Reduce el zoom del lienzo para ver más parte de la topología.",
+            ) {
                 self.topo_zoom = (self.topo_zoom * 0.85).max(0.4);
             }
-            if ui.button("+").on_hover_text("Acercar (Ctrl++)").clicked() {
+            let zoom_in = ui.button("+").on_hover_text("Acercar (Ctrl++)");
+            help::note(ui, &zoom_in, "Acercar (Ctrl++)");
+            if help::clicked(
+                ui,
+                &zoom_in,
+                "Acercar",
+                "Acercar (Ctrl++)",
+                "Aumenta el zoom del lienzo para inspeccionar nodos y cables con más detalle.",
+            ) {
                 self.topo_zoom = (self.topo_zoom * 1.15).min(2.4);
             }
-            if ui
-                .button("Centrar")
-                .on_hover_text("Centrar vista (Ctrl+0)")
-                .clicked()
-            {
+            let center = ui.button("Centrar").on_hover_text("Centrar vista (Ctrl+0)");
+            help::note(ui, &center, "Centrar vista (Ctrl+0)");
+            if help::clicked(
+                ui,
+                &center,
+                "Centrar vista",
+                "Centrar vista (Ctrl+0)",
+                "Restablece el zoom al 100 % y el desplazamiento al origen del lienzo.",
+            ) {
                 self.topo_zoom = 1.0;
                 self.topo_pan = Vec2::ZERO;
             }
-            if ui.button("Restablecer disposición").clicked() {
+            let reset = ui.button("Restablecer disposición");
+            help::note(ui, &reset, "Recolocar los nodos en la disposición inicial");
+            if help::clicked(
+                ui,
+                &reset,
+                "Restablecer disposición",
+                "Recolocar los nodos en la disposición inicial",
+                "Mueve todos los nodos a una cuadrícula ordenada y guarda la nueva disposición en el laboratorio.",
+            ) {
                 let mut positions: HashMap<String, Position> = HashMap::new();
                 if let Some(state) = &mut self.lab_state {
                     for (i, node) in state.logical.nodes.iter_mut().enumerate() {
@@ -272,7 +300,15 @@ impl NativeApp {
                     )
                 };
                 ui.label(egui::RichText::new(pick_hint).color(palette().warn));
-                if ui.small_button("Cancelar").clicked() {
+                let cancel = ui.small_button("Cancelar");
+                help::note(ui, &cancel, "Cancelar el cableado en curso");
+                if help::clicked(
+                    ui,
+                    &cancel,
+                    "Cancelar cableado",
+                    "Cancelar el cableado en curso",
+                    "Cancela la selección del primer puerto y sale del modo de conexión.",
+                ) {
                     self.port_pick = None;
                 }
             });
@@ -286,6 +322,20 @@ impl NativeApp {
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         if !ui.is_rect_visible(rect) {
             return;
+        }
+        help::note(
+            ui,
+            &response,
+            "Lienzo de topología: arrastra nodos, usa la rueda para zoom y haz clic en dos puertos para cablear",
+        );
+        let help_canvas_click = help::is_mode(ui.ctx()) && response.clicked();
+        if help_canvas_click {
+            help::trigger(
+                ui.ctx(),
+                "Lienzo de topología",
+                "Área interactiva donde se dibujan nodos, puertos y cables del laboratorio",
+                "Arrastra un nodo para moverlo, usa la rueda del ratón o los botones de zoom para acercar/alejar, mantén pulsado el botón central para desplazar el lienzo y haz clic en dos puertos para conectarlos. El clic derecho abre el menú contextual del nodo, cable o fondo.",
+            );
         }
 
         // Zoom con rueda manteniendo fijo el punto bajo el cursor.
@@ -322,7 +372,7 @@ impl NativeApp {
 
         // Clic primario sobre el lienzo (el `Response` ya respeta ventanas,
         // menús y capas superiores): puertos, cables o nodos.
-        if response.clicked() {
+        if !help_canvas_click && response.clicked() {
             if let Some(ptr) = response.interact_pointer_pos() {
                 let mut hit_port: Option<CableEndpoint> = None;
                 for node in &lab.logical.nodes {
@@ -988,7 +1038,18 @@ impl NativeApp {
                     cable.a.port,
                     cable.b.port
                 ));
-                ui.label(format!("Tipo: {}", cable.kind));
+                ui.horizontal(|ui| {
+                    ui.label(format!("Tipo: {}", cable.kind));
+                    if lab.lab_type != LabType::Realistic {
+                        let medium = match lab.lab_type {
+                            LabType::LowLevel => CableMedium::UtpCat5e,
+                            _ => CableMedium::UtpCat6,
+                        };
+                        if help::cable_info_button(ui, medium) {
+                            self.cable_info = Some(medium);
+                        }
+                    }
+                });
                 if let Some(aux) = &cable.aux_bridge {
                     ui.label(format!("Bridge auxiliar: {aux}"));
                 }
@@ -1003,7 +1064,15 @@ impl NativeApp {
                     self.realistic_cable_inspector(ui, lab, &cable_clone);
                 }
                 ui.add_space(6.0);
-                if ui.button("Desconectar cable").clicked() {
+                let disconnect = ui.button("Desconectar cable");
+                help::note(ui, &disconnect, "Desconectar y eliminar este cable");
+                if help::clicked(
+                    ui,
+                    &disconnect,
+                    "Desconectar cable",
+                    "Desconectar y eliminar este cable",
+                    "Pide confirmación antes de eliminar el enlace y liberar sus puertos.",
+                ) {
                     if let Some(lab_id) = self.current_lab.clone() {
                         self.confirm_action(ConfirmAction::DisconnectCable {
                             lab: lab_id,
@@ -1042,14 +1111,30 @@ impl NativeApp {
                     egui::Frame::group(ui.style()).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.strong(&port.name);
-                            if ui.small_button("Cablear").clicked() {
+                            let wire = ui.small_button("Cablear");
+                            help::note(ui, &wire, "Iniciar el cableado desde este puerto");
+                            if help::clicked(
+                                ui,
+                                &wire,
+                                "Cablear",
+                                "Iniciar el cableado desde este puerto",
+                                "Marca este puerto como origen; a continuación elige otro puerto del lienzo o del inspector para conectar el cable.",
+                            ) {
                                 self.port_pick = Some(CableEndpoint {
                                     node: node.id.clone(),
                                     port: port.id.clone(),
                                 });
                             }
                             if let Some(cable) = connected {
-                                if ui.small_button("Quitar cable").clicked() {
+                                let unwire = ui.small_button("Quitar cable");
+                                help::note(ui, &unwire, "Desconectar este puerto");
+                                if help::clicked(
+                                    ui,
+                                    &unwire,
+                                    "Quitar cable",
+                                    "Desconectar este puerto",
+                                    "Pide confirmación antes de eliminar el cable conectado a este puerto.",
+                                ) {
                                     if let Some(lab_id) = self.current_lab.clone() {
                                         self.confirm_action(ConfirmAction::DisconnectCable {
                                             lab: lab_id,

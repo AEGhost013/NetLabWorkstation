@@ -57,7 +57,15 @@ impl NativeApp {
                                 .color(palette().muted),
                         );
                     });
-                    if ui.small_button("Cambiar").clicked() {
+                    let change = ui.small_button("Cambiar");
+                    help::note(ui, &change, "Volver al inicio para cambiar de laboratorio");
+                    if help::clicked(
+                        ui,
+                        &change,
+                        "Cambiar de laboratorio",
+                        "Volver al inicio para cambiar de laboratorio",
+                        "Cierra la vista del laboratorio actual y vuelve a la pantalla de inicio para elegir o crear otro.",
+                    ) {
                         self.view = View::Welcome;
                     }
                 });
@@ -97,13 +105,16 @@ impl NativeApp {
                             let icon = visual.glyph(node.kind);
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(icon).color(color));
-                                if ui
-                                    .selectable_label(
-                                        self.selected_node.as_deref() == Some(&node.id),
-                                        &node.name,
-                                    )
-                                    .clicked()
-                                {
+                                let row = ui.selectable_label(
+                                    self.selected_node.as_deref() == Some(&node.id),
+                                    &node.name,
+                                );
+                                let short = format!("Seleccionar el nodo «{}» en el inspector", node.name);
+                                help::note(ui, &row, &short);
+                                let details = format!(
+                                    "{short}. Vuelve a pulsarlo para deseleccionarlo. El inspector muestra sus datos y acciones."
+                                );
+                                if help::clicked(ui, &row, &node.name, &short, &details) {
                                     if self.selected_node.as_deref() == Some(&node.id) {
                                         self.selected_node = None;
                                         self.port_pick = None;
@@ -148,13 +159,19 @@ impl NativeApp {
                                 endpoint_name(&cable.a.node, &cable.a.port),
                                 endpoint_name(&cable.b.node, &cable.b.port)
                             );
-                            if ui
-                                .selectable_label(
-                                    self.selected_cable.as_deref() == Some(&cable.id),
-                                    label,
-                                )
-                                .clicked()
-                            {
+                            let row = ui.selectable_label(
+                                self.selected_cable.as_deref() == Some(&cable.id),
+                                label,
+                            );
+                            let short = "Seleccionar este enlace en el inspector";
+                            help::note(ui, &row, short);
+                            if help::clicked(
+                                ui,
+                                &row,
+                                "Enlace",
+                                short,
+                                "Muestra el tipo, las interfaces y las acciones del enlace seleccionado.",
+                            ) {
                                 if self.selected_cable.as_deref() == Some(&cable.id) {
                                     self.selected_cable = None;
                                     self.port_pick = None;

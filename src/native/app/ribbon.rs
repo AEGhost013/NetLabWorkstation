@@ -1231,7 +1231,13 @@ fn ribbon_small(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool, toolt
     } else {
         response.on_disabled_hover_text(format!("{tooltip} · Requiere un laboratorio abierto"))
     };
-    response.clicked()
+    help::note(ui, &response, tooltip);
+    if enabled {
+        let details = help::detail_for(label, tooltip);
+        response.clicked() && !help::register(ui, &response, label, tooltip, &details)
+    } else {
+        false
+    }
 }
 
 fn ribbon_tab_button(ui: &mut egui::Ui, label: &str, active: bool) -> bool {

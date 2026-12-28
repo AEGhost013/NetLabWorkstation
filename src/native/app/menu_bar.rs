@@ -108,46 +108,13 @@ impl NativeApp {
         .fill(palette().header_dark)
         .stroke(egui::Stroke::NONE)
         .corner_radius(egui::CornerRadius::same(RADIUS_SM));
-        MenuButton::from_button(button).ui(ui, |ui| {
-            if ui.button("Inicio\tCtrl+H").clicked() {
-                self.view = View::Welcome;
-                ui.close();
-            }
-            if ui.button("Nuevo laboratorio…\tCtrl+N").clicked() {
-                self.open_new_lab_dialog();
-                ui.close();
-            }
-            if ui.button("Importar laboratorio…").clicked() {
-                self.view = View::Resources;
-                ui.close();
-            }
-            if ui
-                .add_enabled(
-                    self.current_lab.is_some(),
-                    egui::Button::new("Exportar laboratorio…"),
-                )
-                .on_disabled_hover_text("Abre un laboratorio para poder exportarlo")
-                .clicked()
-            {
-                self.open_resource_export_dialog();
-                ui.close();
-            }
-            ui.separator();
-            if ui.button("Recursos…\tCtrl+R").clicked() {
-                self.view = View::Resources;
-                ui.close();
-            }
-            ui.separator();
-            if ui.button("Preferencias / Ajustes…\tCtrl+,").clicked() {
-                self.view = View::Settings;
-                ui.close();
-            }
-            ui.separator();
-            if ui.button("Salir").clicked() {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                ui.close();
-            }
-        });
+        let (menu_response, _) =
+            MenuButton::from_button(button).ui(ui, |ui| self.file_menu_items(ui));
+        help::note(
+            ui,
+            &menu_response,
+            "Menú Archivo: inicio, nuevo laboratorio, importar/exportar y ajustes",
+        );
     }
 
     /// Menú «Ver»: tema de la interfaz, color de acento y visibilidad de paneles.
@@ -161,45 +128,13 @@ impl NativeApp {
         .fill(palette().header_dark)
         .stroke(egui::Stroke::NONE)
         .corner_radius(egui::CornerRadius::same(RADIUS_SM));
-        MenuButton::from_button(button).ui(ui, |ui| {
-            ui.menu_button(format!("{}  Tema", egui_phosphor::regular::PALETTE), |ui| {
-                self.theme_menu_items(ui);
-            });
-            ui.separator();
-            if ui
-                .selectable_label(self.explorer_visible, "Explorador\tCtrl+B")
-                .clicked()
-            {
-                self.explorer_visible = !self.explorer_visible;
-                ui.close();
-            }
-            if ui
-                .selectable_label(self.inspector_visible, "Inspector\tCtrl+I")
-                .clicked()
-            {
-                self.inspector_visible = !self.inspector_visible;
-                ui.close();
-            }
-            if ui
-                .selectable_label(self.bottom_drawer_visible, "Cajón inferior\tCtrl+J")
-                .clicked()
-            {
-                self.bottom_drawer_visible = !self.bottom_drawer_visible;
-                ui.close();
-            }
-            if ui
-                .selectable_label(!self.ribbon_collapsed, "Mostrar ribbon\tCtrl+F1")
-                .clicked()
-            {
-                self.ribbon_collapsed = !self.ribbon_collapsed;
-                ui.close();
-            }
-            ui.separator();
-            if ui.button("Ajustes de apariencia…").clicked() {
-                self.view = View::Settings;
-                ui.close();
-            }
-        });
+        let (menu_response, _) =
+            MenuButton::from_button(button).ui(ui, |ui| self.view_menu_items(ui));
+        help::note(
+            ui,
+            &menu_response,
+            "Menú Ver: tema, visibilidad de paneles y apariencia",
+        );
     }
 
     /// Entradas del catálogo de temas (integrados + personalizados) para los
@@ -273,7 +208,7 @@ impl NativeApp {
         let saved_layout = !self.window_prefs.saved_layout.is_empty();
         let has_windows = !self.windows.is_empty();
 
-        MenuButton::from_button(button).ui(ui, |ui| {
+        let (menu_response, _) = MenuButton::from_button(button).ui(ui, |ui| {
             ui.menu_button(
                 format!(
                     "{}  Abrir ventanas de equipos",
@@ -430,6 +365,11 @@ impl NativeApp {
                 },
             );
         });
+        help::note(
+            ui,
+            &menu_response,
+            "Menú Ventanas: abrir consolas/VNC, disposición y modo de ventanas",
+        );
     }
 
     /// Menú «Ayuda» alineado a la derecha de las pestañas del ribbon.
@@ -440,16 +380,159 @@ impl NativeApp {
                 .color(palette().header_text),
         )
         .frame(false);
-        MenuButton::from_button(button).ui(ui, |ui| {
-            if ui.button("Atajos de teclado").clicked() {
-                self.show_shortcuts = true;
-                ui.close();
+        let (menu_response, _) =
+            MenuButton::from_button(button).ui(ui, |ui| self.help_menu_items(ui));
+        help::note(
+            ui,
+            &menu_response,
+            "Menú Ayuda: ¿Qué es esto?, manual de usuario, atajos y acerca de",
+        );
+    }
+
+    fn file_menu_items(&mut self, ui: &mut egui::Ui) {
+        let items: [(&str, &str); 7] = [
+            ("Inicio\tCtrl+H", "Volver a la pantalla de inicio"),
+            (
+                "Nuevo laboratorio…\tCtrl+N",
+                "Crear un laboratorio aislado nuevo",
+            ),
+            (
+                "Importar laboratorio…",
+                "Abrir Recursos para importar una topología JSON",
+            ),
+            (
+                "Exportar laboratorio…",
+                "Guardar la topología activa en la biblioteca",
+            ),
+            ("Recursos…\tCtrl+R", "Abrir el explorador de recursos"),
+            (
+                "Preferencias / Ajustes…\tCtrl+,",
+                "Abrir las preferencias y el preflight",
+            ),
+            ("Salir", "Cerrar NetLab Workstation"),
+        ];
+        for (label, short) in items {
+            let enabled = label != "Exportar laboratorio…" || self.current_lab.is_some();
+            let response = ui.add_enabled(enabled, egui::Button::new(label));
+            help::note(ui, &response, short);
+            if enabled {
+                let title = label
+                    .split('\t')
+                    .next()
+                    .unwrap_or(label)
+                    .trim_end_matches('…');
+                let details = help::detail_for(title, short);
+                if help::clicked(ui, &response, title, short, &details) {
+                    self.run_file_menu_action(label, ui);
+                    ui.close();
+                }
             }
-            if ui.button("Acerca de NetLab Workstation").clicked() {
-                self.show_about = true;
-                ui.close();
+        }
+        ui.separator();
+    }
+
+    fn run_file_menu_action(&mut self, label: &str, ui: &mut egui::Ui) {
+        match label {
+            "Inicio\tCtrl+H" => self.view = View::Welcome,
+            "Nuevo laboratorio…\tCtrl+N" => self.open_new_lab_dialog(),
+            "Importar laboratorio…" => self.view = View::Resources,
+            "Exportar laboratorio…" => self.open_resource_export_dialog(),
+            "Recursos…\tCtrl+R" => self.view = View::Resources,
+            "Preferencias / Ajustes…\tCtrl+," => self.view = View::Settings,
+            "Salir" => {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
+            _ => {}
+        }
+    }
+
+    fn view_menu_items(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button(format!("{}  Tema", egui_phosphor::regular::PALETTE), |ui| {
+            self.theme_menu_items(ui);
         });
+        ui.separator();
+        let toggle_items = [
+            ("Explorador\tCtrl+B", self.explorer_visible),
+            ("Inspector\tCtrl+I", self.inspector_visible),
+            ("Cajón inferior\tCtrl+J", self.bottom_drawer_visible),
+            ("Mostrar ribbon\tCtrl+F1", !self.ribbon_collapsed),
+        ];
+        for (label, active) in toggle_items {
+            let short = match label {
+                "Explorador\tCtrl+B" => "Mostrar u ocultar el explorador",
+                "Inspector\tCtrl+I" => "Mostrar u ocultar el inspector contextual",
+                "Cajón inferior\tCtrl+J" => "Mostrar u ocultar el cajón inferior",
+                _ => "Mostrar u ocultar el cuerpo del ribbon",
+            };
+            let response = ui.selectable_label(active, label);
+            help::note(ui, &response, short);
+            let details = help::detail_for(label, short);
+            if help::clicked(ui, &response, label, short, &details) {
+                match label {
+                    "Explorador\tCtrl+B" => self.explorer_visible = !self.explorer_visible,
+                    "Inspector\tCtrl+I" => self.inspector_visible = !self.inspector_visible,
+                    "Cajón inferior\tCtrl+J" => {
+                        self.bottom_drawer_visible = !self.bottom_drawer_visible
+                    }
+                    _ => self.ribbon_collapsed = !self.ribbon_collapsed,
+                }
+                ui.close();
+            }
+        }
+        ui.separator();
+        let response = ui.button("Ajustes de apariencia…");
+        help::note(ui, &response, "Abrir los ajustes de apariencia");
+        let details = help::detail_for("Ajustes de apariencia…", "Abrir los ajustes de apariencia");
+        if help::clicked(
+            ui,
+            &response,
+            "Ajustes de apariencia…",
+            "Abrir los ajustes de apariencia",
+            &details,
+        ) {
+            self.view = View::Settings;
+            ui.close();
+        }
+    }
+
+    fn help_menu_items(&mut self, ui: &mut egui::Ui) {
+        let entries: [(&str, &str); 4] = [
+            (
+                "¿Qué es esto?\tShift+F1",
+                "Activa el modo de ayuda interactiva y muestra la explicación de lo que pulses",
+            ),
+            (
+                "Manual de usuario",
+                "Abre el manual integrado con README y documentación técnica navegable",
+            ),
+            (
+                "Atajos de teclado",
+                "Muestra el listado completo de atajos globales",
+            ),
+            (
+                "Acerca de NetLab Workstation",
+                "Muestra la versión, el motor egui y el propósito de la aplicación",
+            ),
+        ];
+        for (label, short) in entries {
+            let response = ui.button(label);
+            help::note(ui, &response, short);
+            let title = label.split('\t').next().unwrap_or(label);
+            let details = help::detail_for(title, short);
+            if help::clicked(ui, &response, title, short, &details) {
+                match label {
+                    "¿Qué es esto?\tShift+F1" => {
+                        self.help_mode = !self.help_mode;
+                        self.help_popup = None;
+                        help::sync_mode(ui.ctx(), self.help_mode);
+                    }
+                    "Manual de usuario" => self.show_manual = true,
+                    "Atajos de teclado" => self.show_shortcuts = true,
+                    _ => self.show_about = true,
+                }
+                ui.close();
+            }
+        }
     }
 }
 

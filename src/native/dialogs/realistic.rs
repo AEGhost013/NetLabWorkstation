@@ -45,6 +45,7 @@ impl NativeApp {
         self.dialog_cable_catalog(ctx);
         self.dialog_realistic_plan_editor(ctx);
         self.dialog_cable_route(ctx);
+        self.dialog_cable_info(ctx);
         self.dialog_budget_export(ctx);
     }
 
@@ -54,6 +55,7 @@ impl NativeApp {
         }
         let mut open = true;
         let mut close_requested = false;
+        let mut catalog_info: Option<CableMedium> = None;
         egui::Window::new("Catálogo comparativo de cables y medios")
             .movable(true)
             .collapsible(false)
@@ -78,6 +80,9 @@ impl NativeApp {
                             egui::Frame::group(ui.style()).show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.strong(spec.label);
+                                    if help::cable_info_button(ui, spec.medium) {
+                                        catalog_info = Some(spec.medium);
+                                    }
                                     ui.label(
                                         egui::RichText::new(format!(
                                             "{} · hasta {} · EMI {}",
@@ -119,6 +124,9 @@ impl NativeApp {
                     close_requested = true;
                 }
             });
+        if let Some(medium) = catalog_info {
+            self.cable_info = Some(medium);
+        }
         if !open || close_requested {
             self.show_cable_catalog = false;
         }
@@ -411,6 +419,7 @@ impl NativeApp {
         let mut open = true;
         let mut cancel = false;
         let mut save = false;
+        let mut route_info: Option<CableMedium> = None;
         egui::Window::new("Medio y ruta del cable")
             .movable(true)
             .collapsible(false)
@@ -426,13 +435,22 @@ impl NativeApp {
                         .selected_text(cable_spec(form.medium).label)
                         .show_ui(ui, |ui| {
                             for medium in CableMedium::ALL {
-                                ui.selectable_value(
-                                    &mut form.medium,
-                                    medium,
-                                    cable_spec(medium).label,
-                                );
+                                let spec = cable_spec(medium);
+                                ui.horizontal(|ui| {
+                                    ui.selectable_value(
+                                        &mut form.medium,
+                                        medium,
+                                        spec.label,
+                                    );
+                                    if help::cable_info_button(ui, medium) {
+                                        route_info = Some(medium);
+                                    }
+                                });
                             }
                         });
+                    if help::cable_info_button(ui, form.medium) {
+                        route_info = Some(form.medium);
+                    }
                     ui.separator();
                     ui.label("Holgura vertical/rack:");
                     ui.add(
@@ -564,6 +582,9 @@ impl NativeApp {
                 cancel = cancel || cancel_clicked;
                 save = save_clicked && validation.is_ok();
             });
+        if let Some(medium) = route_info {
+            self.cable_info = Some(medium);
+        }
         if !open || cancel {
             self.cable_route_form = None;
         } else if save {
@@ -585,6 +606,74 @@ impl NativeApp {
             self.cable_route_form = None;
         } else {
             self.cable_route_form = Some(form);
+        }
+    }
+
+    fn dialog_cable_info(&mut self, ctx: &egui::Context) {
+        let Some(medium) = self.cable_info else {
+            return;
+        };
+        let spec = cable_spec(medium);
+        let mut open = true;
+        let mut close_requested = false;
+        egui::Window::new(format!(
+            "{}  Ficha técnica · {}",
+            egui_phosphor::regular::INFO,
+            spec.label
+        ))
+        .movable(true)
+        .collapsible(false)
+        .resizable(true)
+        .default_width(480.0)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("Velocidad máx.: {}", spec.max_speed_label))
+                        .small(),
+                );
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(format!("Alcance: {}", format_meters(spec.max_distance_m)))
+                        .small(),
+                );
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(format!("EMI: {}", spec.emi_resistance.label())).small(),
+                );
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(format!("Conector: {}", spec.connector_label)).small(),
+                );
+            });
+            ui.separator();
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.strong("En el simulador");
+                ui.add_space(4.0);
+                ui.label(spec.simulator);
+            });
+            ui.add_space(SPACE_XS);
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.strong("En la vida real");
+                ui.add_space(4.0);
+                ui.label(spec.real_world);
+            });
+            ui.add_space(SPACE_XS);
+            ui.label(
+                egui::RichText::new(format!(
+                    "Referencia de coste: {}/m + {} por conector",
+                    format_eur(spec.cost_per_meter_eur),
+                    format_eur(spec.connector_cost_eur)
+                ))
+                .small()
+                .color(palette().muted),
+            );
+            if escape_pressed(ui) {
+                close_requested = true;
+            }
+        });
+        if !open || close_requested {
+            self.cable_info = None;
         }
     }
 

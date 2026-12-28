@@ -112,7 +112,7 @@
 - [x] 1. Centralizar los atajos globales en `shell.rs`, añadir los atajos nuevos y enfocar las búsquedas de Recursos/Inicio.
 - [x] 2. Añadir menús contextuales reutilizables en Topología (nodos, cables y lienzo vacío), Máquinas, Red, Bajo el capó y Recursos.
 - [x] 3. Tests unitarios de navegación/atajos y documentación sincronizada (`docs/07-frontend.md`, `AGENTS.md` si cambia el mapa).
-- [ ] 4. Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `node --check`, `bash -n`) y limpieza.
+- [x] 4. Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `node --check`, `bash -n`) y limpieza.
 
 ## Teclado directo en la terminal (TTY)
 
@@ -169,3 +169,11 @@
 - [x] 3. Sincronizar documentación y reglas de agentes eliminando todas las referencias a la interfaz legacy.
 - [x] 4. Promover la versión del proyecto a `1.2.0`.
 - [x] 5. Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `bash -n install.sh plugins/wireshark/run`) y limpieza.
+
+## Ayuda contextual, manual integrado y fichas de cables
+
+- [x] 1. Añadir `status_hint` al estado y descripciones breves al pasar el cursor por Ribbon, menús, explorador, inspector y controles del lienzo; mostrar el aviso en la barra de estado y corregir el icono del tipo de laboratorio.
+- [x] 2. Implementar el modo «¿Qué es esto?» (`Shift+F1`) con cursor de ayuda, aviso en la barra de estado, intercepción de clics y ventana flotante con la explicación detallada.
+- [x] 3. Integrar un «Manual de usuario» en el menú Ayuda con índice lateral y visor Markdown ligero sobre los documentos `.md` del repositorio.
+- [x] 4. Añadir botón `(i)` por tipo de cable en catálogo, selector de medio e inspector con ventana dividida entre «En el simulador» y «En la vida real».
+- [x] 5. Tests unitarios, documentación sincronizada y verificación (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo check`).

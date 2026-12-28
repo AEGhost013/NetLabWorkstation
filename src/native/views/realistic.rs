@@ -86,24 +86,60 @@ impl NativeApp {
         ui.horizontal(|ui| {
             ui.heading("Plano 2D realista");
             ui.separator();
-            if ui.button("−").on_hover_text("Alejar (Ctrl+-)").clicked() {
+            let zoom_out = ui.button("−").on_hover_text("Alejar (Ctrl+-)");
+            help::note(ui, &zoom_out, "Alejar (Ctrl+-)");
+            if help::clicked(
+                ui,
+                &zoom_out,
+                "Alejar",
+                "Alejar (Ctrl+-)",
+                "Reduce el zoom del lienzo para ver más parte de la topología.",
+            ) {
                 self.topo_zoom = (self.topo_zoom * 0.85).max(0.4);
             }
-            if ui.button("+").on_hover_text("Acercar (Ctrl++)").clicked() {
+            let zoom_in = ui.button("+").on_hover_text("Acercar (Ctrl++)");
+            help::note(ui, &zoom_in, "Acercar (Ctrl++)");
+            if help::clicked(
+                ui,
+                &zoom_in,
+                "Acercar",
+                "Acercar (Ctrl++)",
+                "Aumenta el zoom del lienzo para inspeccionar nodos y cables con más detalle.",
+            ) {
                 self.topo_zoom = (self.topo_zoom * 1.15).min(2.4);
             }
-            if ui
-                .button("Centrar")
-                .on_hover_text("Centrar vista (Ctrl+0)")
-                .clicked()
-            {
+            let center = ui.button("Centrar").on_hover_text("Centrar vista (Ctrl+0)");
+            help::note(ui, &center, "Centrar vista (Ctrl+0)");
+            if help::clicked(
+                ui,
+                &center,
+                "Centrar vista",
+                "Centrar vista (Ctrl+0)",
+                "Restablece el zoom al 100 % y el desplazamiento al origen del lienzo.",
+            ) {
                 self.topo_zoom = 1.0;
                 self.topo_pan = Vec2::ZERO;
             }
-            if ui.button("Editar plano…").clicked() {
+            let edit_plan = ui.button("Editar plano…");
+            help::note(ui, &edit_plan, "Editar escala, sala, paredes, interferencias y costes");
+            if help::clicked(
+                ui,
+                &edit_plan,
+                "Editar plano…",
+                "Editar escala, sala, paredes, interferencias y costes",
+                "Abre el editor del plano 2D realista: escala, dimensiones, paredes, puertas, bandejas, zonas EMI y coste de cada equipo.",
+            ) {
                 header_edit_plan = true;
             }
-            if ui.button("Catálogo de cables").clicked() {
+            let catalog = ui.button("Catálogo de cables");
+            help::note(ui, &catalog, "Abrir el catálogo comparativo de cables y medios");
+            if help::clicked(
+                ui,
+                &catalog,
+                "Catálogo de cables",
+                "Abrir el catálogo comparativo de cables y medios",
+                "Muestra velocidad, alcance, EMI, conectores y costes de todos los medios disponibles, con su ficha técnica.",
+            ) {
                 header_catalog = true;
             }
             ui.label(
@@ -172,7 +208,15 @@ impl NativeApp {
                     ))
                     .color(palette().warn),
                 );
-                if ui.small_button("Cancelar").clicked() {
+                let cancel = ui.small_button("Cancelar");
+                help::note(ui, &cancel, "Cancelar el cableado en curso");
+                if help::clicked(
+                    ui,
+                    &cancel,
+                    "Cancelar cableado",
+                    "Cancelar el cableado en curso",
+                    "Cancela la selección del primer puerto y sale del modo de conexión.",
+                ) {
                     self.port_pick = None;
                 }
             });
@@ -186,6 +230,20 @@ impl NativeApp {
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         if !ui.is_rect_visible(rect) {
             return;
+        }
+        help::note(
+            ui,
+            &response,
+            "Plano 2D: arrastra equipos, rueda para zoom y clic en un cable para inspeccionarlo",
+        );
+        let help_canvas_click = help::is_mode(ui.ctx()) && response.clicked();
+        if help_canvas_click {
+            help::trigger(
+                ui.ctx(),
+                "Plano 2D realista",
+                "Sala a escala con equipos, paredes, zonas de interferencia y rutas de cables",
+                "Arrastra equipos para colocarlos en metros, usa la rueda para acercar/alejar y el botón central para desplazar el plano. Haz clic en un cable o equipo para inspeccionarlo; las alertas de distancia, paredes, EMI y conectores se recalculan automáticamente.",
+            );
         }
 
         // Zoom con rueda manteniendo fijo el punto bajo el cursor.
@@ -263,7 +321,7 @@ impl NativeApp {
         }
 
         // Clic primario: puertos no aplican; selecciona cable, equipo o vacía.
-        if response.clicked() {
+        if !help_canvas_click && response.clicked() {
             if let Some(ptr) = response.interact_pointer_pos() {
                 let mut hit_cable = None;
                 for (id, _, screen) in &cable_routes {
@@ -545,7 +603,12 @@ impl NativeApp {
             cable_route(plan, cable, &install).map(|route| route_length_m(&route, install.slack_m));
         ui.separator();
         ui.strong("Instalación física");
-        ui.label(format!("Medio: {}", spec.label));
+        ui.horizontal(|ui| {
+            ui.label(format!("Medio: {}", spec.label));
+            if help::cable_info_button(ui, install.medium) {
+                self.cable_info = Some(install.medium);
+            }
+        });
         match length {
             Some(len) => {
                 let over = len > spec.max_distance_m + 1e-9;
@@ -601,7 +664,15 @@ impl NativeApp {
             );
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Editar medio y ruta…").clicked() {
+            let edit = ui.button("Editar medio y ruta…");
+            help::note(ui, &edit, "Cambiar el medio, la holgura y los puntos de ruta del cable");
+            if help::clicked(
+                ui,
+                &edit,
+                "Editar medio y ruta…",
+                "Cambiar el medio, la holgura y los puntos de ruta del cable",
+                "Abre el formulario del cable para elegir otro medio, ajustar la holgura vertical/rack y definir puntos intermedios que rodeen paredes.",
+            ) {
                 let name = format!(
                     "{}:{} ↔ {}:{}",
                     cable.a.node, cable.a.port, cable.b.node, cable.b.port
@@ -614,7 +685,15 @@ impl NativeApp {
                     waypoints: install.waypoints.clone(),
                 });
             }
-            if ui.button("Catálogo de cables").clicked() {
+            let catalog = ui.button("Catálogo de cables");
+            help::note(ui, &catalog, "Abrir el catálogo comparativo de cables y medios");
+            if help::clicked(
+                ui,
+                &catalog,
+                "Catálogo de cables",
+                "Abrir el catálogo comparativo de cables y medios",
+                "Muestra velocidad, alcance, EMI, conectores y costes de todos los medios disponibles, con su ficha técnica.",
+            ) {
                 self.show_cable_catalog = true;
             }
         });

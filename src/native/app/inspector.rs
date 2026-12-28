@@ -25,13 +25,31 @@ impl NativeApp {
             .show(ui, |ui| {
                 if self.selected_node.is_some() || self.selected_cable.is_some() {
                     ui.horizontal(|ui| {
-                        if ui.button("← Resumen del lab").clicked() {
+                        let back = ui.button("← Resumen del lab");
+                        let back_short = "Volver al resumen general del laboratorio";
+                        help::note(ui, &back, back_short);
+                        if help::clicked(
+                            ui,
+                            &back,
+                            "Resumen del laboratorio",
+                            back_short,
+                            "Limpia la selección de nodo o cable y muestra las métricas y el inventario del laboratorio.",
+                        ) {
                             self.selected_node = None;
                             self.selected_cable = None;
                             self.hood_selected = None;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("✕ Deseleccionar").clicked() {
+                            let clear = ui.button("✕ Deseleccionar");
+                            let clear_short = "Quitar la selección actual del inspector";
+                            help::note(ui, &clear, clear_short);
+                            if help::clicked(
+                                ui,
+                                &clear,
+                                "Deseleccionar",
+                                clear_short,
+                                "Cierra el detalle del nodo o cable seleccionado y también cancela cualquier cableado en curso.",
+                            ) {
                                 self.selected_node = None;
                                 self.selected_cable = None;
                                 self.hood_selected = None;
@@ -142,7 +160,7 @@ impl NativeApp {
             let icon = visual.glyph(node.kind);
             let icon_color = visual.resolved_color(node.kind);
             let meta = node_summary_meta(lab_type, node);
-            if summary_row(ui, selected, &node.name, |ui, rect, painter| {
+            let row = summary_row(ui, selected, &node.name, |ui, rect, painter| {
                 let cy = rect.center().y;
                 painter.circle_filled(egui::pos2(rect.left() + 9.0, cy), 3.5, led);
                 painter.text(
@@ -177,9 +195,11 @@ impl NativeApp {
                     meta_galley,
                     meta_color,
                 );
-            })
-            .clicked()
-            {
+            });
+            let short = format!("Seleccionar el nodo «{}» en el inspector", node.name);
+            help::note(ui, &row, &short);
+            let details = format!("{short}. Muestra su estado, interfaces y acciones disponibles.");
+            if help::clicked(ui, &row, &node.name, &short, &details) {
                 self.selected_node = Some(node.id.clone());
                 self.selected_cable = None;
                 self.hood_selected = None;
@@ -221,7 +241,7 @@ impl NativeApp {
             } else {
                 palette().muted
             };
-            if summary_row(ui, selected, &label, |ui, rect, painter| {
+            let row = summary_row(ui, selected, &label, |ui, rect, painter| {
                 let cy = rect.center().y;
                 painter.text(
                     egui::pos2(rect.left() + 9.0, cy),
@@ -261,9 +281,16 @@ impl NativeApp {
                     state_galley,
                     state_color,
                 );
-            })
-            .clicked()
-            {
+            });
+            let short = "Seleccionar este enlace en el inspector";
+            help::note(ui, &row, short);
+            if help::clicked(
+                ui,
+                &row,
+                "Enlace",
+                short,
+                "Muestra los extremos, el estado y las acciones del enlace seleccionado.",
+            ) {
                 self.selected_cable = Some(cable.id.clone());
                 self.selected_node = None;
                 self.hood_selected = None;
@@ -378,12 +405,18 @@ impl NativeApp {
                     );
                 },
             );
-            if clickable && response.clicked() {
-                if let Some(node_id) = node_id {
-                    self.selected_node = Some(node_id);
-                    self.selected_cable = None;
-                    self.hood_selected = None;
-                    self.port_pick = None;
+            if clickable {
+                let short = format!("Seleccionar la VM «{}» en el inspector", vm.name);
+                help::note(ui, &response, &short);
+                let details =
+                    format!("{short}. Muestra los detalles y acciones de la máquina virtual.");
+                if help::clicked(ui, &response, &vm.name, &short, &details) {
+                    if let Some(node_id) = node_id {
+                        self.selected_node = Some(node_id);
+                        self.selected_cable = None;
+                        self.hood_selected = None;
+                        self.port_pick = None;
+                    }
                 }
             }
             ui.add_space(SPACE_XS);
