@@ -920,28 +920,36 @@ impl NativeApp {
         }
 
         // Cables.
-        for (id, _, screen) in &cable_routes {
+        let pointer = response.hover_pos();
+        let mut cable_hover = None;
+        for (id, route, screen) in &cable_routes {
             let selected = self.selected_cable.as_deref() == Some(id.as_str());
-            let cable_alerts: Vec<&CableAlert> =
-                alerts.iter().filter(|a| &a.cable_id == id).collect();
-            let has_error = cable_alerts
-                .iter()
-                .any(|a| a.severity == AlertSeverity::Error);
-            let has_warning = !cable_alerts.is_empty();
-            let color = if selected {
-                palette().warn
-            } else if has_error {
-                palette().err
-            } else if has_warning {
-                palette().warn
-            } else {
-                palette().running
+            let Some(cable) = lab.logical.cables.iter().find(|cable| &cable.id == id) else {
+                continue;
             };
-            for seg in screen.windows(2) {
-                painter.line_segment(
-                    [seg[0], seg[1]],
-                    Stroke::new(if selected { 3.5 } else { 2.2 }, color),
-                );
+            let active = cable_is_up(cable, lab);
+            let medium = cable_medium(lab, cable);
+            let install = plan.cables.get(id).cloned().unwrap_or_default();
+            let length = route_length_m(route, install.slack_m);
+            let over_range = length > effective_spec(&install).max_distance_m + 1e-9;
+            let base_color = if over_range {
+                palette().err
+            } else {
+                self.cable_color(medium)
+            };
+            let [r, g, b, _] = base_color.to_array();
+            let color = if active {
+                base_color
+            } else {
+                Color32::from_rgba_unmultiplied(r, g, b, 112)
+            };
+            let stroke = Stroke::new(if selected { 3.5 } else { 2.2 }, color);
+            if active {
+                for seg in screen.windows(2) {
+                    painter.line_segment([seg[0], seg[1]], stroke);
+                }
+            } else {
+                crate::native::topology::draw_dashed_polyline(&painter, screen, stroke, 7.0, 5.0);
             }
             for (idx, p) in screen.iter().enumerate() {
                 if idx == 0 || idx + 1 == screen.len() {
@@ -950,6 +958,14 @@ impl NativeApp {
                     painter.circle_stroke(*p, 4.0, Stroke::new(2.0, color));
                 }
             }
+            if cable_hover.is_none()
+                && pointer.is_some_and(|ptr| point_polyline_distance(ptr, screen) <= 8.0)
+            {
+                cable_hover = Some(cable_hover_label_with_length(lab, cable, Some(length)));
+            }
+        }
+        if let Some(label) = cable_hover {
+            let _ = response.clone().on_hover_text(label);
         }
 
         // Equipos y sus puertos.
@@ -1205,14 +1221,14 @@ impl NativeApp {
                     force: false,
                 });
             }
-            let catalog = ui.button("Catálogo de cables");
-            help::note(ui, &catalog, "Abrir el catálogo comparativo de cables y medios");
+            let catalog = ui.button("Cambiar medio…");
+            help::note(ui, &catalog, "Elegir y aplicar otro medio al cable seleccionado");
             if help::clicked(
                 ui,
                 &catalog,
-                "Catálogo de cables",
-                "Abrir el catálogo comparativo de cables y medios",
-                "Muestra velocidad, alcance, EMI, conectores y costes de todos los medios disponibles, con su ficha técnica.",
+                "Cambiar medio del cable",
+                "Elegir y aplicar otro medio al cable seleccionado",
+                "Abre el catálogo comparativo; al seleccionar un medio se aplica directamente a este cable.",
             ) {
                 self.show_cable_catalog = true;
             }

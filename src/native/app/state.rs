@@ -577,6 +577,7 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) cable_info: Option<CableMedium>,
     // laboratorio realista: catálogo, editor del plano, rutas y presupuesto
     pub(in crate::native) show_cable_catalog: bool,
+    pub(in crate::native) pending_cable_medium: Option<CableMedium>,
     pub(in crate::native) realistic_plan_editor: Option<RealisticPlan>,
     pub(in crate::native) realistic_plan_force: bool,
     pub(in crate::native) realistic_plan_undo: Vec<RealisticPlan>,
@@ -622,6 +623,7 @@ pub(in crate::native) struct NativeApp {
     // apariencia (tema y acento)
     pub(in crate::native) theme_id: String,
     pub(in crate::native) theme_accent: String,
+    pub(in crate::native) cable_colors: HashMap<CableMedium, [u8; 4]>,
     pub(in crate::native) custom_themes: Vec<ThemeDefinition>,
     pub(in crate::native) custom_theme_errors: Vec<String>,
     pub(in crate::native) applied_theme_key: Option<String>,
@@ -752,6 +754,7 @@ impl NativeApp {
             manual_filter: String::new(),
             cable_info: None,
             show_cable_catalog: false,
+            pending_cable_medium: None,
             realistic_plan_editor: None,
             realistic_plan_force: false,
             realistic_plan_undo: Vec::new(),
@@ -796,6 +799,7 @@ impl NativeApp {
             hood_selected: None,
             theme_id: local_settings.theme,
             theme_accent: local_settings.accent,
+            cable_colors: local_settings.cable_colors,
             custom_themes,
             custom_theme_errors,
             applied_theme_key: None,

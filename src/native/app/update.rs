@@ -174,6 +174,9 @@ impl NativeApp {
             }
             Msg::Action { label, result } => match result {
                 Ok(detail) => {
+                    if label == "Conectar cable" {
+                        self.pending_cable_medium = None;
+                    }
                     if !label.is_empty() {
                         let text = if detail.is_empty() {
                             format!("{label}: hecho")

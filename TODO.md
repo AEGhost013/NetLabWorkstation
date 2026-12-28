@@ -2,6 +2,7 @@
 
 ## Fase 4 — Laboratorio Realista ampliado (simulación, alertas, edición y exportación)
 
+- [x] Frontend nativo: colores configurables de cables, miniaturas y selección de medio en el catálogo, flujo de agregar cable en Inspector y etiquetas de hover con estado/longitud.
 - [x] Protocolo, núcleo realista (`src/realistic.rs`) y biblioteca de recursos (`src/resources.rs`): parámetros de simulación (`tc netem`), conectores con velocidad mínima, radio de curvatura, capacidad de bandejas, línea eléctrica, cable personalizado, BOM con mano de obra/descuento/impuestos, ruta automática A*, exportación SVG y categoría `planos/`.
 - [x] Backend, supervisor y cliente (`src/supervisor/`, `src/server.rs`, `src/client.rs`): aplicación/limpieza best-effort de `tc qdisc netem`, `SetRealisticPlan` con `force`, inferencia de medio al conectar cables, endpoints `/api/resources/export-plan` e `/api/resources/import-plan` y tests E2E.
 - [x] Frontend nativo (`src/native/`): capacidad de bandejas, línea eléctrica, mano de obra/descuento/impuestos, undo/redo (`Ctrl+Z`/`Ctrl+Y`), arrastre directo de vértices, snap a rejilla, ruta automática, cable personalizado, confirmación para forzar errores y diálogo de exportar/importar plano.

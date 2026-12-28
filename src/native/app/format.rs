@@ -1,6 +1,6 @@
 //! Etiquetas, colores y formato de valores para la interfaz nativa.
 
-use crate::protocol::{LogicalNode, NodeBackend, NodeKind};
+use crate::protocol::{CableMedium, LabState, LogicalCable, LogicalNode, NodeBackend, NodeKind};
 use eframe::egui::Color32;
 
 /// Recorta una etiqueta larga (por ejemplo el nombre del laboratorio en una
@@ -55,6 +55,75 @@ pub(in crate::native) fn backend_label(backend: NodeBackend) -> &'static str {
         NodeBackend::Bridge => "Bridge Linux",
         NodeBackend::Uplink => "Uplink autorizado",
     }
+}
+
+pub(in crate::native) fn cable_medium(lab: &LabState, cable: &LogicalCable) -> CableMedium {
+    lab.logical
+        .realistic
+        .cables
+        .get(&cable.id)
+        .map(|install| install.medium)
+        .unwrap_or(if lab.lab_type == crate::protocol::LabType::LowLevel {
+            CableMedium::UtpCat5e
+        } else {
+            CableMedium::UtpCat6
+        })
+}
+
+pub(in crate::native) fn cable_exceeds_medium_range(lab: &LabState, cable: &LogicalCable) -> bool {
+    let mut install = lab
+        .logical
+        .realistic
+        .cables
+        .get(&cable.id)
+        .cloned()
+        .unwrap_or_default();
+    install.medium = cable_medium(lab, cable);
+    crate::realistic::cable_route(&lab.logical.realistic, cable, &install)
+        .map(|route| {
+            crate::realistic::route_length_m(&route, install.slack_m)
+                > crate::realistic::effective_spec(&install).max_distance_m + 1e-9
+        })
+        .unwrap_or(false)
+}
+
+pub(in crate::native) fn cable_hover_label(lab: &LabState, cable: &LogicalCable) -> String {
+    let mut install = lab
+        .logical
+        .realistic
+        .cables
+        .get(&cable.id)
+        .cloned()
+        .unwrap_or_default();
+    install.medium = cable_medium(lab, cable);
+    let length = crate::realistic::cable_route(&lab.logical.realistic, cable, &install)
+        .map(|route| crate::realistic::route_length_m(&route, install.slack_m));
+    cable_hover_label_with_length(lab, cable, length)
+}
+
+pub(in crate::native) fn cable_hover_label_with_length(
+    lab: &LabState,
+    cable: &LogicalCable,
+    length_m: Option<f64>,
+) -> String {
+    let mut install = lab
+        .logical
+        .realistic
+        .cables
+        .get(&cable.id)
+        .cloned()
+        .unwrap_or_default();
+    install.medium = cable_medium(lab, cable);
+    let spec = crate::realistic::effective_spec(&install);
+    let length = length_m
+        .map(crate::realistic::format_meters)
+        .unwrap_or_else(|| "—".to_string());
+    let state = if crate::native::topology::cable_is_up(cable, lab) {
+        "UP"
+    } else {
+        "OFF"
+    };
+    format!("{} · {} · {state}", spec.label, length)
 }
 
 /// Icono del catálogo para personalizar nodos lógicos.
@@ -358,6 +427,108 @@ pub(in crate::native) fn fmt_gps_time(ts: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::{
+        CableEndpoint, CableInstall, LabType, LogicalCable, LogicalConfig, LogicalNode,
+        NodeBackend, PlanPoint, RealisticPlan,
+    };
+    use std::collections::HashMap;
+
+    fn cable_lab() -> (LabState, LogicalCable) {
+        let endpoint_a = CableEndpoint {
+            node: "a".into(),
+            port: "eth0".into(),
+        };
+        let endpoint_b = CableEndpoint {
+            node: "b".into(),
+            port: "eth0".into(),
+        };
+        let cable = LogicalCable {
+            id: "cable-1".into(),
+            a: endpoint_a,
+            b: endpoint_b,
+            ..Default::default()
+        };
+        let node = |id: &str| LogicalNode {
+            id: id.into(),
+            name: id.into(),
+            kind: crate::protocol::NodeKind::Switch,
+            backend: NodeBackend::Bridge,
+            subtype: "bridge".into(),
+            color: String::new(),
+            icon: String::new(),
+            ref_name: id.into(),
+            x: 0.0,
+            y: 0.0,
+            ports: Vec::new(),
+            router: None,
+            status: "up".into(),
+            error: None,
+        };
+        let mut plan = RealisticPlan::default();
+        plan.equipment.insert("a".into(), PlanPoint::default());
+        plan.equipment
+            .insert("b".into(), PlanPoint { x: 3.0, y: 4.0 });
+        plan.cables.insert(
+            cable.id.clone(),
+            CableInstall {
+                medium: CableMedium::FiberSinglemode,
+                ..Default::default()
+            },
+        );
+        let lab = LabState {
+            lab_id: "lab".into(),
+            lab_type: LabType::Realistic,
+            interfaces: Vec::new(),
+            bridges: Vec::new(),
+            vms: Vec::new(),
+            logical: LogicalConfig {
+                nodes: vec![node("a"), node("b")],
+                cables: vec![cable.clone()],
+                realistic: plan,
+                ..Default::default()
+            },
+            events: Vec::new(),
+            generated_at: 0,
+        };
+        (lab, cable)
+    }
+
+    #[test]
+    fn tooltip_de_cable_incluye_medio_longitud_y_estado() {
+        let (lab, cable) = cable_lab();
+        assert_eq!(
+            cable_hover_label(&lab, &cable),
+            "Fibra Monomodo OS2 · 5 m · UP"
+        );
+        assert!(!cable_exceeds_medium_range(&lab, &cable));
+
+        let mut out_of_range = lab.clone();
+        out_of_range
+            .logical
+            .realistic
+            .cables
+            .get_mut(&cable.id)
+            .expect("la fixture contiene la instalación")
+            .medium = CableMedium::UtpCat5e;
+        out_of_range
+            .logical
+            .realistic
+            .equipment
+            .insert("b".into(), PlanPoint { x: 101.0, y: 0.0 });
+        assert!(cable_exceeds_medium_range(&out_of_range, &cable));
+
+        let mut lab_off = lab.clone();
+        lab_off.logical.nodes[0].status = "down".into();
+        assert!(cable_hover_label(&lab_off, &cable).ends_with("· OFF"));
+    }
+
+    #[test]
+    fn cable_sin_plano_usa_medio_predeterminado_por_tipo() {
+        let (mut lab, cable) = cable_lab();
+        lab.logical.realistic.cables = HashMap::new();
+        lab.lab_type = LabType::LowLevel;
+        assert_eq!(cable_medium(&lab, &cable), CableMedium::UtpCat5e);
+    }
 
     #[test]
     fn formatea_tamanos_y_rutas() {
