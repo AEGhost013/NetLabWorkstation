@@ -1,13 +1,15 @@
 //! Inspector contextual del nodo, enlace o laboratorio.
 
 use super::*;
-use crate::protocol::{CableEndpoint, LabState, LabType, LogicalNode, NodeBackend};
+use crate::protocol::{CableEndpoint, LabState, LabType, LogicalNode, NodeBackend, VmInfo};
 use eframe::egui;
 
 /// Alto de las filas interactivas del resumen (equipos y enlaces).
 const SUMMARY_ROW_HEIGHT: f32 = 28.0;
 /// Alto de las mini-tarjetas de métricas del laboratorio.
 const SUMMARY_METRIC_HEIGHT: f32 = 48.0;
+/// Alto de las tarjetas de recurso por VM o interfaz.
+const SUMMARY_CARD_HEIGHT: f32 = 54.0;
 
 impl NativeApp {
     pub(super) fn show_inspector_panel(&mut self, ui: &mut egui::Ui) {
@@ -71,7 +73,6 @@ impl NativeApp {
             .map(|lab| lab.name.clone())
             .unwrap_or_else(|| lab.lab_id.clone());
         let lab_type = lab.lab_type;
-        let capabilities = lab_capabilities(lab_type);
 
         // Cabecera: nombre + badge del modo del laboratorio.
         ui.horizontal(|ui| {
@@ -90,13 +91,25 @@ impl NativeApp {
         });
         ui.add_space(SPACE_SM);
 
+        match self.view {
+            View::Machines => self.show_machines_summary(ui, lab),
+            View::Network => self.show_network_summary(ui, lab),
+            _ => self.show_topology_summary(ui, lab),
+        }
+    }
+
+    /// Resumen para las pestañas Topología e Inicio: inventario, equipos y enlaces.
+    fn show_topology_summary(&mut self, ui: &mut egui::Ui, lab: &LabState) {
+        let lab_type = lab.lab_type;
+        let capabilities = lab_capabilities(lab_type);
+
         // Métricas del laboratorio en tres mini-bloques iguales.
         summary_metrics_row(
             ui,
             &[
-                ("VMs", lab.vms.len()),
-                ("Bridges", lab.bridges.len()),
-                ("Interfaces", lab.interfaces.len()),
+                ("VMs", lab.vms.len().to_string()),
+                ("Bridges", lab.bridges.len().to_string()),
+                ("Interfaces", lab.interfaces.len().to_string()),
             ],
         );
         if capabilities.realistic_tools {
@@ -201,7 +214,7 @@ impl NativeApp {
             let up = crate::native::topology::cable_is_up(cable, lab);
             let endpoint_a = cable_endpoint_name(lab, &cable.a);
             let endpoint_b = cable_endpoint_name(lab, &cable.b);
-            let label = format!("{endpoint_a} ↔ {endpoint_b}");
+            let label = format!("{endpoint_a} <-> {endpoint_b}");
             let state = if up { "UP" } else { "OFF" };
             let state_color = if up {
                 palette().running
@@ -258,6 +271,255 @@ impl NativeApp {
             }
         }
     }
+
+    /// Resumen para la pestaña Máquinas: consumo de recursos y desglose por VM.
+    fn show_machines_summary(&mut self, ui: &mut egui::Ui, lab: &LabState) {
+        let active = lab.vms.iter().filter(|vm| vm.state == "running").count();
+        let total = lab.vms.len();
+        let vcpus: u64 = lab.vms.iter().map(|vm| vm.cpus as u64).sum();
+        let ram_mb: u64 = lab.vms.iter().map(|vm| vm.memory_mb as u64).sum();
+        summary_metrics_row(
+            ui,
+            &[
+                ("VMs activas", format!("{active}/{total}")),
+                ("vCPUs totales", vcpus.to_string()),
+                ("RAM asignada", fmt_memory_mb(ram_mb)),
+            ],
+        );
+        ui.add_space(SPACE_SM);
+        ui.separator();
+        ui.add_space(SPACE_XS);
+        ui.strong("Recursos por VM");
+        ui.add_space(SPACE_XS);
+        if lab.vms.is_empty() {
+            ui.label(
+                egui::RichText::new("Todavía no hay máquinas virtuales.")
+                    .small()
+                    .color(palette().muted),
+            );
+            return;
+        }
+        for vm in &lab.vms {
+            let node_id = lab
+                .logical
+                .nodes
+                .iter()
+                .find(|node| node.backend == NodeBackend::Vm && node.ref_name == vm.name)
+                .map(|node| node.id.clone());
+            let clickable = node_id.is_some();
+            let selected = node_id
+                .as_deref()
+                .is_some_and(|id| self.selected_node.as_deref() == Some(id));
+            let led = vm_led_color(vm);
+            let running = vm.state == "running";
+            let status = if running { "UP" } else { "OFF" };
+            let status_color = if running {
+                palette().running
+            } else {
+                palette().muted
+            };
+            let meta = format!(
+                "{} RAM · {} vCPU · disco qcow2 {} GiB",
+                fmt_memory_mb(vm.memory_mb as u64),
+                vm.cpus,
+                vm.disk_gb
+            );
+            let response = summary_card(
+                ui,
+                selected,
+                clickable,
+                &vm.name,
+                SUMMARY_CARD_HEIGHT,
+                |ui, rect, painter| {
+                    let top = rect.top() + 17.0;
+                    let bottom = rect.top() + 38.0;
+                    painter.circle_filled(egui::pos2(rect.left() + 11.0, top), 3.5, led);
+                    let state_font = egui::FontId::proportional(10.0);
+                    let state_galley =
+                        painter.layout_no_wrap(status.to_string(), state_font, status_color);
+                    let state_w = state_galley.size().x;
+                    let name_left = rect.left() + 24.0;
+                    let name_max = (rect.right() - 10.0 - state_w - 8.0 - name_left).max(24.0);
+                    let name_text = ellipsize_to_width(
+                        ui,
+                        &vm.name,
+                        egui::FontId::proportional(13.5),
+                        name_max,
+                    );
+                    let text_color = if selected {
+                        palette().selected_text
+                    } else {
+                        palette().text
+                    };
+                    painter.text(
+                        egui::pos2(name_left, top),
+                        egui::Align2::LEFT_CENTER,
+                        name_text,
+                        egui::FontId::proportional(13.5),
+                        text_color,
+                    );
+                    painter.galley(
+                        egui::pos2(
+                            rect.right() - 10.0 - state_w,
+                            top - state_galley.size().y / 2.0,
+                        ),
+                        state_galley,
+                        status_color,
+                    );
+                    let meta_max = (rect.width() - 22.0).max(24.0);
+                    let meta_text =
+                        ellipsize_to_width(ui, &meta, egui::FontId::proportional(10.5), meta_max);
+                    painter.text(
+                        egui::pos2(rect.left() + 11.0, bottom),
+                        egui::Align2::LEFT_CENTER,
+                        meta_text,
+                        egui::FontId::proportional(10.5),
+                        palette().muted,
+                    );
+                },
+            );
+            if clickable && response.clicked() {
+                if let Some(node_id) = node_id {
+                    self.selected_node = Some(node_id);
+                    self.selected_cable = None;
+                    self.hood_selected = None;
+                    self.port_pick = None;
+                }
+            }
+            ui.add_space(SPACE_XS);
+        }
+    }
+
+    /// Resumen para la pestaña Red: estado L2 y tráfico acumulado por interfaz.
+    fn show_network_summary(&mut self, ui: &mut egui::Ui, lab: &LabState) {
+        let active_bridges = lab
+            .bridges
+            .iter()
+            .filter(|bridge| bridge.state.eq_ignore_ascii_case("up"))
+            .count();
+        let up_ifaces = lab
+            .interfaces
+            .iter()
+            .filter(|iface| iface.state.eq_ignore_ascii_case("up"))
+            .count();
+        let total_traffic: u64 = lab
+            .interfaces
+            .iter()
+            .map(|iface| iface.rx_bytes.saturating_add(iface.tx_bytes))
+            .sum();
+        summary_metrics_row(
+            ui,
+            &[
+                (
+                    "Bridges activos",
+                    format!("{active_bridges}/{}", lab.bridges.len()),
+                ),
+                (
+                    "Interfaces UP",
+                    format!("{up_ifaces}/{}", lab.interfaces.len()),
+                ),
+                ("Tráfico total", fmt_bytes(total_traffic)),
+            ],
+        );
+        ui.add_space(SPACE_SM);
+        ui.separator();
+        ui.add_space(SPACE_XS);
+        ui.strong("Tráfico por interfaz");
+        ui.add_space(SPACE_XS);
+        if lab.interfaces.is_empty() {
+            ui.label(
+                egui::RichText::new("Sin interfaces en el laboratorio.")
+                    .small()
+                    .color(palette().muted),
+            );
+            return;
+        }
+        for iface in &lab.interfaces {
+            let up = iface.state.eq_ignore_ascii_case("up");
+            let state = if up { "UP" } else { "OFF" };
+            let state_color = if up {
+                palette().running
+            } else {
+                palette().muted
+            };
+            let icon = if iface.kind == "bridge" {
+                egui_phosphor::regular::BRIDGE
+            } else {
+                egui_phosphor::regular::LINK_SIMPLE_HORIZONTAL
+            };
+            let icon_color = if up {
+                palette().accent
+            } else {
+                palette().muted
+            };
+            let meta = format!(
+                "{} · RX {} · TX {}",
+                if iface.kind.is_empty() {
+                    "interfaz"
+                } else {
+                    &iface.kind
+                },
+                fmt_bytes(iface.rx_bytes),
+                fmt_bytes(iface.tx_bytes)
+            );
+            summary_card(
+                ui,
+                false,
+                false,
+                &iface.name,
+                SUMMARY_CARD_HEIGHT,
+                |ui, rect, painter| {
+                    let top = rect.top() + 17.0;
+                    let bottom = rect.top() + 38.0;
+                    painter.text(
+                        egui::pos2(rect.left() + 10.0, top),
+                        egui::Align2::LEFT_CENTER,
+                        icon,
+                        egui::FontId::proportional(13.0),
+                        icon_color,
+                    );
+                    let state_font = egui::FontId::proportional(10.0);
+                    let state_galley =
+                        painter.layout_no_wrap(state.to_string(), state_font, state_color);
+                    let state_w = state_galley.size().x;
+                    let name_left = rect.left() + 25.0;
+                    let name_max = (rect.right() - 10.0 - state_w - 8.0 - name_left).max(24.0);
+                    let name_text = ellipsize_to_width(
+                        ui,
+                        &iface.name,
+                        egui::FontId::proportional(13.5),
+                        name_max,
+                    );
+                    painter.text(
+                        egui::pos2(name_left, top),
+                        egui::Align2::LEFT_CENTER,
+                        name_text,
+                        egui::FontId::proportional(13.5),
+                        palette().text,
+                    );
+                    painter.galley(
+                        egui::pos2(
+                            rect.right() - 10.0 - state_w,
+                            top - state_galley.size().y / 2.0,
+                        ),
+                        state_galley,
+                        state_color,
+                    );
+                    let meta_max = (rect.width() - 21.0).max(24.0);
+                    let meta_text =
+                        ellipsize_to_width(ui, &meta, egui::FontId::proportional(10.5), meta_max);
+                    painter.text(
+                        egui::pos2(rect.left() + 10.0, bottom),
+                        egui::Align2::LEFT_CENTER,
+                        meta_text,
+                        egui::FontId::proportional(10.5),
+                        palette().muted,
+                    );
+                },
+            );
+            ui.add_space(SPACE_XS);
+        }
+    }
 }
 
 /// Badge plano con icono y etiqueta del modo del laboratorio.
@@ -283,7 +545,7 @@ fn lab_mode_badge(ui: &mut egui::Ui, lab_type: LabType) {
 
 /// Fila horizontal de mini-bloques de métricas con número destacado arriba y
 /// etiqueta debajo.
-fn summary_metrics_row(ui: &mut egui::Ui, metrics: &[(&str, usize)]) {
+fn summary_metrics_row(ui: &mut egui::Ui, metrics: &[(&str, String)]) {
     if metrics.is_empty() {
         return;
     }
@@ -313,7 +575,7 @@ fn summary_metrics_row(ui: &mut egui::Ui, metrics: &[(&str, usize)]) {
         painter.text(
             egui::pos2(card.center().x, card.center().y - 8.0),
             egui::Align2::CENTER_CENTER,
-            value.to_string(),
+            value.as_str(),
             egui::FontId::proportional(17.0),
             p.text,
         );
@@ -357,6 +619,80 @@ fn summary_row(
         paint(ui, rect, ui.painter());
     }
     response
+}
+
+/// Dibuja una tarjeta plana de ancho completo para recursos por VM o interfaz.
+fn summary_card(
+    ui: &mut egui::Ui,
+    selected: bool,
+    clickable: bool,
+    accessible_label: &str,
+    height: f32,
+    paint: impl FnOnce(&egui::Ui, egui::Rect, &egui::Painter),
+) -> egui::Response {
+    let width = ui.available_width();
+    let sense = if clickable {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), sense);
+    if clickable {
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, true, selected, accessible_label)
+        });
+    }
+    if ui.is_rect_visible(rect) {
+        let p = palette();
+        let (fill, stroke) = if selected {
+            (p.selected_fill, egui::Stroke::new(1.5, p.accent))
+        } else if clickable && response.hovered() {
+            (p.ribbon_hover, egui::Stroke::new(1.0, p.card_hover_stroke))
+        } else {
+            (p.card_fill, egui::Stroke::new(1.0, p.border))
+        };
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            egui::CornerRadius::same(4),
+            fill,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+        paint(ui, rect, painter);
+    }
+    if clickable {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+/// Color semántico del LED de estado de una VM.
+fn vm_led_color(vm: &VmInfo) -> egui::Color32 {
+    let p = palette();
+    if vm.state == "error" || vm.error.is_some() {
+        return p.err;
+    }
+    if vm.state == "running" {
+        p.running
+    } else {
+        p.muted
+    }
+}
+
+/// Formatea una cantidad de memoria asignada en MiB/GiB.
+fn fmt_memory_mb(mb: u64) -> String {
+    if mb >= 1024 {
+        let gib = mb as f64 / 1024.0;
+        if (gib - gib.round()).abs() < 0.05 {
+            format!("{} GiB", gib.round() as u64)
+        } else {
+            format!("{gib:.1} GiB").replace('.', ",")
+        }
+    } else {
+        format!("{mb} MiB")
+    }
 }
 
 /// Color semántico del LED de estado de un nodo.
@@ -545,5 +881,15 @@ mod tests {
             ..Default::default()
         };
         assert!(!crate::native::topology::cable_is_up(&cable, &lab));
+    }
+
+    #[test]
+    fn formatea_memoria_asignada_para_el_resumen() {
+        assert_eq!(fmt_memory_mb(0), "0 MiB");
+        assert_eq!(fmt_memory_mb(512), "512 MiB");
+        assert_eq!(fmt_memory_mb(896), "896 MiB");
+        assert_eq!(fmt_memory_mb(1024), "1 GiB");
+        assert_eq!(fmt_memory_mb(1536), "1,5 GiB");
+        assert_eq!(fmt_memory_mb(3072), "3 GiB");
     }
 }
