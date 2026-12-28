@@ -41,8 +41,7 @@ impl NativeApp {
             egui_phosphor::regular::PLUS,
             "Nuevo laboratorio (Ctrl+N)",
         ) {
-            self.new_lab_name.clear();
-            self.show_new_lab = true;
+            self.open_new_lab_dialog();
         }
         if header_icon_button(
             ui,
@@ -115,8 +114,7 @@ impl NativeApp {
                 ui.close();
             }
             if ui.button("Nuevo laboratorio…\tCtrl+N").clicked() {
-                self.new_lab_name.clear();
-                self.show_new_lab = true;
+                self.open_new_lab_dialog();
                 ui.close();
             }
             if ui.button("Importar laboratorio…").clicked() {

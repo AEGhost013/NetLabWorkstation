@@ -25,7 +25,13 @@ impl NativeApp {
         let mut submit = false;
         let mut form = self.node_form.clone();
         let mut error = self.node_form_error.clone();
-        egui::Window::new("Nuevo nodo lógico")
+        let lab_type = self
+            .lab_state
+            .as_ref()
+            .map(|lab| lab.lab_type)
+            .unwrap_or_default();
+        let low_level = !lab_type.uses_commercial_equipment();
+        egui::Window::new(new_node_dialog_title(lab_type))
             .movable(true)
             .collapsible(false)
             .resizable(true)
@@ -39,38 +45,57 @@ impl NativeApp {
                         egui::Grid::new("node-form-grid")
                             .num_columns(2)
                             .show(ui, |ui| {
-                                ui.label("Tipo de nodo");
-                                egui::ComboBox::from_id_salt("node-kind")
-                                    .selected_text(match form.kind.as_str() {
-                                        "router" => "Router (VM o netns Linux)",
-                                        "switch" => "Switch (bridge o VM)",
-                                        "internet" => "Internet (salida/uplink)",
-                                        _ => "Equipo (VM)",
-                                    })
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(
-                                            &mut form.kind,
-                                            "equipment".into(),
-                                            "Equipo (VM)",
-                                        );
-                                        ui.selectable_value(
-                                            &mut form.kind,
-                                            "router".into(),
+                                let kind_options: [(&str, &str, &str); 4] = if low_level {
+                                    [
+                                        ("equipment", "VM QEMU/KVM", "VM QEMU/KVM"),
+                                        ("router", "Router netns", "Router netns Linux"),
+                                        ("switch", "Bridge Linux", "Bridge Linux"),
+                                        ("internet", "Uplink", "Uplink (salida autorizada)"),
+                                    ]
+                                } else {
+                                    [
+                                        ("equipment", "Equipo (VM)", "Equipo (VM)"),
+                                        (
+                                            "router",
                                             "Router (VM o netns Linux)",
-                                        );
-                                        ui.selectable_value(
-                                            &mut form.kind,
-                                            "switch".into(),
-                                            "Switch (bridge o VM)",
-                                        );
-                                        ui.selectable_value(
-                                            &mut form.kind,
-                                            "internet".into(),
+                                            "Router (VM o netns Linux)",
+                                        ),
+                                        ("switch", "Switch (bridge o VM)", "Switch (bridge o VM)"),
+                                        (
+                                            "internet",
                                             "Internet (salida/uplink)",
-                                        );
+                                            "Internet (salida/uplink)",
+                                        ),
+                                    ]
+                                };
+                                ui.label(if low_level {
+                                    "Tipo de recurso"
+                                } else {
+                                    "Tipo de equipo"
+                                });
+                                egui::ComboBox::from_id_salt("node-kind")
+                                    .selected_text(
+                                        kind_options
+                                            .iter()
+                                            .find(|(value, _, _)| *value == form.kind)
+                                            .map(|(_, short, _)| *short)
+                                            .unwrap_or(kind_options[0].1),
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        for (value, short, long) in kind_options {
+                                            ui.selectable_value(
+                                                &mut form.kind,
+                                                value.to_string(),
+                                                if low_level { long } else { short },
+                                            );
+                                        }
                                     });
                                 ui.end_row();
-                                ui.label("Nombre");
+                                ui.label(if low_level {
+                                    "Nombre del recurso"
+                                } else {
+                                    "Nombre del equipo"
+                                });
                                 ui.vertical(|ui| {
                                     ui.text_edit_singleline(&mut form.name);
                                     if !form.name.trim().is_empty() {
@@ -88,6 +113,10 @@ impl NativeApp {
                                 ui.end_row();
                                 let backends: Vec<(&str, &str)> = match form.kind.as_str() {
                                     "equipment" => vec![("vm", "VM QEMU/KVM")],
+                                    "router" if low_level => vec![
+                                        ("netns", "Router netns Linux"),
+                                        ("vm", "VM QEMU/KVM router (ISO propia)"),
+                                    ],
                                     "router" => vec![
                                         ("netns", "Router ligero (netns Linux)"),
                                         ("vm", "VM router (ISO propia)"),
@@ -96,6 +125,10 @@ impl NativeApp {
                                         "uplink",
                                         "Nodo de salida (requiere autorizar uplink)",
                                     )],
+                                    _ if low_level => vec![
+                                        ("bridge", "Bridge Linux"),
+                                        ("vm", "VM QEMU/KVM switch (ISO propia)"),
+                                    ],
                                     _ => vec![
                                         ("bridge", "Switch bridge (Linux)"),
                                         ("vm", "Switch VM (ISO propia)"),
@@ -127,7 +160,7 @@ impl NativeApp {
                                     });
                                 ui.end_row();
                                 let subtypes: Vec<(&str, &str)> =
-                                    subtype_options(&form.kind, &form.backend);
+                                    subtype_options_for(lab_type, &form.kind, &form.backend);
                                 if !subtypes.iter().any(|(v, _)| *v == form.subtype) {
                                     form.subtype = subtypes
                                         .first()
@@ -271,7 +304,12 @@ impl NativeApp {
                 if let Some(err) = &error {
                     ui.label(egui::RichText::new(err).color(palette().err));
                 }
-                let (footer_cancel, footer_submit) = dialog_actions(ui, "Crear nodo");
+                let action = if low_level {
+                    "Crear recurso"
+                } else {
+                    "Crear nodo"
+                };
+                let (footer_cancel, footer_submit) = dialog_actions(ui, action);
                 cancel |= footer_cancel;
                 submit |= footer_submit;
             });

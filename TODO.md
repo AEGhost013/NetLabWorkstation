@@ -3,8 +3,8 @@
 ## Fase 2 — Base de los 3 tipos de laboratorio
 
 - [x] Modelo retrocompatible `lab_type` (`high_level`, `low_level`, `realistic`) en `lab.json` v2, API REST, cliente, MCP, export/import, instantáneas y pruebas.
-- [ ] Selector de tipo al crear laboratorio con tarjetas explicativas de diferencias y terminología.
-- [ ] Adaptación de terminología y vistas a alto nivel, bajo nivel (VMs, bridges, veth, taps, VLAN, netns) y realista (capacidades de plano 2D, catálogo de cables y costos).
+- [x] Selector de tipo al crear laboratorio con tarjetas explicativas de diferencias y terminología.
+- [x] Adaptación de terminología y vistas a alto nivel, bajo nivel (VMs, bridges, veth, taps, VLAN, netns) y realista (capacidades de plano 2D, catálogo de cables y costos).
 - [ ] Documentación sincronizada y verificación completa de la fase.
 
 ---

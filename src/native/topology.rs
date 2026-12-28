@@ -189,8 +189,10 @@ impl NativeApp {
             return;
         };
 
+        let lab_type = lab.lab_type;
+        let capabilities = lab_capabilities(lab_type);
         ui.horizontal(|ui| {
-            ui.heading("Topología lógica");
+            ui.heading(topology_heading(lab_type));
             ui.separator();
             if ui.button("−").on_hover_text("Alejar (Ctrl+-)").clicked() {
                 self.topo_zoom = (self.topo_zoom * 0.85).max(0.4);
@@ -232,12 +234,18 @@ impl NativeApp {
                 }
             }
             ui.label(
-                egui::RichText::new(
-                    "Arrastra nodos · clic en dos puertos para cablear · rueda para zoom",
-                )
-                .color(palette().muted)
-                .small(),
+                egui::RichText::new(canvas_hint(lab_type))
+                    .color(palette().muted)
+                    .small(),
             );
+            if capabilities.realistic_tools {
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(realistic_tools_notice())
+                        .small()
+                        .color(palette().warn),
+                );
+            }
         });
         if let Some(pick) = self.port_pick.clone() {
             let node_name = lab
@@ -248,13 +256,18 @@ impl NativeApp {
                 .map(|n| n.name.clone())
                 .unwrap_or_else(|| pick.node.clone());
             ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(format!(
+                let pick_hint = if capabilities.commercial_equipment {
+                    format!(
                         "Cableando desde {node_name}:{} — elige un puerto destino",
                         pick.port
-                    ))
-                    .color(palette().warn),
-                );
+                    )
+                } else {
+                    format!(
+                        "Conectando desde {node_name}:{} — elige una interfaz destino",
+                        pick.port
+                    )
+                };
+                ui.label(egui::RichText::new(pick_hint).color(palette().warn));
                 if ui.small_button("Cancelar").clicked() {
                     self.port_pick = None;
                 }
@@ -656,11 +669,7 @@ impl NativeApp {
             painter.text(
                 Pos2::new(g.rect.center().x, g.rect.min.y + 43.0 * zoom),
                 egui::Align2::CENTER_CENTER,
-                format!(
-                    "{} · {}",
-                    kind_label(node.kind),
-                    backend_label(node.backend)
-                ),
+                node_subtitle(lab_type, node.kind, node.backend),
                 FontId::proportional((10.5 * zoom).clamp(8.0, 14.0)),
                 palette().muted,
             );
@@ -721,17 +730,28 @@ impl NativeApp {
         }
 
         if lab.logical.nodes.is_empty() {
+            let (empty_title, empty_hint) = match lab_type {
+                LabType::HighLevel => ("Sin equipos", "Crea un equipo para empezar a cablear."),
+                LabType::LowLevel => (
+                    "Sin VMs, bridges ni netns",
+                    "Añade una VM QEMU, un bridge Linux o un netns.",
+                ),
+                LabType::Realistic => (
+                    "Sin equipos",
+                    "Crea equipos para empezar a planificar el cableado.",
+                ),
+            };
             painter.text(
                 rect.center() - Vec2::new(0.0, 12.0),
                 egui::Align2::CENTER_CENTER,
-                "Sin nodos lógicos",
+                empty_title,
                 FontId::proportional(20.0),
                 palette().empty_text,
             );
             painter.text(
                 rect.center() + Vec2::new(0.0, 16.0),
                 egui::Align2::CENTER_CENTER,
-                "Crea un nodo para empezar a cablear.",
+                empty_hint,
                 FontId::proportional(13.0),
                 palette().muted,
             );
@@ -739,25 +759,26 @@ impl NativeApp {
 
         // Leyenda.
         let legend_pos = rect.left_bottom() + Vec2::new(12.0, -20.0);
+        let legend_text = legend_labels(lab_type);
         let legend = [
             (
                 node_icon(NodeKind::Equipment),
-                "Equipo",
+                legend_text[0],
                 node_color(NodeKind::Equipment),
             ),
             (
                 node_icon(NodeKind::Switch),
-                "Switch/Bridge",
+                legend_text[1],
                 node_color(NodeKind::Switch),
             ),
             (
                 node_icon(NodeKind::Router),
-                "Router",
+                legend_text[2],
                 node_color(NodeKind::Router),
             ),
             (
                 node_icon(NodeKind::Internet),
-                "Internet",
+                legend_text[3],
                 node_color(NodeKind::Internet),
             ),
         ];
@@ -783,7 +804,8 @@ impl NativeApp {
             .unwrap_or(TopologyContextTarget::Canvas);
         match target {
             TopologyContextTarget::Canvas => {
-                if menu_item(ui, egui_phosphor::regular::PLUS, "Nuevo nodo…", None, true) {
+                let new_label = format!("{}…", new_node_action(lab.lab_type));
+                if menu_item(ui, egui_phosphor::regular::PLUS, &new_label, None, true) {
                     self.open_node_form();
                     ui.close();
                 }
@@ -891,7 +913,11 @@ impl NativeApp {
                 if danger_menu_item(
                     ui,
                     egui_phosphor::regular::TRASH,
-                    "Eliminar nodo…",
+                    if lab.lab_type == LabType::LowLevel {
+                        "Eliminar recurso…"
+                    } else {
+                        "Eliminar nodo…"
+                    },
                     Some("Supr"),
                     true,
                 ) {
@@ -945,7 +971,7 @@ impl NativeApp {
                         .map(|n| n.name.clone())
                         .unwrap_or_else(|| id.to_string())
                 };
-                ui.strong("Cable lógico");
+                ui.strong(cable_heading(lab.lab_type));
                 ui.label(format!(
                     "{} {} {}",
                     egui_phosphor::regular::LINK_SIMPLE_HORIZONTAL,
@@ -983,11 +1009,7 @@ impl NativeApp {
         if let Some(node_id) = self.selected_node.clone() {
             if let Some(node) = lab.logical.nodes.iter().find(|n| n.id == node_id) {
                 self.node_inspector_header(ui, node);
-                ui.label(format!(
-                    "{} · {}",
-                    kind_label(node.kind),
-                    backend_label(node.backend)
-                ));
+                ui.label(node_subtitle(lab.lab_type, node.kind, node.backend));
                 if !node.subtype.is_empty() {
                     ui.label(format!("Subtipo: {}", node.subtype));
                 }
@@ -998,7 +1020,11 @@ impl NativeApp {
                 }
                 self.node_inspector_appearance(ui, node);
                 ui.separator();
-                ui.strong(format!("Puertos ({})", node.ports.len()));
+                ui.strong(format!(
+                    "{} ({})",
+                    ports_label(lab.lab_type),
+                    node.ports.len()
+                ));
                 let cables = lab.logical.cables.clone();
                 for port in &node.ports {
                     let connected = cables.iter().find(|c| {
@@ -1156,7 +1182,12 @@ impl NativeApp {
                     NodeBackend::Bridge => {}
                 }
                 ui.separator();
-                if ui.button("Eliminar nodo").clicked() {
+                let delete_label = if lab.lab_type == LabType::LowLevel {
+                    "Eliminar recurso"
+                } else {
+                    "Eliminar nodo"
+                };
+                if ui.button(delete_label).clicked() {
                     if let Some(lab_id) = self.current_lab.clone() {
                         self.confirm_action(ConfirmAction::DeleteNode {
                             lab: lab_id,
@@ -1175,7 +1206,7 @@ impl NativeApp {
             .color(palette().muted),
         );
         ui.separator();
-        ui.strong("Nodos del laboratorio");
+        ui.strong(format!("{} del laboratorio", nodes_title(lab.lab_type)));
         for node in &lab.logical.nodes {
             if ui.button(&node.name).clicked() {
                 self.selected_node = Some(node.id.clone());
@@ -1185,7 +1216,11 @@ impl NativeApp {
         }
         if !lab.logical.cables.is_empty() {
             ui.separator();
-            ui.strong("Cables");
+            ui.strong(if lab.lab_type == LabType::LowLevel {
+                "Veth y enlaces"
+            } else {
+                "Cables"
+            });
             for cable in &lab.logical.cables {
                 let label = format!(
                     "{} {} {} {} {}",

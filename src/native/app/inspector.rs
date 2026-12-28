@@ -65,18 +65,56 @@ impl NativeApp {
             .and_then(|id| self.labs.iter().find(|lab| &lab.id == id))
             .map(|lab| lab.name.clone())
             .unwrap_or_else(|| lab.lab_id.clone());
+        let lab_type = lab.lab_type;
+        let capabilities = lab_capabilities(lab_type);
         ui.heading("Laboratorio");
         ui.strong(name);
-        ui.label(format!(
-            "{} VM(s) · {} bridge(s) · {} interfaz(es)",
-            lab.vms.len(),
-            lab.bridges.len(),
-            lab.interfaces.len()
-        ));
+        ui.label(
+            egui::RichText::new(format!(
+                "{} {}",
+                lab_type_icon(lab_type),
+                lab_type_label(lab_type)
+            ))
+            .small()
+            .color(palette().muted),
+        );
+        let inventory = if capabilities.raw_primitives && !capabilities.commercial_equipment {
+            format!(
+                "{} VM QEMU · {} bridge(s) · {} interfaz(es) · {} netns",
+                lab.vms.len(),
+                lab.bridges.len(),
+                lab.interfaces.len(),
+                lab.logical
+                    .nodes
+                    .iter()
+                    .filter(|node| node.backend == crate::protocol::NodeBackend::Netns)
+                    .count()
+            )
+        } else {
+            format!(
+                "{} VM(s) · {} bridge(s) · {} interfaz(es)",
+                lab.vms.len(),
+                lab.bridges.len(),
+                lab.interfaces.len()
+            )
+        };
+        ui.label(inventory);
+        if capabilities.realistic_tools {
+            ui.label(
+                egui::RichText::new(realistic_tools_notice())
+                    .small()
+                    .color(palette().muted),
+            );
+        }
         ui.separator();
-        ui.strong("Nodos");
+        ui.strong(nodes_title(lab_type));
         if lab.logical.nodes.is_empty() {
-            ui.label(egui::RichText::new("Todavía no hay nodos.").color(palette().muted));
+            let empty = if capabilities.commercial_equipment {
+                "Todavía no hay equipos."
+            } else {
+                "Todavía no hay VMs, bridges ni netns."
+            };
+            ui.label(egui::RichText::new(empty).color(palette().muted));
         }
         for node in &lab.logical.nodes {
             let selected = self.selected_node.as_deref() == Some(&node.id);
@@ -99,7 +137,13 @@ impl NativeApp {
             }
         }
         ui.separator();
-        ui.strong("Enlaces");
+        ui.strong(
+            if capabilities.raw_primitives && !capabilities.commercial_equipment {
+                "Veth y enlaces"
+            } else {
+                "Enlaces"
+            },
+        );
         for cable in &lab.logical.cables {
             let label = format!(
                 "{} {} {}",

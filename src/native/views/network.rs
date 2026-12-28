@@ -139,8 +139,13 @@ impl NativeApp {
             super::loading_lab(ui);
             return;
         };
+        let heading = if lab.lab_type == crate::protocol::LabType::LowLevel {
+            "Primitivas L2 (bridges, veth, VLAN)"
+        } else {
+            "Red del laboratorio"
+        };
         ui.horizontal(|ui| {
-            ui.heading("Red del laboratorio");
+            ui.heading(heading);
             ui.separator();
             if ui.button("+ Bridge").clicked() {
                 self.bridge_name.clear();

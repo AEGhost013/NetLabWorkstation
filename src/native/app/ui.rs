@@ -1,6 +1,7 @@
 //! Bucle de dibujo eframe y apertura de formularios.
 
 use super::*;
+use crate::protocol::LabType;
 use eframe::egui;
 use std::time::{Duration, Instant};
 
@@ -498,6 +499,13 @@ impl NativeApp {
                     });
                 }
             });
+    }
+
+    /// Abre el alta de laboratorio con el nombre vacío y el tipo por defecto.
+    pub(in crate::native) fn open_new_lab_dialog(&mut self) {
+        self.new_lab_name.clear();
+        self.new_lab_type = LabType::HighLevel;
+        self.show_new_lab = true;
     }
 
     pub(in crate::native) fn open_vm_form(&mut self) {

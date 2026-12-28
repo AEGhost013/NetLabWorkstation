@@ -625,6 +625,11 @@ impl LabType {
         let key = raw.trim().to_ascii_lowercase();
         Self::ALL.into_iter().find(|kind| kind.key() == key)
     }
+
+    /// `true` si la interfaz usa la capa de equipos comerciales.
+    pub fn uses_commercial_equipment(self) -> bool {
+        !matches!(self, LabType::LowLevel)
+    }
 }
 
 /// Foto completa del laboratorio: interfaces, bridges, VMs y auditoría.
@@ -674,6 +679,8 @@ mod tests {
         assert_eq!(LabType::parse("otro"), None);
         assert_eq!(LabType::default(), LabType::HighLevel);
         assert_eq!(LabType::HighLevel.key(), "high_level");
+        assert!(!LabType::LowLevel.uses_commercial_equipment());
+        assert!(LabType::HighLevel.uses_commercial_equipment());
     }
 
     #[test]

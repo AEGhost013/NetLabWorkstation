@@ -361,8 +361,7 @@ impl NativeApp {
         match action {
             ShortcutAction::Home => self.view = View::Welcome,
             ShortcutAction::NewLab => {
-                self.new_lab_name.clear();
-                self.show_new_lab = true;
+                self.open_new_lab_dialog();
             }
             ShortcutAction::ToggleExplorer => self.explorer_visible = !self.explorer_visible,
             ShortcutAction::ToggleInspector => self.inspector_visible = !self.inspector_visible,

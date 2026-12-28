@@ -36,6 +36,16 @@ impl NativeApp {
                 let running = lab.vms.iter().filter(|vm| vm.state == "running").count();
                 ui.separator();
                 ui.label(
+                    egui::RichText::new(format!(
+                        "{} {}",
+                        lab_type_icon(lab.lab_type),
+                        lab_type_label(lab.lab_type)
+                    ))
+                    .monospace()
+                    .color(palette().header_text),
+                );
+                ui.separator();
+                ui.label(
                     egui::RichText::new(format!("VMs: {running}/{}", lab.vms.len()))
                         .monospace()
                         .color(palette().header_text),

@@ -616,6 +616,7 @@ pub(in crate::native) struct NativeApp {
     // diálogos
     pub(in crate::native) show_new_lab: bool,
     pub(in crate::native) new_lab_name: String,
+    pub(in crate::native) new_lab_type: LabType,
     pub(in crate::native) show_vm_form: bool,
     pub(in crate::native) vm_form: VmForm,
     pub(in crate::native) vm_form_error: Option<String>,
@@ -763,6 +764,7 @@ impl NativeApp {
             last_window_prefs_save: Instant::now(),
             show_new_lab: false,
             new_lab_name: String::new(),
+            new_lab_type: LabType::HighLevel,
             show_vm_form: false,
             vm_form: VmForm::new("lab0"),
             vm_form_error: None,
