@@ -26,8 +26,8 @@ backend sirve únicamente la API REST/WebSocket local.
 | `src/server.rs` | Axum, rutas REST, WebSockets, auth/CSRF y cabeceras de seguridad |
 | `src/mcp/` | Servidor MCP por stdio (JSON-RPC) en `mod.rs`; catálogo y despacho de herramientas por dominio en `tools/` (`labs`, `l2`, `vms`, `logical`, `plugins`, `system`) |
 | `src/client.rs` | Cliente HTTP local compartido (token, reintento 401, `send`/`request`, subida/descarga en streaming y operaciones de la biblioteca de recursos), reexportado por el frontend nativo |
-| `src/resources.rs` | Biblioteca local de recursos (`<home>/recursos` con `isos/`, `discos/`, `topologias/` y `presupuestos/`): sandbox de rutas, validación, listado, árbol de carpetas, crear/renombrar/mover/copiar/eliminar, exportar JSON/topologías y texto (CSV/Markdown) con tests unitarios |
-| `src/realistic.rs` | Datos puros del laboratorio realista: catálogo de cables/medios, geometría y validación del plano 2D (longitud, paredes, EMI, conectores, distancia), cálculo del presupuesto (BOM) y exportadores CSV/JSON/Markdown con tests unitarios |
+| `src/resources.rs` | Biblioteca local de recursos (`<home>/recursos` con `isos/`, `discos/`, `topologias/`, `planos/` y `presupuestos/`): sandbox de rutas, validación, listado, árbol de carpetas, crear/renombrar/mover/copiar/eliminar, exportar JSON/topologías/planos SVG y texto (CSV/Markdown) con tests unitarios |
+| `src/realistic.rs` | Datos puros del laboratorio realista: catálogo de cables/medios y medios personalizados, geometría y validación del plano 2D (longitud, paredes, bandejas, línea eléctrica, curvatura, EMI, conectores/velocidad, distancia), ruta automática A*, generación SVG, cálculo del presupuesto (BOM) y exportadores CSV/JSON/Markdown con tests unitarios |
 | `src/validate.rs` | Validadores compartidos de ids, componentes de ruta, nombres de VM/nodo/interfaz/instantánea y archivos de subida |
 | `src/native/` | **Frontend principal y mantenido** egui/eframe (`gui`); estructura detallada abajo |
 | `src/auth.rs` | Token de sesión, caducidad por inactividad y rotación |

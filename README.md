@@ -28,7 +28,7 @@ alcance salvo autorización explícita de uplink.
   de paso y holgura, alertas en vivo (distancia, pared, EMI, conector) y presupuesto
   (BOM) con costos de equipos editables y exportación CSV/JSON/Markdown.
 - **Explorador de recursos** en la biblioteca única `<home>/recursos` (`isos/`,
-  `discos/`, `topologias/`, `presupuestos/`): árbol de carpetas, navegación en migas, búsqueda y orden
+  `discos/`, `topologias/`, `planos/`, `presupuestos/`): árbol de carpetas, navegación en migas, búsqueda y orden
   en el ribbon contextual, cuadrícula responsive de tarjetas con icono grande, panel
   de detalles, nueva carpeta, renombrar, mover/copiar, eliminar con confirmación,
   subir/descargar, arrastrar y soltar archivos, exportar/importar topologías JSON como
@@ -231,32 +231,40 @@ El detalle de vistas y estructura interna del frontend nativo está en
   (RJ45, SFP, SFP+, Serial) y coste por metro y por conector. Se consulta desde
   *Catálogo de cables* en la vista realista o en el inspector de un cable.
 - **Plano 2D**: la vista dibuja la sala a escala configurable (`scale_m_per_cell`,
-  `room_width_m`, `room_height_m`), con paredes/tabiques (bloquean cables), puertas y
-  bandejas (paso permitido), zonas circulares de interferencia EMI, equipos
-  arrastrables y rutas con puntos de paso. *Editar plano…* ajusta escala, sala,
-  elementos constructivos, zonas EMI y costes de equipos.
-- **Longitud y validación en vivo**: la longitud real suma los tramos de la polilínea
-  entre equipos más la holgura vertical/de rack (`slack_m`). El plano avisa si se
-  supera la distancia máxima del medio, si la ruta cruza una pared/tabique, si pasa
-  junto a una fuente EMI en un medio no inmune y si un conector declarado en el puerto
-  (`LogicalPort.connector`) no es compatible con el medio. Los cables sin posición de
-  ambos extremos muestran un aviso.
-- **Persistencia retrocompatible**: `RealisticPlan` y `LogicalPort.connector` tienen
-  valores por defecto en `LogicalConfig` (`serde(default)`), por lo que `lab.json`,
-  exportaciones e instantáneas anteriores se abren sin migración y conservan el plano
-  y los conectores declarados.
+  `room_width_m`, `room_height_m`), con paredes/tabiques (bloquean cables), puertas,
+  bandejas (con capacidad máxima configurable) y líneas eléctricas (`PowerLine`),
+  zonas circulares de interferencia EMI, equipos arrastrables con snap a rejilla y
+  rutas con vértices arrastrables o generados con **Ruta automática** (A*). *Editar plano…*
+  ajusta escala, sala, elementos constructivos, zonas EMI, costes de equipos, mano de
+  obra, descuento e impuestos, con deshacer/rehacer (`Ctrl+Z`/`Ctrl+Y`) y confirmación
+  para forzar errores.
+- **Longitud, validación en vivo y simulación real**: la longitud real suma los tramos
+  de la polilínea entre equipos más la holgura vertical/de rack (`slack_m`). El plano
+  avisa si se supera la distancia máxima del medio, si la ruta cruza una pared/tabique,
+  si el radio de curvatura es demasiado cerrado, si una bandeja supera su capacidad, si
+  pasa junto a una fuente EMI o línea eléctrica en un medio no inmune y si el conector
+  declarado en el puerto (`LogicalPort.connector`) es incompatible o inferior en
+  velocidad al medio. Además, el supervisor aplica `tc qdisc replace ... netem`
+  best-effort (ancho de banda, latencia y pérdida) sobre los cables del plano realista,
+  incluidos medios personalizados (`CustomCableSpec`), y al conectar un cable nuevo
+  infiere automáticamente el medio por defecto según los conectores declarados.
+- **Persistencia, exportación e importación**: `RealisticPlan` y
+  `LogicalPort.connector` tienen valores por defecto en `LogicalConfig`
+  (`serde(default)`), por lo que `lab.json`, exportaciones e instantáneas anteriores se
+  abren sin migración. Los planos pueden exportarse como SVG o JSON a
+  `<home>/recursos/planos/` e importarse desde JSON sobre un laboratorio realista.
 - **Presupuesto (BOM)**: la pestaña **Presupuesto** del cajón inferior agrega metros,
-  número de cables y conectores por medio, costes de cables/conectores y costes de
-  equipos editables, con total general. *Exportar presupuesto…* escribe CSV
-  (separador `;`, coma decimal), JSON autodescriptivo (`format: netlab-budget`) o
-  Markdown en `<home>/recursos/presupuestos/` (valida extensión y sobrescritura).
+  número de cables y conectores por medio (o personalizado), costes de equipos, mano
+  de obra, descuento, base imponible, impuestos y total general. *Exportar presupuesto…*
+  escribe CSV (separador `;`, coma decimal), JSON autodescriptivo (`format: netlab-budget`)
+  o Markdown en `<home>/recursos/presupuestos/` (valida extensión y sobrescritura).
 
 Detalle de red, nodos y persistencia: [`docs/06-supervisor-red.md`](docs/06-supervisor-red.md).
 
 ### ISOs, cloud-init y plantillas
 
 - La biblioteca única es `<home>/recursos` (`isos/`, `discos/`, `topologias/`,
-  `presupuestos/`); las carpetas base no se renombran, mueven ni eliminan y todas las
+  `planos/`, `presupuestos/`); las carpetas base no se renombran, mueven ni eliminan y todas las
   rutas se validan dentro de esa raíz. El directorio de ISOs por defecto es `<home>/recursos/isos` y las
   `*.iso`/`*.qcow2` se listan en `GET /api/isos`; cada ISO usada se recuerda en
   `<home>/settings.json` (`recent_isos`).

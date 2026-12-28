@@ -155,7 +155,21 @@ Pendiente (extras):
 - El shell del lab comparte el sistema de archivos del usuario del servicio; el
   user namespace aísla privilegios y red, no el home.
 
-### Fase 3 actual — Laboratorio realista (implementada)
+### Fase 4 actual — Laboratorio realista ampliado (implementada)
+
+- Simulación real del medio en el netns mediante `tc qdisc replace ... netem`
+  (ancho de banda, latencia y pérdida, best-effort y limpio al desconectar) solo
+  sobre cables con entrada en `realistic.cables`.
+- Validación estricta con opción de forzar (`force`), límites de velocidad en
+  conectores (`SFP` 1G vs `SFP+` 10G), inferencia automática del medio al conectar
+  cables, radio de curvatura, capacidad de bandejas y proximidad/cruce con línea
+  eléctrica (`PowerLine`).
+- Medios personalizados por cable (`CustomCableSpec`), presupuesto ampliado con
+  mano de obra, descuento e impuestos, ruta automática A* evitando paredes,
+  edición con deshacer/rehacer, arrastre de vértices y snap a rejilla, y
+  exportación/importación de planos SVG/JSON en `<home>/recursos/planos/`.
+
+### Fase 3 — Laboratorio realista (implementada)
 
 - Catálogo comparativo de cables y medios: UTP Cat5e/Cat6/Cat6a, fibra multimodo
   OM3/OM4, fibra monomodo OS2, DAC/Twinax y Serial/Consola, con velocidad, alcance,

@@ -157,11 +157,14 @@ tipo de nodo); se persisten en `lab.json` y en las exportaciones.
   e instantáneas se leen sin migración. El plano se guarda con
   `POST /api/labs/{id}/realistic/plan` (y `SetRealisticPlan` en el supervisor);
   los conectores con `POST .../ports/{port}/connector` (`SetPortConnector`).
-- `PlanWallKind`: `wall`, `partition`, `door`, `cable_tray`; solo pared y
-  tabique bloquean cables. `CableMedium`: `utp_cat5e`, `utp_cat6`, `utp_cat6a`,
-  `fiber_multimode`, `fiber_singlemode`, `dac_twinax`, `serial_console`.
-  `ConnectorKind`: `rj45`, `sfp`, `sfp_plus`, `serial`; `EmiResistance`:
-  `low`, `medium`, `high`.
+- `PlanWallKind`: `wall`, `partition`, `door`, `cable_tray`, `power_line`; solo
+  pared y tabique bloquean cables (`capacity` en bandejas controla cuántos cables
+  caben, `0` = sin límite; `power_line` alerta proximidad ≤ 0,2 m o cruce a cables
+  con EMI no alta). `CableMedium`: `utp_cat5e`, `utp_cat6`, `utp_cat6a`,
+  `fiber_multimode`, `fiber_singlemode`, `dac_twinax`, `serial_console`, más
+  `CableInstall.custom` (`CustomCableSpec`) opcional para sustituir al catálogo.
+  `ConnectorKind`: `rj45` (10G), `sfp` (1G), `sfp_plus` (10G), `serial` (1 Mbps);
+  `EmiResistance`: `low`, `medium`, `high`.
 
 ### Estado del laboratorio — `LabState`
 
@@ -263,12 +266,12 @@ Dentro de `<home>/labs/<id>/`:
 
 Biblioteca local única y confinada a `<home>/recursos` (constante
 `LIBRARY_DIR`). Al abrirla se crean si faltan las carpetas de categoría
-protegidas `isos/`, `discos/`, `topologias/` y `presupuestos/`.
+protegidas `isos/`, `discos/`, `topologias/`, `planos/` y `presupuestos/`.
 
 ### Tipos
 
-- `ResourceKind`: `dir`, `iso`, `qcow2`, `img`, `topology` u `other`
-  (según extensión `.iso`, `.qcow2`, `.img` o `.json`).
+- `ResourceKind`: `dir`, `iso`, `qcow2`, `img`, `topology`, `plan`, `budget` u `other`
+  (según extensión `.iso`, `.qcow2`, `.img`, `.json`, `.csv`, `.md`, `.svg` y categoría).
 - `ResourceEntry`: `{ name, path, kind, size, modified }`; `path` es relativo a
   la raíz de la biblioteca con separador `/` y `modified` son segundos UNIX.
 - `ResourceListing`: `{ root, current, absolute, parent?, entries[] }`.
@@ -284,7 +287,7 @@ protegidas `isos/`, `discos/`, `topologias/` y `presupuestos/`.
   válido, máximo 16 MiB; resto hasta el límite de subida de ISOs/disco).
 - Se rechazan enlaces simbólicos y se comprueba que la ruta resuelta quede
   dentro de la raíz canónica.
-- Las carpetas de primer nivel (`isos`, `discos`, `topologias`, `presupuestos`) no se pueden
+- Las carpetas de primer nivel (`isos`, `discos`, `topologias`, `planos`, `presupuestos`) no se pueden
   renombrar, mover ni eliminar.
 - Las operaciones de escritura fallan si el destino ya existe salvo petición
   explícita de sobrescritura (escritura temporal + rename atómico).

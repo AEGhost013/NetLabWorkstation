@@ -5,7 +5,7 @@
 - [x] Protocolo, núcleo realista (`src/realistic.rs`) y biblioteca de recursos (`src/resources.rs`): parámetros de simulación (`tc netem`), conectores con velocidad mínima, radio de curvatura, capacidad de bandejas, línea eléctrica, cable personalizado, BOM con mano de obra/descuento/impuestos, ruta automática A*, exportación SVG y categoría `planos/`.
 - [x] Backend, supervisor y cliente (`src/supervisor/`, `src/server.rs`, `src/client.rs`): aplicación/limpieza best-effort de `tc qdisc netem`, `SetRealisticPlan` con `force`, inferencia de medio al conectar cables, endpoints `/api/resources/export-plan` e `/api/resources/import-plan` y tests E2E.
 - [x] Frontend nativo (`src/native/`): capacidad de bandejas, línea eléctrica, mano de obra/descuento/impuestos, undo/redo (`Ctrl+Z`/`Ctrl+Y`), arrastre directo de vértices, snap a rejilla, ruta automática, cable personalizado, confirmación para forzar errores y diálogo de exportar/importar plano.
-- [ ] Documentación sincronizada (`README.md`, `AGENTS.md`, `docs/`) y verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `bash -n install.sh plugins/wireshark/run`).
+- [x] Documentación sincronizada (`README.md`, `AGENTS.md`, `docs/`) y verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `bash -n install.sh plugins/wireshark/run`).
 
 ---
 

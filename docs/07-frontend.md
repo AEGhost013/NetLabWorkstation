@@ -161,9 +161,11 @@ netlab-workstation gui --connect-only --port 8787
   `resources.rs` (nueva carpeta, renombrar, mover/copiar, subir con selector nativo de
   archivo, descargar con selector nativo de guardado, exportar lab, importar topología,
   asignar ISO/instalar disco en VM y abrir en gestor del sistema),
-  `realistic.rs` (catálogo comparativo de cables, editor de escala/sala/paredes/EMI/
-  costos del plano, editor de medio/ruta/holgura de un cable y exportación del
-  presupuesto CSV/JSON/Markdown a la biblioteca),
+  `realistic.rs` (catálogo comparativo de cables, editor de escala/sala/paredes/bandejas/
+  líneas eléctricas/EMI/costos/mano de obra/descuento/impuestos del plano con
+  deshacer/rehacer y confirmación para forzar errores, editor de medio/medio
+  personalizado/ruta automática/holgura de un cable y exportación/importación de
+  planos SVG/JSON y exportación del presupuesto CSV/JSON/Markdown a la biblioteca),
   `confirm.rs` (`egui::Modal` de confirmación de acciones destructivas), helpers comunes
   en `mod.rs` (`Escape` uniforme y pie de acciones primario/secundario) y `forms.rs`
   (builders puros de `VmSpec`/`NodeCreateRequest` con tests unitarios).
@@ -214,7 +216,7 @@ netlab-workstation gui --connect-only --port 8787
     veth/VLAN); loopback no ofrece acciones destructivas.
   - **Recursos**: tarjetas y nodos del árbol (abrir carpeta, descargar, acciones de
     ISO/disco/topología, abrir en el gestor, renombrar con `F2`, mover/copiar y eliminar
-    con confirmación); las carpetas base `isos/`, `discos/`, `topologias/` y
+    con confirmación); las carpetas base `isos/`, `discos/`, `topologias/`, `planos/` y
     `presupuestos/` quedan protegidas y el menú solo informa de ello.
 - **Atajos globales** (`SHORTCUTS` en `app/shell.rs`, única fuente para el manejador y
   el diálogo «Atajos de teclado»): `Ctrl+H` Inicio, `Ctrl+N` nuevo laboratorio,
@@ -257,10 +259,11 @@ netlab-workstation gui --connect-only --port 8787
 
 #### Explorador de recursos (`views/resources.rs` y `dialogs/resources.rs`)
 
-- Biblioteca única `<home>/recursos` con cuatro carpetas base protegidas:
-  `isos/`, `discos/`, `topologias/` y `presupuestos/`. Todas las peticiones pasan por
+- Biblioteca única `<home>/recursos` con cinco carpetas base protegidas:
+  `isos/`, `discos/`, `topologias/`, `planos/` y `presupuestos/`. Todas las peticiones pasan por
   `client.rs`; ninguna vista hace HTTP ni E/S bloqueante. Los archivos `.csv`, `.md` y
-  los `.json` dentro de `presupuestos/` se muestran como `Budget` («Presupuesto»).
+  los `.json` dentro de `presupuestos/` se muestran como `Budget` («Presupuesto»), y
+  los `.svg` o `.json` dentro de `planos/` como `Plan` («Plano»).
 - Mientras la vista activa es **Recursos** (igual que en **Ajustes** y **Plugins**),
   la shell oculta los paneles laterales del laboratorio (explorador izquierdo e
   inspector derecho) para que el árbol de carpetas quede pegado al borde izquierdo y
