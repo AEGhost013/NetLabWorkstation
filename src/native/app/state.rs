@@ -609,6 +609,7 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) topo_pan: egui::Vec2,
     pub(in crate::native) drag_node: Option<(String, egui::Vec2)>,
     pub(in crate::native) drag_moved: bool,
+    pub(in crate::native) drag_connect: Option<String>,
     pub(in crate::native) drag_waypoint: Option<(String, usize)>,
     pub(in crate::native) drag_waypoint_moved: bool,
     // vista «Bajo el capó»
@@ -784,6 +785,7 @@ impl NativeApp {
             topo_pan: egui::Vec2::ZERO,
             drag_node: None,
             drag_moved: false,
+            drag_connect: None,
             drag_waypoint: None,
             drag_waypoint_moved: false,
             hood_positions: HashMap::new(),

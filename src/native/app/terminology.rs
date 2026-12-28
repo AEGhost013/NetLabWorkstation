@@ -195,10 +195,10 @@ pub(in crate::native) fn topology_heading(lab_type: LabType) -> &'static str {
 pub(in crate::native) fn canvas_hint(lab_type: LabType) -> &'static str {
     match lab_type {
         LabType::LowLevel => {
-            "Arrastra VMs, bridges y netns · clic en dos interfaces para conectar · rueda para zoom"
+            "Arrastra VMs, bridges y netns · Ctrl+arrastrar para conectar · clic en dos interfaces · rueda para zoom"
         }
         LabType::HighLevel | LabType::Realistic => {
-            "Arrastra equipos · clic en dos puertos para cablear · rueda para zoom"
+            "Arrastra equipos · Ctrl+arrastrar para conectar · clic en dos puertos · rueda para zoom"
         }
     }
 }

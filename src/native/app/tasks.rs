@@ -70,7 +70,7 @@ impl NativeApp {
     }
 
     pub(in crate::native) fn refresh_state(&mut self) {
-        if self.state_inflight || self.drag_node.is_some() {
+        if self.state_inflight || self.drag_node.is_some() || self.drag_connect.is_some() {
             return;
         }
         let Some(id) = self.current_lab.clone() else {

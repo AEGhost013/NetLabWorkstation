@@ -29,13 +29,149 @@ fn fallback_pos(index: usize) -> Pos2 {
     Pos2::new(190.0 + col as f32 * 260.0, 130.0 + row as f32 * 190.0)
 }
 
-fn port_offset(port_count: usize, index: usize) -> f32 {
+pub(in crate::native) fn port_offset_with_span(
+    port_count: usize,
+    index: usize,
+    max_span: f32,
+) -> f32 {
     let n = port_count.max(1);
     if n <= 1 {
         return 0.0;
     }
-    let span = ((n - 1) as f32 * 18.0).min(124.0);
+    let span = ((n - 1) as f32 * 18.0).min(max_span);
     -span / 2.0 + span * (index.min(n - 1) as f32) / ((n - 1) as f32)
+}
+
+fn port_offset(port_count: usize, index: usize) -> f32 {
+    port_offset_with_span(port_count, index, 124.0)
+}
+
+/// Resuelve el primer puerto libre de `node` o `"auto"` si el backend puede
+/// crear uno nuevo (bridges y routers netns con menos de 8 puertos).
+pub(in crate::native) fn resolve_auto_port(
+    node: &LogicalNode,
+    cables: &[LogicalCable],
+) -> Result<String, String> {
+    if node.backend == NodeBackend::Uplink
+        && cables
+            .iter()
+            .any(|c| c.a.node == node.id || c.b.node == node.id)
+    {
+        return Err("El nodo Internet ya está conectado; desconecta su cable primero".into());
+    }
+    if let Some(port) = node.ports.iter().find(|port| {
+        !cables.iter().any(|c| {
+            (c.a.node == node.id && c.a.port == port.id)
+                || (c.b.node == node.id && c.b.port == port.id)
+        })
+    }) {
+        return Ok(port.id.clone());
+    }
+    if node.backend == NodeBackend::Bridge
+        || (node.backend == NodeBackend::Netns && node.ports.len() < 8)
+    {
+        return Ok("auto".into());
+    }
+    Err(format!("El nodo {} no tiene puertos libres", node.name))
+}
+
+/// Calcula el par de extremos para conectar automáticamente dos nodos.
+pub(in crate::native) fn auto_connect_endpoints(
+    lab: &LabState,
+    source_id: &str,
+    target_id: &str,
+) -> Result<(CableEndpoint, CableEndpoint), String> {
+    if source_id == target_id {
+        return Err("No se puede conectar un nodo consigo mismo".into());
+    }
+    let src = lab
+        .logical
+        .nodes
+        .iter()
+        .find(|n| n.id == source_id)
+        .ok_or_else(|| "Nodo origen no encontrado".to_string())?;
+    let dst = lab
+        .logical
+        .nodes
+        .iter()
+        .find(|n| n.id == target_id)
+        .ok_or_else(|| "Nodo destino no encontrado".to_string())?;
+    let a_port = resolve_auto_port(src, &lab.logical.cables)?;
+    let b_port = resolve_auto_port(dst, &lab.logical.cables)?;
+    Ok((
+        CableEndpoint {
+            node: source_id.to_string(),
+            port: a_port,
+        },
+        CableEndpoint {
+            node: target_id.to_string(),
+            port: b_port,
+        },
+    ))
+}
+
+/// Dibuja la línea de vista previa mientras se arrastra con `Ctrl` para
+/// conectar dos nodos automáticamente.
+pub(in crate::native) fn draw_drag_connect_preview(
+    painter: &egui::Painter,
+    source_center: Pos2,
+    target_center: Option<Pos2>,
+    ptr: Pos2,
+    valid: bool,
+) {
+    let end = target_center.unwrap_or(ptr);
+    let color = if target_center.is_some() {
+        if valid {
+            palette().running
+        } else {
+            palette().err
+        }
+    } else {
+        palette().warn
+    };
+    let delta = end - source_center;
+    let dist = delta.length();
+    if dist > 1.0 {
+        let dir = delta / dist;
+        let dash = 8.0;
+        let gap = 5.0;
+        let mut t = 0.0;
+        while t < dist {
+            let t_end = (t + dash).min(dist);
+            painter.line_segment(
+                [source_center + dir * t, source_center + dir * t_end],
+                Stroke::new(2.5, color),
+            );
+            t += dash + gap;
+        }
+    }
+    painter.circle_filled(end, 4.5, color);
+    if target_center.is_some() {
+        let mid = Pos2::new(
+            (source_center.x + end.x) / 2.0,
+            (source_center.y + end.y) / 2.0,
+        );
+        let label = if valid {
+            "Soltar para conectar"
+        } else {
+            "Mismo nodo"
+        };
+        let badge = Rect::from_center_size(mid, Vec2::new(if valid { 126.0 } else { 88.0 }, 20.0));
+        painter.rect_filled(badge, egui::CornerRadius::same(4), palette().panel_fill);
+        painter.rect_stroke(
+            badge,
+            egui::CornerRadius::same(4),
+            Stroke::new(1.0, color),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            mid,
+            egui::Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(10.5),
+            color,
+        );
+    }
 }
 
 fn world_to_screen(rect: Rect, pan: Vec2, zoom: f32, world: Pos2) -> Pos2 {
@@ -457,7 +593,8 @@ impl NativeApp {
         }
 
         // Inicio de arrastre de un nodo (solo si el gesto nace sobre el
-        // lienzo y no sobre otra capa superior).
+        // lienzo y no sobre otra capa superior). Con Ctrl se inicia una
+        // conexión automática al soltar sobre otro nodo.
         if response.drag_started_by(egui::PointerButton::Primary) {
             if let Some(ptr) = response.interact_pointer_pos() {
                 let over_port = geoms
@@ -477,7 +614,12 @@ impl NativeApp {
                         self.selected_node = Some(node.id.clone());
                         self.selected_cable = None;
                         self.hood_selected = None;
-                        if let Some(world) = worlds.get(&node.id) {
+                        let ctrl_held = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+                        if ctrl_held {
+                            self.drag_connect = Some(node.id.clone());
+                            self.drag_node = None;
+                            self.drag_moved = false;
+                        } else if let Some(world) = worlds.get(&node.id) {
                             let ptr_world = screen_to_world(rect, pan, zoom, ptr);
                             self.drag_node = Some((node.id.clone(), ptr_world - *world));
                             self.drag_moved = false;
@@ -559,6 +701,24 @@ impl NativeApp {
         }
 
         if response.drag_stopped_by(egui::PointerButton::Primary) {
+            if let Some(source_id) = self.drag_connect.take() {
+                if let Some(ptr) = response
+                    .interact_pointer_pos()
+                    .or_else(|| ui.input(|i| i.pointer.latest_pos()))
+                {
+                    let target_id = lab.logical.nodes.iter().rev().find_map(|node| {
+                        geoms
+                            .get(&node.id)
+                            .is_some_and(|g| g.rect.expand(8.0).contains(ptr))
+                            .then(|| node.id.clone())
+                    });
+                    if let Some(target_id) = target_id {
+                        if target_id != source_id {
+                            self.auto_connect_nodes(&lab, &source_id, &target_id);
+                        }
+                    }
+                }
+            }
             if let Some((node_id, _)) = self.drag_node.take() {
                 if self.drag_moved {
                     if let Some(state) = &mut self.lab_state {
@@ -809,6 +969,55 @@ impl NativeApp {
                 FontId::proportional(13.0),
                 palette().muted,
             );
+        }
+
+        // Vista previa de conexión automática al arrastrar con Ctrl.
+        if let Some(source_id) = self.drag_connect.as_deref() {
+            if let (Some(src_geom), Some(ptr)) = (
+                geoms.get(source_id),
+                response
+                    .interact_pointer_pos()
+                    .or_else(|| ui.input(|i| i.pointer.latest_pos())),
+            ) {
+                let hovered = lab.logical.nodes.iter().rev().find_map(|node| {
+                    geoms
+                        .get(&node.id)
+                        .is_some_and(|g| g.rect.expand(8.0).contains(ptr))
+                        .then(|| (&node.id, geoms.get(&node.id)))
+                });
+                let (target_center, valid) = match hovered {
+                    Some((id, Some(g))) => (Some(g.rect.center()), id != source_id),
+                    _ => (None, false),
+                };
+                painter.rect_stroke(
+                    src_geom.rect,
+                    egui::CornerRadius::same((10.0 * zoom).clamp(4.0, 14.0) as u8),
+                    Stroke::new(2.5, palette().warn),
+                    egui::StrokeKind::Inside,
+                );
+                if let Some((_, Some(g))) = hovered {
+                    painter.rect_stroke(
+                        g.rect,
+                        egui::CornerRadius::same((10.0 * zoom).clamp(4.0, 14.0) as u8),
+                        Stroke::new(
+                            2.5,
+                            if valid {
+                                palette().running
+                            } else {
+                                palette().err
+                            },
+                        ),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                draw_drag_connect_preview(
+                    &painter,
+                    src_geom.rect.center(),
+                    target_center,
+                    ptr,
+                    valid,
+                );
+            }
         }
 
         // Leyenda.
@@ -1573,6 +1782,30 @@ impl NativeApp {
         }
     }
 
+    /// Conecta automáticamente dos nodos eligiendo su primer puerto libre
+    /// (o `"auto"` en bridges y routers netns con capacidad disponible).
+    pub(in crate::native) fn auto_connect_nodes(
+        &mut self,
+        lab: &LabState,
+        source_id: &str,
+        target_id: &str,
+    ) {
+        match auto_connect_endpoints(lab, source_id, target_id) {
+            Ok((a, b)) => {
+                self.port_pick = None;
+                if let Some(lab_id) = self.current_lab.clone() {
+                    self.spawn_action("Conectar cable", move |c| {
+                        c.connect_cable(&lab_id, &a, &b)?;
+                        Ok(String::new())
+                    });
+                }
+            }
+            Err(err) => {
+                self.toast(err, true);
+            }
+        }
+    }
+
     fn apply_node_rename(&mut self, node_id: &str, name: &str) {
         let name = name.trim().to_string();
         if name.is_empty() {
@@ -1748,5 +1981,149 @@ mod tests {
         ] {
             assert_ne!(node_color(kind), palette().running);
         }
+    }
+
+    #[test]
+    fn resolve_auto_port_elige_puerto_libre_o_auto() {
+        let vm = LogicalNode {
+            id: "vm1".into(),
+            name: "PC1".into(),
+            kind: NodeKind::Equipment,
+            backend: NodeBackend::Vm,
+            subtype: String::new(),
+            color: String::new(),
+            icon: String::new(),
+            ref_name: "pc1".into(),
+            x: 0.0,
+            y: 0.0,
+            ports: vec![
+                LogicalPort {
+                    id: "eth0".into(),
+                    ..Default::default()
+                },
+                LogicalPort {
+                    id: "eth1".into(),
+                    ..Default::default()
+                },
+            ],
+            router: None,
+            status: String::new(),
+            error: None,
+        };
+        let sw = LogicalNode {
+            id: "sw1".into(),
+            name: "SW1".into(),
+            kind: NodeKind::Switch,
+            backend: NodeBackend::Bridge,
+            subtype: String::new(),
+            color: String::new(),
+            icon: String::new(),
+            ref_name: "sw1".into(),
+            x: 0.0,
+            y: 0.0,
+            ports: vec![LogicalPort {
+                id: "p1".into(),
+                ..Default::default()
+            }],
+            router: None,
+            status: String::new(),
+            error: None,
+        };
+        let cable_vm = LogicalCable {
+            id: "c1".into(),
+            a: CableEndpoint {
+                node: "vm1".into(),
+                port: "eth0".into(),
+            },
+            b: CableEndpoint {
+                node: "sw1".into(),
+                port: "p1".into(),
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_auto_port(&vm, std::slice::from_ref(&cable_vm)).unwrap(),
+            "eth1"
+        );
+        assert_eq!(
+            resolve_auto_port(&sw, std::slice::from_ref(&cable_vm)).unwrap(),
+            "auto"
+        );
+        let cable_vm2 = LogicalCable {
+            id: "c2".into(),
+            a: CableEndpoint {
+                node: "vm1".into(),
+                port: "eth1".into(),
+            },
+            b: CableEndpoint {
+                node: "sw1".into(),
+                port: "p2".into(),
+            },
+            ..Default::default()
+        };
+        assert!(resolve_auto_port(&vm, &[cable_vm, cable_vm2]).is_err());
+    }
+
+    #[test]
+    fn auto_connect_endpoints_rechaza_mismo_nodo_y_uplink_ocupado() {
+        let mut lab = LabState {
+            lab_id: "lab1".into(),
+            lab_type: LabType::Realistic,
+            interfaces: Vec::new(),
+            bridges: Vec::new(),
+            vms: Vec::new(),
+            logical: LogicalConfig::default(),
+            events: Vec::new(),
+            generated_at: 0,
+        };
+        lab.logical.nodes.push(LogicalNode {
+            id: "n1".into(),
+            name: "PC1".into(),
+            kind: NodeKind::Equipment,
+            backend: NodeBackend::Vm,
+            subtype: String::new(),
+            color: String::new(),
+            icon: String::new(),
+            ref_name: "pc1".into(),
+            x: 0.0,
+            y: 0.0,
+            ports: vec![LogicalPort {
+                id: "eth0".into(),
+                ..Default::default()
+            }],
+            router: None,
+            status: String::new(),
+            error: None,
+        });
+        lab.logical.nodes.push(LogicalNode {
+            id: "net".into(),
+            name: "Internet".into(),
+            kind: NodeKind::Internet,
+            backend: NodeBackend::Uplink,
+            subtype: String::new(),
+            color: String::new(),
+            icon: String::new(),
+            ref_name: "net".into(),
+            x: 0.0,
+            y: 0.0,
+            ports: vec![LogicalPort {
+                id: "wan".into(),
+                ..Default::default()
+            }],
+            router: None,
+            status: String::new(),
+            error: None,
+        });
+        assert!(auto_connect_endpoints(&lab, "n1", "n1").is_err());
+        let (a, b) = auto_connect_endpoints(&lab, "n1", "net").unwrap();
+        assert_eq!(a.port, "eth0");
+        assert_eq!(b.port, "wan");
+        lab.logical.cables.push(LogicalCable {
+            id: "c1".into(),
+            a,
+            b,
+            ..Default::default()
+        });
+        assert!(auto_connect_endpoints(&lab, "n1", "net").is_err());
     }
 }

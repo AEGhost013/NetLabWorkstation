@@ -186,3 +186,8 @@
 - [x] 3. Integrar un «Manual de usuario» en el menú Ayuda con índice lateral y visor Markdown ligero sobre los documentos `.md` del repositorio.
 - [x] 4. Añadir botón `(i)` por tipo de cable en catálogo, selector de medio e inspector con ventana dividida entre «En el simulador» y «En la vida real».
 - [x] 5. Tests unitarios, documentación sincronizada y verificación (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo check`).
+
+## Conexión de nodos en modo realista y Ctrl+arrastre
+
+- [x] 1. Mostrar puertos, permitir cableado por clic en puertos y fallback visual de ruta para equipos aún sin posición guardada en el plano 2D realista (`src/native/views/realistic.rs`).
+- [x] 2. Permitir conectar nodos automáticamente arrastrando con `Ctrl` en la topología lógica y en el plano realista, con vista previa de enlace y selección automática de puerto libre/`auto`.
