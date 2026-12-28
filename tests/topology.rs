@@ -704,6 +704,17 @@ fn lab_types_are_validated_persisted_and_exported() {
     assert_eq!(exported["lab_type"], "low_level");
 
     // Importar conserva el tipo si se indica; sin él vuelve a alto nivel.
+    let (status, invalid_import) = server.api(
+        "POST",
+        "/api/labs/import",
+        Some(json!({
+            "name": "Importado inválido",
+            "lab_type": "cuantico",
+            "config": exported["config"].clone()
+        })),
+    );
+    assert_eq!(status, 400, "tipo inválido al importar: {invalid_import}");
+
     let (status, imported_low) = server.api(
         "POST",
         "/api/labs/import",
