@@ -11,6 +11,17 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs::{self};
 
+/// Firma de los parámetros de simulación de cada cable (medio y ficha propia).
+fn shaping_signature(plan: &RealisticPlan) -> Vec<(String, CableMedium, Option<CustomCableSpec>)> {
+    let mut out: Vec<_> = plan
+        .cables
+        .iter()
+        .map(|(id, install)| (id.clone(), install.medium, install.custom.clone()))
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
 impl Sup {
     /// Extremo lógico correspondiente a la NIC `nic` de una VM.
     pub(super) fn vm_endpoint(&self, name: &str, nic: usize) -> Option<CableEndpoint> {
@@ -582,12 +593,107 @@ impl Sup {
 
     /// Reemplaza el plano físico del laboratorio realista tras validarlo.
     ///
-    /// No toca red, VMs ni cables: solo persiste escala, paredes, rutas,
-    /// conectores y costos en la configuración lógica.
-    pub(super) fn set_realistic_plan(&mut self, plan: RealisticPlan) -> Result<Value> {
+    /// Con `force = false` rechaza los errores de validación de cables
+    /// (distancia, conectores, paredes, codos, bandejas, líneas eléctricas);
+    /// con `force = true` guarda el plano aunque queden alertas críticas.
+    /// Si cambia el medio o la ficha de simulación de algún cable, reaplica
+    /// el `netem` del netns; no recrea enlaces ni toca VMs.
+    pub(super) fn set_realistic_plan(&mut self, plan: RealisticPlan, force: bool) -> Result<Value> {
         crate::realistic::validate_plan(&plan).map_err(|message| anyhow!(message))?;
+        if !force {
+            let mut hypothetical = self.logical.clone();
+            hypothetical.realistic = plan.clone();
+            let errors: Vec<_> = crate::realistic::validate_realistic(&hypothetical)
+                .into_iter()
+                .filter(|alert| alert.severity == crate::realistic::AlertSeverity::Error)
+                .collect();
+            if let Some(first) = errors.first() {
+                bail!(
+                    "el plano tiene {} error(es) de cableado: {} (usa force para guardarlo con alertas)",
+                    errors.len(),
+                    first.message
+                );
+            }
+        }
+        let before = shaping_signature(&self.logical.realistic);
         self.logical.realistic = plan;
+        if before != shaping_signature(&self.logical.realistic) {
+            self.reapply_realistic_shaping();
+        }
         Ok(serde_json::to_value(&self.logical.realistic)?)
+    }
+
+    /// Aplica o elimina el `netem` de todos los cables según el plano actual.
+    pub(super) fn reapply_realistic_shaping(&self) {
+        for cable in &self.logical.cables {
+            self.clear_cable_shaping(cable);
+        }
+        for cable in &self.logical.cables {
+            if let Some(install) = self.logical.realistic.cables.get(&cable.id) {
+                self.apply_cable_shaping(cable, install);
+            }
+        }
+    }
+
+    fn shaping_targets(&self, cable: &LogicalCable) -> Vec<(Option<u32>, String)> {
+        let mut out = Vec::new();
+        for (endpoint, iface) in [(&cable.a, &cable.if_a), (&cable.b, &cable.if_b)] {
+            let Some(iface) = iface.as_deref() else {
+                continue;
+            };
+            let Some(node) = self.logical.nodes.iter().find(|n| n.id == endpoint.node) else {
+                continue;
+            };
+            if node.backend == NodeBackend::Uplink {
+                continue;
+            }
+            if node.backend == NodeBackend::Netns {
+                if let Ok(pid) = self.router_pid(&node.ref_name) {
+                    if !out.iter().any(|(_, i)| i == iface) {
+                        out.push((Some(pid), iface.to_string()));
+                    }
+                    continue;
+                }
+            }
+            if !out.iter().any(|(_, i)| i == iface) {
+                out.push((None, iface.to_string()));
+            }
+        }
+        out
+    }
+
+    fn apply_cable_shaping(&self, cable: &LogicalCable, install: &CableInstall) {
+        let sim = crate::realistic::simulation_qdisc_args(install);
+        for (pid, iface) in self.shaping_targets(cable) {
+            let mut args: Vec<String> = vec![
+                "qdisc".into(),
+                "replace".into(),
+                "dev".into(),
+                iface.clone(),
+            ];
+            args.extend(sim.iter().skip(2).cloned());
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let result = match pid {
+                Some(pid) => super::netns::nsenter_tc(pid, &refs),
+                None => super::netns::tc(&refs),
+            };
+            if let Err(err) = result {
+                tracing::debug!("simulación de medio en {iface} no aplicada: {err}");
+            }
+        }
+    }
+
+    fn clear_cable_shaping(&self, cable: &LogicalCable) {
+        for (pid, iface) in self.shaping_targets(cable) {
+            let args = ["qdisc", "del", "dev", iface.as_str(), "root"];
+            let result = match pid {
+                Some(pid) => super::netns::nsenter_tc(pid, &args),
+                None => super::netns::tc(&args),
+            };
+            if let Err(err) = result {
+                tracing::debug!("limpieza de netem en {iface}: {err}");
+            }
+        }
     }
 
     /// Asigna o limpia el conector físico declarado de un puerto lógico.
@@ -922,6 +1028,7 @@ impl Sup {
             .find(|c| c.id == id)
             .cloned()
             .ok_or_else(|| anyhow!("cable no encontrado"))?;
+        self.clear_cable_shaping(&cable);
         let a_node = self
             .node_clone(&cable.a.node)
             .ok_or_else(|| anyhow!("nodo del cable no encontrado"))?;
@@ -1315,6 +1422,7 @@ impl Sup {
         for (name, config, ports) in routers {
             self.configure_router(&name, config, ports)?;
         }
+        self.reapply_realistic_shaping();
         Ok(
             json!({ "restored": true, "nodes": self.logical.nodes.len(), "cables": self.logical.cables.len() }),
         )

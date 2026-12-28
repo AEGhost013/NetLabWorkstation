@@ -51,6 +51,41 @@ pub(super) fn nsenter_ip(pid: u32, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+/// Ejecuta `tc` en el netns actual (mejor esfuerzo para la simulación de medios).
+pub(super) fn tc(args: &[&str]) -> Result<()> {
+    let out = Command::new("tc")
+        .args(args)
+        .output()
+        .context("ejecutando tc")?;
+    if !out.status.success() {
+        bail!(
+            "tc {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+/// Ejecuta `tc` dentro del netns de `pid`.
+pub(super) fn nsenter_tc(pid: u32, args: &[&str]) -> Result<()> {
+    let pid_s = pid.to_string();
+    let out = Command::new("nsenter")
+        .args(["-t", &pid_s, "-n", "--", "tc"])
+        .args(args)
+        .output()
+        .context("ejecutando nsenter tc")?;
+    if !out.status.success() {
+        bail!(
+            "tc {} (netns {}): {}",
+            args.join(" "),
+            pid,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
 /// Ejecuta un programa dentro del netns de `pid` y falla si devuelve error.
 pub(super) fn nsenter_run(pid: u32, args: &[&str]) -> Result<()> {
     let pid_s = pid.to_string();

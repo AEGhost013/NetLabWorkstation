@@ -154,6 +154,8 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/resources/upload", resource_upload_route)
         .route("/api/resources/export-lab", post(export_lab_resource))
         .route("/api/resources/export-bom", post(export_bom_resource))
+        .route("/api/resources/export-plan", post(export_plan_resource))
+        .route("/api/resources/import-plan", post(import_plan_resource))
         .route(
             "/api/resources/import-topology",
             post(import_topology_resource),
@@ -952,6 +954,132 @@ async fn export_bom_resource(
 }
 
 #[derive(Deserialize)]
+struct ResourceExportPlanBody {
+    lab_id: String,
+    path: String,
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    overwrite: bool,
+}
+
+/// Exporta el plano realista aislado (`planos/*.svg` o `planos/*.json`).
+async fn export_plan_resource(
+    State(app): State<Arc<AppState>>,
+    Json(body): Json<ResourceExportPlanBody>,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    require_id(&body.lab_id)?;
+    let lower_path = body.path.trim().to_ascii_lowercase();
+    if !lower_path.starts_with("planos/") {
+        return Err(anyhow::anyhow!("el plano debe guardarse dentro de «planos/»").into());
+    }
+    let inferred = if lower_path.ends_with(".svg") {
+        "svg"
+    } else if lower_path.ends_with(".json") {
+        "json"
+    } else {
+        return Err(anyhow::anyhow!("el plano debe ser un archivo .svg o .json").into());
+    };
+    if let Some(format) = body.format.as_deref() {
+        let format = format.trim().to_ascii_lowercase();
+        let ok = match inferred {
+            "svg" => format == "svg",
+            _ => format == "json",
+        };
+        if !ok {
+            return Err(anyhow::anyhow!(
+                "el formato «{format}» no coincide con la extensión de «{}»",
+                body.path
+            )
+            .into());
+        }
+    }
+    let state = app.manager.state(&body.lab_id).await?;
+    let lab_name = app
+        .manager
+        .lab_name(&body.lab_id)
+        .await
+        .unwrap_or_else(|| body.lab_id.clone());
+    let lib = app.manager.resources();
+    let path = body.path.clone();
+    let overwrite = body.overwrite;
+    let entry = resource_blocking(move || {
+        if inferred == "svg" {
+            lib.write_text(
+                &path,
+                &crate::realistic::plan_svg(&lab_name, &state.logical),
+                overwrite,
+            )
+        } else {
+            let value = json!({
+                "format": "netlab-plan",
+                "version": 1,
+                "generated_at": crate::protocol::now_secs(),
+                "lab": lab_name,
+                "plan": state.logical.realistic,
+            });
+            lib.write_json(&path, &value, overwrite)
+        }
+    })
+    .await?;
+    Ok(Json(serde_json::to_value(entry)?))
+}
+
+#[derive(Deserialize)]
+struct ResourceImportPlanBody {
+    lab_id: String,
+    path: String,
+    #[serde(default)]
+    force: bool,
+}
+
+/// Aplica un plano JSON exportado de la biblioteca a un laboratorio existente.
+async fn import_plan_resource(
+    State(app): State<Arc<AppState>>,
+    Json(body): Json<ResourceImportPlanBody>,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    require_id(&body.lab_id)?;
+    let rel = body.path.trim().to_string();
+    if !rel.to_ascii_lowercase().starts_with("planos/")
+        || !rel.to_ascii_lowercase().ends_with(".json")
+    {
+        return Err(
+            anyhow::anyhow!("el plano importado debe ser un .json dentro de «planos/»").into(),
+        );
+    }
+    let lib = app.manager.resources();
+    let path = resource_blocking(move || lib.resolve_file(&rel)).await?;
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|e| anyhow::anyhow!("inspeccionando plano: {e}"))?;
+    if meta.len() > RESOURCE_JSON_MAX {
+        return Err(anyhow::anyhow!("el plano supera el tamaño máximo permitido").into());
+    }
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|e| anyhow::anyhow!("leyendo plano: {e}"))?;
+    let value: Value =
+        serde_json::from_slice(&bytes).map_err(|e| anyhow::anyhow!("JSON inválido: {e}"))?;
+    let plan_value = value.get("plan").cloned().unwrap_or(value);
+    let plan: RealisticPlan =
+        serde_json::from_value(plan_value).map_err(|e| anyhow::anyhow!("plano inválido: {e}"))?;
+    let saved = app
+        .manager
+        .request(
+            &body.lab_id,
+            Request::SetRealisticPlan {
+                plan,
+                force: body.force,
+            },
+            Duration::from_secs(10),
+        )
+        .await?;
+    Ok(Json(saved))
+}
+
+#[derive(Deserialize)]
 struct ResourceImportBody {
     path: String,
     name: Option<String>,
@@ -1606,6 +1734,80 @@ async fn connect_cable(
             ACTION_TIMEOUT,
         )
         .await?;
+    // En un laboratorio realista, el cable nuevo recibe un medio inicial
+    // inferido de los conectores declarados y queda listo para editar su ruta.
+    if app.manager.lab_type(&id).await == Some(LabType::Realistic) {
+        if let Some(cable_id) = value.get("id").and_then(Value::as_str).map(str::to_string) {
+            let state = app.manager.state(&id).await?;
+            if !state.logical.realistic.cables.contains_key(&cable_id) {
+                let Some(cable) = state
+                    .logical
+                    .cables
+                    .iter()
+                    .find(|c| c.id == cable_id)
+                    .cloned()
+                else {
+                    return Ok(Json(value));
+                };
+                let connector_of = |endpoint: &CableEndpoint| {
+                    state
+                        .logical
+                        .nodes
+                        .iter()
+                        .find(|n| n.id == endpoint.node)
+                        .and_then(|n| n.ports.iter().find(|p| p.id == endpoint.port))
+                        .and_then(|p| p.connector)
+                };
+                let ca = connector_of(&cable.a);
+                let cb = connector_of(&cable.b);
+                let Some(medium) = crate::realistic::default_medium_for_connectors(ca, cb) else {
+                    let _ = app
+                        .manager
+                        .request(
+                            &id,
+                            Request::DisconnectCable {
+                                id: cable_id.clone(),
+                            },
+                            ACTION_TIMEOUT,
+                        )
+                        .await;
+                    return Err(anyhow::anyhow!(
+                        "los conectores declarados en ambos puertos no son compatibles con ningún medio del catálogo"
+                    )
+                    .into());
+                };
+                let mut plan = state.logical.realistic.clone();
+                plan.cables.insert(
+                    cable_id.clone(),
+                    CableInstall {
+                        medium,
+                        ..CableInstall::default()
+                    },
+                );
+                if let Err(err) = app
+                    .manager
+                    .request(
+                        &id,
+                        Request::SetRealisticPlan { plan, force: true },
+                        Duration::from_secs(10),
+                    )
+                    .await
+                {
+                    let _ = app
+                        .manager
+                        .request(
+                            &id,
+                            Request::DisconnectCable {
+                                id: cable_id.clone(),
+                            },
+                            ACTION_TIMEOUT,
+                        )
+                        .await;
+                    return Err(err.into());
+                }
+            }
+        }
+    }
     Ok(Json(value))
 }
 
@@ -1650,6 +1852,8 @@ async fn set_layout(
 #[derive(Deserialize)]
 struct RealisticPlanBody {
     plan: RealisticPlan,
+    #[serde(default)]
+    force: bool,
 }
 
 /// Persiste el plano físico 2D del laboratorio realista (escala, paredes,
@@ -1664,7 +1868,10 @@ async fn set_realistic_plan(
         .manager
         .request(
             &id,
-            Request::SetRealisticPlan { plan: body.plan },
+            Request::SetRealisticPlan {
+                plan: body.plan,
+                force: body.force,
+            },
             Duration::from_secs(10),
         )
         .await?;

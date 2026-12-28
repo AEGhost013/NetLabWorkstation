@@ -321,9 +321,11 @@ fn dispatch(s: &mut Sup, req: Request) -> (String, Result<Value>, bool) {
         Request::SetPositions { view, positions } => {
             ("layout".into(), s.set_positions(&view, positions), false)
         }
-        Request::SetRealisticPlan { plan } => {
-            ("realistic-plan".into(), s.set_realistic_plan(plan), false)
-        }
+        Request::SetRealisticPlan { plan, force } => (
+            "realistic-plan".into(),
+            s.set_realistic_plan(plan, force),
+            false,
+        ),
         Request::SetPortConnector {
             node,
             port,
