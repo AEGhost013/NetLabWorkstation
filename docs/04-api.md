@@ -56,16 +56,16 @@ curl -s -H "x-netlab-token: $TOKEN" http://127.0.0.1:8787/api/labs | jq .
 ### Biblioteca de recursos
 
 Biblioteca local sandboxed en `<home>/recursos` con carpetas base protegidas
-`isos/`, `discos/`, `topologias/` y `presupuestos/`. Las rutas (`path`, `from`,
+`isos/`, `discos/`, `topologias/`, `planos/` y `presupuestos/`. Las rutas (`path`, `from`,
 `to`, `dir`) son relativas a la raíz con separador `/` (`""` = raíz); se rechazan
 `..`, rutas absolutas, componentes vacíos/ocultos, enlaces simbólicos y cualquier
 resolución fuera de la raíz. Límites: ruta ≤ 512 caracteres y 16 niveles,
-nombre ≤ 120, extensiones `.iso`/`.img`/`.qcow2`/`.json`/`.csv`/`.md`, JSON ≤ 16 MiB.
+nombre ≤ 120, extensiones `.iso`/`.img`/`.qcow2`/`.json`/`.csv`/`.md`/`.svg`, JSON ≤ 16 MiB.
 Las categorías de primer nivel no se pueden renombrar, mover ni eliminar.
 
 | Método | Ruta | Cuerpo / query | Respuesta / notas |
 |---|---|---|---|
-| `GET` | `/api/resources?path=<rel>` | `path` opcional | `ResourceListing` = `{root, current, absolute, parent?, entries[]}`; `ResourceEntry` = `{name, path, kind, size, modified}`; `kind` ∈ `dir`, `iso`, `qcow2`, `img`, `topology`, `budget`, `other` (un `.json` dentro de `presupuestos/` se clasifica como `budget`) |
+| `GET` | `/api/resources?path=<rel>` | `path` opcional | `ResourceListing` = `{root, current, absolute, parent?, entries[]}`; `ResourceEntry` = `{name, path, kind, size, modified}`; `kind` ∈ `dir`, `iso`, `qcow2`, `img`, `topology`, `plan`, `budget`, `other` (un `.json` dentro de `presupuestos/` se clasifica como `budget` y dentro de `planos/`, así como `.svg`, como `plan`) |
 | `GET` | `/api/resources/tree` | — | `{tree: ResourceNode[]}` (`{name, path, children[]}`); profundidad ≤ 6 y ≤ 1000 nodos |
 | `POST` | `/api/resources/mkdir` | `{path}` (ruta completa de la carpeta nueva) | `ResourceEntry` creado |
 | `POST` | `/api/resources/rename` | `{path, name}` | `ResourceEntry` renombrado en la misma carpeta |
@@ -76,6 +76,8 @@ Las categorías de primer nivel no se pueden renombrar, mover ni eliminar.
 | `GET` | `/api/resources/download?path=<rel>&token=…` | — | Binario del archivo con `Content-Disposition`; solo archivos (no carpetas) |
 | `POST` | `/api/resources/export-lab` | `{lab_id, path, overwrite?}` | `ResourceEntry` JSON; guarda la topología exportable del lab en `path` (escritura temporal + rename) |
 | `POST` | `/api/resources/export-bom` | `{lab_id, path, format, overwrite?}` | `ResourceEntry`; calcula el presupuesto del lab realista y lo guarda en `path` con `format` ∈ `csv`, `json`, `md`/`markdown`. La extensión de `path` debe coincidir con el formato; `csv`/`md` usan `write_text` y `json` usa `write_json` (temporal + rename, sin sobrescribir salvo `overwrite=true`) |
+| `POST` | `/api/resources/export-plan` | `{lab_id, path, format, overwrite?}` | `ResourceEntry`; exporta el plano 2D del lab realista a `planos/` en `format` ∈ `svg`, `json` (`{format: "netlab-plan", version, lab_id, lab_name, plan}`) |
+| `POST` | `/api/resources/import-plan` | `{lab_id, path, force?}` | `RealisticPlan`; importa un plano `.json` desde la biblioteca de recursos sobre un lab realista existente (rechaza con 400 si hay alertas `Error` y `force=false`) |
 | `POST` | `/api/resources/import-topology` | `{path, name?}` | `{lab: LabSummary, warnings: string[]}`; crea un laboratorio nuevo desde el JSON de la biblioteca (nombre del archivo si `name` falta) |
 | `POST` | `/api/resources/install-disk` | `{lab, vm, path}` | `{ok: true, …}`; instala la imagen qcow2 de la biblioteca como disco de una VM detenida (reemplazo atómico) |
 
@@ -119,10 +121,10 @@ estado real del laboratorio (`lab` ignora el nombre). Lanzar un plugin registra
 | `POST` | `/api/labs/{id}/nodes/{node}/ports` | — | Añade puerto/NIC lógica |
 | `DELETE` | `/api/labs/{id}/nodes/{node}/ports/{port}` | — | Quita puerto libre (sin cables) |
 | `POST` | `/api/labs/{id}/nodes/{node}/config` | `{config: RouterConfig, ports: RouterPortConfig[]}` | Configura router netns (IPv4 por puerto, forwarding, gateway, NAT) |
-| `POST` | `/api/labs/{id}/cables` | `{a: {node, port}, b: {node, port}}` | Conecta puertos creando tap/veth/bridge auxiliar |
-| `DELETE` | `/api/labs/{id}/cables/{cable}` | — | Elimina cable y sus primitivas |
+| `POST` | `/api/labs/{id}/cables` | `{a: {node, port}, b: {node, port}}` | Conecta puertos creando tap/veth/bridge auxiliar. En laboratorios realistas infiere el medio por defecto según conectores declarados, guarda la entrada en `realistic.cables` y aplica `tc netem`; si los conectores son incompatibles desconecta y devuelve 400 |
+| `DELETE` | `/api/labs/{id}/cables/{cable}` | — | Elimina cable, sus primitivas y su `tc qdisc` si tenía simulación activa |
 | `POST` | `/api/labs/{id}/layout` | `{view: "logical"\|"hood", positions: {id: {x, y}}}` | Guarda posiciones de la vista |
-| `POST` | `/api/labs/{id}/realistic/plan` | `{plan: RealisticPlan}` | Valida (escala 0,05–20 m/celda; sala 1–500 m; paredes/puntos/radios dentro de la sala; holguras/costos no negativos) y reemplaza el plano 2D del laboratorio realista; devuelve el plan guardado |
+| `POST` | `/api/labs/{id}/realistic/plan` | `{plan: RealisticPlan, force?: bool}` | Valida (escala 0,05–20 m/celda; sala 1–500 m; paredes/puntos/radios dentro de la sala; holguras/costos/impuestos no negativos) y reemplaza el plano 2D del laboratorio realista. Si `force` es `false` (por defecto) y hay alertas `Error`, rechaza con 400. Aplica `tc netem` best-effort a los cables instalados y devuelve el plan guardado |
 | `POST` | `/api/labs/{id}/nodes/{node}/ports/{port}/connector` | `{connector?: "rj45"\|"sfp"\|"sfp_plus"\|"serial"\|null}` | Declara o limpia (`null`) el conector físico del puerto; devuelve `{node, port, connector}` |
 | `POST` | `/api/labs/{id}/interfaces/{iface}/master` | `{master: string\|null}` | Esclaviza interfaz a bridge o la libera; sincroniza cables lógicos |
 
@@ -268,22 +270,31 @@ proceso (`SIGHUP` → `SIGKILL` tras 800 ms) al cerrar el WebSocket.
     "room_height_m": 12.0,
     "walls": [{ "id": "wall-1", "label": "Pared norte",
                 "a": { "x": 0, "y": 2 }, "b": { "x": 12, "y": 2 },
-                "kind": "wall | partition | door | cable_tray" }],
+                "kind": "wall | partition | door | cable_tray | power_line",
+                "capacity": 0 }],
     "interference": [{ "id": "emi-1", "label": "Motor",
                        "center": { "x": 4, "y": 4 }, "radius_m": 1.5 }],
     "equipment": { "node-id": { "x": 1, "y": 1 } },
     "cables": { "cable-id": { "medium": "utp_cat6",
                               "waypoints": [{ "x": 2, "y": 3 }],
-                              "slack_m": 1.5 } },
-    "equipment_costs": { "node-id": 120.0 }
-  }
+                              "slack_m": 1.5,
+                              "custom": null } },
+    "equipment_costs": { "node-id": 120.0 },
+    "labor_hours": 0.0,
+    "labor_rate_eur": 0.0,
+    "discount_percent": 0.0,
+    "tax_percent": 0.0
+  },
+  "force": false
 }
 ```
 
 `medium` ∈ `utp_cat5e`, `utp_cat6`, `utp_cat6a`, `fiber_multimode`,
 `fiber_singlemode`, `dac_twinax`, `serial_console`. Las paredes y tabiques
-bloquean cables; puertas y bandejas son pasos permitidos. Todos los campos del
-plan tienen valores por defecto para compatibilidad.
+bloquean cables; puertas, bandejas (`capacity = 0` sin límite) y líneas
+eléctricas (`power_line`) permiten paso, aunque estas últimas alertan proximidad
+o cruce con cables no inmunes a EMI. Todos los campos del plan tienen valores
+por defecto para compatibilidad.
 
 ### `UplinkBody`
 

@@ -402,6 +402,8 @@ pub(in crate::native) struct CableRouteForm {
     pub(in crate::native) medium: CableMedium,
     pub(in crate::native) slack_m: f64,
     pub(in crate::native) waypoints: Vec<PlanPoint>,
+    pub(in crate::native) custom: Option<CustomCableSpec>,
+    pub(in crate::native) force: bool,
 }
 
 /// Diálogo de exportación del presupuesto a la biblioteca de recursos.
@@ -410,6 +412,21 @@ pub(in crate::native) struct BudgetExportDialog {
     pub(in crate::native) path: String,
     pub(in crate::native) format: String,
     pub(in crate::native) overwrite: bool,
+}
+
+/// Diálogo de exportación aislada del plano realista (`planos/*.svg|json`).
+#[derive(Clone)]
+pub(in crate::native) struct PlanExportDialog {
+    pub(in crate::native) path: String,
+    pub(in crate::native) format: String,
+    pub(in crate::native) overwrite: bool,
+}
+
+/// Diálogo de importación de un plano JSON de la biblioteca.
+#[derive(Clone)]
+pub(in crate::native) struct PlanImportDialog {
+    pub(in crate::native) path: String,
+    pub(in crate::native) force: bool,
 }
 
 pub(in crate::native) enum ConfirmAction {
@@ -561,8 +578,14 @@ pub(in crate::native) struct NativeApp {
     // laboratorio realista: catálogo, editor del plano, rutas y presupuesto
     pub(in crate::native) show_cable_catalog: bool,
     pub(in crate::native) realistic_plan_editor: Option<RealisticPlan>,
+    pub(in crate::native) realistic_plan_force: bool,
+    pub(in crate::native) realistic_plan_undo: Vec<RealisticPlan>,
+    pub(in crate::native) realistic_plan_redo: Vec<RealisticPlan>,
+    pub(in crate::native) realistic_editor_last: Option<RealisticPlan>,
     pub(in crate::native) cable_route_form: Option<CableRouteForm>,
     pub(in crate::native) budget_export: Option<BudgetExportDialog>,
+    pub(in crate::native) plan_export: Option<PlanExportDialog>,
+    pub(in crate::native) plan_import: Option<PlanImportDialog>,
     pub(in crate::native) selected_node: Option<String>,
     pub(in crate::native) selected_cable: Option<String>,
     pub(in crate::native) topology_context: Option<TopologyContextTarget>,
@@ -586,6 +609,8 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) topo_pan: egui::Vec2,
     pub(in crate::native) drag_node: Option<(String, egui::Vec2)>,
     pub(in crate::native) drag_moved: bool,
+    pub(in crate::native) drag_waypoint: Option<(String, usize)>,
+    pub(in crate::native) drag_waypoint_moved: bool,
     // vista «Bajo el capó»
     pub(in crate::native) hood_positions: HashMap<String, Position>,
     pub(in crate::native) hood_zoom: f32,
@@ -727,8 +752,14 @@ impl NativeApp {
             cable_info: None,
             show_cable_catalog: false,
             realistic_plan_editor: None,
+            realistic_plan_force: false,
+            realistic_plan_undo: Vec::new(),
+            realistic_plan_redo: Vec::new(),
+            realistic_editor_last: None,
             cable_route_form: None,
             budget_export: None,
+            plan_export: None,
+            plan_import: None,
             selected_node: None,
             selected_cable: None,
             topology_context: None,
@@ -753,6 +784,8 @@ impl NativeApp {
             topo_pan: egui::Vec2::ZERO,
             drag_node: None,
             drag_moved: false,
+            drag_waypoint: None,
+            drag_waypoint_moved: false,
             hood_positions: HashMap::new(),
             hood_zoom: 1.0,
             hood_pan: egui::Vec2::ZERO,

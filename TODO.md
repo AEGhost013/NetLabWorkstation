@@ -1,5 +1,14 @@
 # TODO — Seguimiento de tareas
 
+## Fase 4 — Laboratorio Realista ampliado (simulación, alertas, edición y exportación)
+
+- [x] Protocolo, núcleo realista (`src/realistic.rs`) y biblioteca de recursos (`src/resources.rs`): parámetros de simulación (`tc netem`), conectores con velocidad mínima, radio de curvatura, capacidad de bandejas, línea eléctrica, cable personalizado, BOM con mano de obra/descuento/impuestos, ruta automática A*, exportación SVG y categoría `planos/`.
+- [x] Backend, supervisor y cliente (`src/supervisor/`, `src/server.rs`, `src/client.rs`): aplicación/limpieza best-effort de `tc qdisc netem`, `SetRealisticPlan` con `force`, inferencia de medio al conectar cables, endpoints `/api/resources/export-plan` e `/api/resources/import-plan` y tests E2E.
+- [x] Frontend nativo (`src/native/`): capacidad de bandejas, línea eléctrica, mano de obra/descuento/impuestos, undo/redo (`Ctrl+Z`/`Ctrl+Y`), arrastre directo de vértices, snap a rejilla, ruta automática, cable personalizado, confirmación para forzar errores y diálogo de exportar/importar plano.
+- [x] Documentación sincronizada (`README.md`, `AGENTS.md`, `docs/`) y verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `bash -n install.sh plugins/wireshark/run`).
+
+---
+
 ## Fase 3 — Laboratorio Realista (plano 2D, cables y costos)
 
 - [x] Catálogo de cables y medios con ficha comparativa (velocidad, distancia, EMI, ventajas/desventajas, conectores y costos).

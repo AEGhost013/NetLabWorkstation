@@ -10,6 +10,7 @@ fn navega_y_gestiona_la_biblioteca_de_recursos() {
     assert!(base.join("isos").is_dir());
     assert!(base.join("discos").is_dir());
     assert!(base.join("topologias").is_dir());
+    assert!(base.join("planos").is_dir());
     assert!(base.join("presupuestos").is_dir());
     std::fs::write(base.join("isos/debian.iso"), b"iso").unwrap();
 
@@ -28,7 +29,10 @@ fn navega_y_gestiona_la_biblioteca_de_recursos() {
         .iter()
         .map(|e| e["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, vec!["discos", "isos", "presupuestos", "topologias"]);
+    assert_eq!(
+        names,
+        vec!["discos", "isos", "planos", "presupuestos", "topologias"]
+    );
 
     let (status, isos) = server.api("GET", "/api/resources?path=isos", None);
     assert_eq!(status, 200, "listado isos: {isos}");
@@ -41,7 +45,7 @@ fn navega_y_gestiona_la_biblioteca_de_recursos() {
 
     let (status, tree) = server.api("GET", "/api/resources/tree", None);
     assert_eq!(status, 200, "árbol: {tree}");
-    assert_eq!(tree["tree"].as_array().unwrap().len(), 4);
+    assert_eq!(tree["tree"].as_array().unwrap().len(), 5);
 
     // Crear carpeta, renombrar, mover y copiar.
     let (status, dir) = server.api(

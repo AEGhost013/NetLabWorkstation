@@ -1,7 +1,7 @@
 //! Biblioteca local de recursos del usuario (`<home>/recursos`).
 //!
 //! Organiza ISOs, discos qcow2 y topologías exportadas en subcarpetas
-//! (`isos/`, `discos/`, `topologias/` y `presupuestos/`) y ofrece operaciones de explorador
+//! (`isos/`, `discos/`, `topologias/`, `presupuestos/` y `planos/`) y ofrece operaciones de explorador
 //! (listar, árbol de carpetas, crear, renombrar, mover, copiar, eliminar y
 //! escribir JSON) confinadas a esa raíz.
 //!
@@ -12,7 +12,7 @@
 //!   componentes vacíos, sin nombres ocultos ni caracteres de control.
 //! - Se rechazan enlaces simbólicos y se comprueba que la ruta resuelta quede
 //!   dentro de la raíz canónica.
-//! - Las carpetas de categoría de primer nivel (`isos`, `discos`, `topologias`, `presupuestos`)
+//! - Las carpetas de categoría de primer nivel (`isos`, `discos`, `topologias`, `presupuestos`, `planos`)
 //!   no se pueden renombrar, mover ni eliminar; las operaciones de escritura
 //!   fallan si el destino ya existe salvo que se pida sobrescribir.
 //!
@@ -29,9 +29,9 @@ use std::time::UNIX_EPOCH;
 /// Nombre de la carpeta raíz de la biblioteca dentro de `<home>`.
 pub const LIBRARY_DIR: &str = "recursos";
 /// Carpetas de primer nivel creadas y protegidas al iniciar la biblioteca.
-pub const CATEGORIES: [&str; 4] = ["isos", "discos", "topologias", "presupuestos"];
+pub const CATEGORIES: [&str; 5] = ["isos", "discos", "topologias", "presupuestos", "planos"];
 /// Extensiones admitidas al subir o nombrar archivos en la biblioteca.
-const RESOURCE_EXTS: [&str; 6] = ["iso", "img", "qcow2", "json", "csv", "md"];
+const RESOURCE_EXTS: [&str; 7] = ["iso", "img", "qcow2", "json", "csv", "md", "svg"];
 /// Profundidad máxima del árbol de carpetas de la barra lateral.
 const TREE_MAX_DEPTH: usize = 6;
 /// Número máximo de carpetas en el árbol (evita respuestas enormes).
@@ -53,6 +53,7 @@ pub enum ResourceKind {
     Img,
     Topology,
     Budget,
+    Plan,
     Other,
 }
 
@@ -433,8 +434,8 @@ impl ResourceLibrary {
         let name = entry_name(&rel);
         validate_file_name(&name)?;
         let lower = name.to_ascii_lowercase();
-        if !(lower.ends_with(".csv") || lower.ends_with(".md")) {
-            bail!("el archivo de texto debe tener extensión .csv o .md");
+        if !(lower.ends_with(".csv") || lower.ends_with(".md") || lower.ends_with(".svg")) {
+            bail!("el archivo de texto debe tener extensión .csv, .md o .svg");
         }
         let parent_rel = parent_rel(&rel).unwrap_or_default();
         let parent = self.existing_checked(&parent_rel)?;
@@ -649,7 +650,7 @@ pub fn validate_file_name(raw: &str) -> Result<String> {
         .unwrap_or("")
         .to_ascii_lowercase();
     if !RESOURCE_EXTS.iter().any(|allowed| *allowed == ext) {
-        bail!("extensión no admitida (usa .iso, .img, .qcow2, .json, .csv o .md)");
+        bail!("extensión no admitida (usa .iso, .img, .qcow2, .json, .csv, .md o .svg)");
     }
     Ok(name)
 }
@@ -670,6 +671,7 @@ pub fn category_for_file(name: &str) -> Option<&'static str> {
         "qcow2" => Some("discos"),
         "json" => Some("topologias"),
         "csv" | "md" => Some("presupuestos"),
+        "svg" => Some("planos"),
         _ => None,
     }
 }
@@ -695,6 +697,9 @@ pub fn upload_dest_rel(dir_rel: &str, name: &str) -> Result<String> {
 pub fn classify_path(rel: &str, name: &str) -> ResourceKind {
     let parent = parent_rel(rel).unwrap_or_default();
     let lower = name.to_ascii_lowercase();
+    if parent == "planos" || parent.starts_with("planos/") {
+        return ResourceKind::Plan;
+    }
     if lower.ends_with(".json") && (parent == "presupuestos" || parent.starts_with("presupuestos/"))
     {
         return ResourceKind::Budget;
@@ -716,6 +721,7 @@ pub fn classify_name(name: &str) -> ResourceKind {
         "img" => ResourceKind::Img,
         "json" => ResourceKind::Topology,
         "csv" | "md" => ResourceKind::Budget,
+        "svg" => ResourceKind::Plan,
         _ => ResourceKind::Other,
     }
 }
@@ -858,7 +864,7 @@ mod tests {
             assert!(lib.isos_dir().ends_with(Path::new("recursos/isos")));
         }
         assert_eq!(lib.list("").unwrap().current, "");
-        assert_eq!(lib.list("").unwrap().entries.len(), 4);
+        assert_eq!(lib.list("").unwrap().entries.len(), 5);
         let names: Vec<String> = lib
             .list("")
             .unwrap()
@@ -866,7 +872,10 @@ mod tests {
             .into_iter()
             .map(|e| e.name)
             .collect();
-        assert_eq!(names, vec!["discos", "isos", "presupuestos", "topologias"]);
+        assert_eq!(
+            names,
+            vec!["discos", "isos", "planos", "presupuestos", "topologias"]
+        );
         let _ = fs::remove_dir_all(home);
     }
 
@@ -979,7 +988,7 @@ mod tests {
         let tree = lib.tree();
         assert_eq!(
             tree.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
-            vec!["discos", "isos", "presupuestos", "topologias"]
+            vec!["discos", "isos", "planos", "presupuestos", "topologias"]
         );
         let isos = tree.iter().find(|n| n.name == "isos").unwrap();
         assert_eq!(isos.children.len(), 1);
@@ -1101,5 +1110,26 @@ mod tests {
         assert!(outside.join("secreto.iso").exists());
         let _ = fs::remove_dir_all(home);
         let _ = fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn exporta_y_clasifica_planos_svg_y_json() {
+        let (home, lib) = library("planos");
+        let style = lib.write_text("planos/sala.svg", "<svg/>", false).unwrap();
+        assert_eq!(style.kind, ResourceKind::Plan);
+        let refl = lib
+            .write_json(
+                "planos/sala.json",
+                &serde_json::json!({"format":"netlab-plan"}),
+                false,
+            )
+            .unwrap();
+        assert_eq!(refl.kind, ResourceKind::Plan);
+        let budget = lib
+            .write_json("presupuestos/p.json", &serde_json::json!({}), false)
+            .unwrap();
+        assert_eq!(budget.kind, ResourceKind::Budget);
+        assert!(lib.write_text("planos/malo.txt", "x", false).is_err());
+        let _ = fs::remove_dir_all(home);
     }
 }

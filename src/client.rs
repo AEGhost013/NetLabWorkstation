@@ -495,6 +495,39 @@ impl ApiClient {
         )
     }
 
+    /// Exporta el plano realista aislado (`planos/*.svg` o `planos/*.json`).
+    pub fn resource_export_plan(
+        &self,
+        lab_id: &str,
+        path: &str,
+        format: Option<&str>,
+        overwrite: bool,
+    ) -> Result<ResourceEntry, String> {
+        let mut body = json!({
+            "lab_id": lab_id,
+            "path": path,
+            "overwrite": overwrite,
+        });
+        if let Some(format) = format {
+            body["format"] = json!(format);
+        }
+        self.post("/api/resources/export-plan", body)
+    }
+
+    /// Aplica un plano JSON de la biblioteca a un laboratorio existente;
+    /// con `force = true` admite planos con errores críticos de cableado.
+    pub fn resource_import_plan_with_force(
+        &self,
+        lab_id: &str,
+        path: &str,
+        force: bool,
+    ) -> Result<RealisticPlan, String> {
+        self.post(
+            "/api/resources/import-plan",
+            json!({ "lab_id": lab_id, "path": path, "force": force }),
+        )
+    }
+
     /// Instala una imagen qcow2 de la biblioteca como disco de una VM detenida.
     pub fn resource_install_disk(&self, lab: &str, vm: &str, path: &str) -> Result<Value, String> {
         self.post(
@@ -824,9 +857,20 @@ impl ApiClient {
         lab: &str,
         plan: &RealisticPlan,
     ) -> Result<RealisticPlan, String> {
+        self.set_realistic_plan_with_force(lab, plan, false)
+    }
+
+    /// Como [`Self::set_realistic_plan`], pero con `force = true` admite el
+    /// plano aunque queden alertas críticas de cableado.
+    pub fn set_realistic_plan_with_force(
+        &self,
+        lab: &str,
+        plan: &RealisticPlan,
+        force: bool,
+    ) -> Result<RealisticPlan, String> {
         self.post(
             &format!("/api/labs/{}/realistic/plan", enc(lab)),
-            json!({ "plan": plan }),
+            json!({ "plan": plan, "force": force }),
         )
     }
 

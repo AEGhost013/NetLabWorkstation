@@ -119,9 +119,12 @@ pub enum Request {
         positions: HashMap<String, Position>,
     },
     /// Reemplaza el plano físico 2D (escala, paredes, rutas y costos) del
-    /// laboratorio realista.
+    /// laboratorio realista. Con `force: false` rechaza errores de validación
+    /// de los cables; con `force: true` admite el plano con advertencias.
     SetRealisticPlan {
         plan: RealisticPlan,
+        #[serde(default)]
+        force: bool,
     },
     /// Asigna o limpia el conector físico de un puerto lógico.
     SetPortConnector {
@@ -384,10 +387,11 @@ impl ConnectorKind {
 }
 
 /// Resistencia a interferencias electromagnéticas (EMI) de un medio.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum EmiResistance {
     Low,
+    #[default]
     Medium,
     High,
 }
@@ -550,14 +554,16 @@ pub enum PlanWallKind {
     Partition,
     Door,
     CableTray,
+    PowerLine,
 }
 
 impl PlanWallKind {
-    pub const ALL: [PlanWallKind; 4] = [
+    pub const ALL: [PlanWallKind; 5] = [
         PlanWallKind::Wall,
         PlanWallKind::Partition,
         PlanWallKind::Door,
         PlanWallKind::CableTray,
+        PlanWallKind::PowerLine,
     ];
 
     /// Etiqueta legible en español.
@@ -567,6 +573,7 @@ impl PlanWallKind {
             PlanWallKind::Partition => "Tabique",
             PlanWallKind::Door => "Puerta (paso)",
             PlanWallKind::CableTray => "Bandeja de cables",
+            PlanWallKind::PowerLine => "Línea eléctrica (potencia)",
         }
     }
 
@@ -576,8 +583,9 @@ impl PlanWallKind {
     }
 }
 
-/// Segmento constructivo del plano (pared, tabique, puerta o bandeja).
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Segmento constructivo del plano (pared, tabique, puerta, bandeja o
+/// línea eléctrica).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PlanWall {
     #[serde(default)]
     pub id: String,
@@ -589,10 +597,13 @@ pub struct PlanWall {
     pub b: PlanPoint,
     #[serde(default)]
     pub kind: PlanWallKind,
+    /// Capacidad máxima de cables de una bandeja (`0` = sin límite).
+    #[serde(default)]
+    pub capacity: u32,
 }
 
 /// Zona circular del plano con una fuente de interferencias electromagnéticas.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct InterferenceZone {
     #[serde(default)]
     pub id: String,
@@ -604,8 +615,63 @@ pub struct InterferenceZone {
     pub radius_m: f64,
 }
 
+/// Ficha personalizada de un cable concreto, alternativa al catálogo fijo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomCableSpec {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub max_speed_mbps: u64,
+    #[serde(default)]
+    pub max_distance_m: f64,
+    #[serde(default)]
+    pub emi_resistance: EmiResistance,
+    #[serde(default)]
+    pub connectors: Vec<ConnectorKind>,
+    #[serde(default)]
+    pub cost_per_meter_eur: f64,
+    #[serde(default)]
+    pub connector_cost_eur: f64,
+    #[serde(default)]
+    pub diameter_mm: f64,
+    #[serde(default)]
+    pub bend_radius_mm: f64,
+    #[serde(default)]
+    pub weight_kg_per_m: f64,
+    /// Velocidad impuesta en el netns en kbit/s (`0` la deriva de `max_speed_mbps`).
+    #[serde(default)]
+    pub bandwidth_kbit: u64,
+    #[serde(default)]
+    pub delay_ms: f64,
+    #[serde(default)]
+    pub loss_percent: f64,
+    #[serde(default)]
+    pub min_connector_speed_mbps: u64,
+}
+
+impl Default for CustomCableSpec {
+    fn default() -> Self {
+        Self {
+            label: "Cable personalizado".into(),
+            max_speed_mbps: 1_000,
+            max_distance_m: 100.0,
+            emi_resistance: EmiResistance::Medium,
+            connectors: vec![ConnectorKind::Rj45],
+            cost_per_meter_eur: 0.5,
+            connector_cost_eur: 2.0,
+            diameter_mm: 6.0,
+            bend_radius_mm: 40.0,
+            weight_kg_per_m: 0.05,
+            bandwidth_kbit: 1_000_000,
+            delay_ms: 0.5,
+            loss_percent: 0.0,
+            min_connector_speed_mbps: 1_000,
+        }
+    }
+}
+
 /// Instalación física de un cable lógico en el plano realista.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CableInstall {
     #[serde(default)]
     pub medium: CableMedium,
@@ -615,6 +681,9 @@ pub struct CableInstall {
     /// Holgura vertical o de rack añadida a la longitud calculada.
     #[serde(default)]
     pub slack_m: f64,
+    /// Ficha personalizada opcional; si existe sustituye al catálogo fijo.
+    #[serde(default)]
+    pub custom: Option<CustomCableSpec>,
 }
 
 /// Plano físico 2D y costos del laboratorio realista.
@@ -622,7 +691,7 @@ pub struct CableInstall {
 /// Las posiciones de equipos, cables y costos se indexan por los ids de nodo
 /// y cable de [`LogicalConfig`]. Todos los campos tienen valores por defecto
 /// para conservar laboratorios y exportaciones anteriores.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RealisticPlan {
     /// Metros reales representados por cada celda de la cuadrícula.
     #[serde(default = "default_plan_scale")]
@@ -644,6 +713,18 @@ pub struct RealisticPlan {
     /// Costo unitario editable de cada equipo en euros (clave = id de nodo).
     #[serde(default)]
     pub equipment_costs: HashMap<String, f64>,
+    /// Horas de mano de obra presupuestadas.
+    #[serde(default)]
+    pub labor_hours: f64,
+    /// Precio de la hora de mano de obra en euros.
+    #[serde(default)]
+    pub labor_rate_eur: f64,
+    /// Descuento comercial aplicado a la suma de materiales (0–100 %).
+    #[serde(default)]
+    pub discount_percent: f64,
+    /// Impuesto añadido sobre la base imponible (0–100 %).
+    #[serde(default)]
+    pub tax_percent: f64,
 }
 
 fn default_plan_scale() -> f64 {
@@ -669,6 +750,10 @@ impl Default for RealisticPlan {
             equipment: HashMap::new(),
             cables: HashMap::new(),
             equipment_costs: HashMap::new(),
+            labor_hours: 0.0,
+            labor_rate_eur: 0.0,
+            discount_percent: 0.0,
+            tax_percent: 0.0,
         }
     }
 }
