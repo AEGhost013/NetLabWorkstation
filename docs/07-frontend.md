@@ -52,6 +52,11 @@ netlab-workstation gui --connect-only --port 8787
     confirmaciones y ejecución de acciones destructivas.
   - `format.rs`: etiquetas de estado/tipo/backend, tamaños, rutas, horas y recorte de
     etiquetas largas.
+  - `terminology.rs`: tarjetas del selector de tipo de laboratorio
+    (`high_level`, `low_level`, `realistic`), etiquetas y capacidades por tipo
+    (`LabCapabilities`: equipos comerciales, primitivas Linux y herramientas
+    realistas preparadas para plano 2D/cables/costos) usadas por bienvenida,
+    explorador, inspector, ribón, lienzo y diálogos.
   - `files.rs`: botones «Examinar…» con las ventanas nativas del sistema (`rfd`,
     backend XDG Portal) para cargar archivos existentes o elegir destino de guardado,
     con filtros por extensión y punto de partida derivado de la ruta escrita.
@@ -79,7 +84,11 @@ netlab-workstation gui --connect-only --port 8787
     temporales Ajustes/Plugins muestran solo su pestaña y «Volver al espacio de trabajo»).
   - `welcome.rs`, `explorer.rs`, `inspector.rs`, `bottom_drawer.rs` y `status_bar.rs`:
     módulos de presentación de cada zona de la shell; Inicio consume la lista real y el
-    preflight, y el Workspace solo inventaría el laboratorio seleccionado.
+    preflight, y el Workspace solo inventaría el laboratorio seleccionado. Las tarjetas
+    de Inicio y la barra de estado muestran una insignia con el tipo del laboratorio y
+    adaptan el inventario y los títulos («Equipos»/«Puertos»/«Enlaces» en alto nivel;
+    «Recursos Linux»/«Interfaces»/«Veth y enlaces» y VMs QEMU, bridges, netns en bajo
+    nivel).
 - `topology.rs`: lienzo lógico interactivo con `egui::Painter` (nodos, puertos, cables,
   zoom con rueda, paneo con botón central), arrastre de nodos con persistencia vía
   `POST /layout` (`view: "logical"`), clic en dos puertos para cablear y cables curvos
@@ -96,7 +105,10 @@ netlab-workstation gui --connect-only --port 8787
   esas mismas acciones con confirmación. El verde `#22c55e` se reserva a VMs/nodos en
   ejecución y enlaces activos; sin color personalizado los tipos usan acentos neutros y
   las VMs detenidas se atenúan con `OFF`; el lienzo y el explorador izquierdo reflejan
-  el icono y el color elegidos.
+  el icono y el color elegidos. La terminología del lienzo, leyenda, menús y vacíos se
+  adapta al tipo de laboratorio; en alto nivel «Bajo el capó» queda como inspección
+  técnica secundaria en Diagnóstico y el cajón, y en realista se muestra un aviso de las
+  capacidades preparadas para la Fase 3 (plano 2D, catálogo de cables y costos).
 - `views/`: un archivo por vista — `hood.rs` (vista «Bajo el capó»: bridges, VMs, taps,
   veth/VLAN, disposición automática o `hood_positions` con arrastre, zoom/paneo, guardado
   `POST /layout` `view: "hood"`, inspector con acciones de VM, NIC, master L2, backup de
@@ -113,7 +125,8 @@ netlab-workstation gui --connect-only --port 8787
   tarjetas, panel de detalles/acciones y ribbon contextual con navegación, filtrado y
   acciones), `settings.rs` (preflight y datos de ajustes) y `views/mod.rs`
   (helper de estado de carga compartido).
-- `dialogs/`: `lab.rs` (alta de laboratorio), `vm.rs` (VM, instantáneas, ISO y
+- `dialogs/`: `lab.rs` (alta de laboratorio con selector en tarjetas de los tres tipos,
+  explicando diferencias y terminología antes de crear), `vm.rs` (VM, instantáneas, ISO y
   carpetas compartidas virtio-9p; los formularios validan en tiempo real con
   `crate::validate` y muestran el motivo concreto (nombres de lab/VM/nodo/instantánea);
   los toasts de error permanecen más tiempo que los informativos; el alta de VM y el diálogo «Carpetas compartidas…»
@@ -121,7 +134,9 @@ netlab-workstation gui --connect-only --port 8787
   casilla «Solo lectura» y el comando `mount -t 9p` listo para copiar; los
   campos de ISO e imagen qcow2, la edición de ISO y la subida/descarga de discos en
   `views/machines.rs` usan el selector nativo «Examinar…» o de carpetas),
-  `node.rs` (nodo lógico y router netns), `network.rs` (uplink y primitivas L2),
+  `node.rs` (nodo lógico y router netns; en bajo nivel los tipos y subtipos se
+  presentan como VM QEMU, bridge Linux, router netns y uplink, sin capa comercial),
+  `network.rs` (uplink y primitivas L2),
   `topology.rs` (instantáneas de topología: guardar y restaurar como lab nuevo),
   `resources.rs` (nueva carpeta, renombrar, mover/copiar, subir con selector nativo de
   archivo, descargar con selector nativo de guardado, exportar lab, importar topología,

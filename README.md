@@ -8,6 +8,11 @@ alcance salvo autorización explícita de uplink.
 - Backend **Rust + Axum** y **frontend nativo** de escritorio en Rust con
   egui/eframe (`gui`), única interfaz y consumidor de la API local.
 - VMs **QEMU/KVM** directas dentro del netns, sin libvirt ni Docker/Podman.
+- **Tres tipos de laboratorio** seleccionables al crear uno: **alto nivel** (equipos,
+  puertos y enlaces simples con router/switch/PC/servidor), **bajo nivel** (VMs QEMU,
+  bridges, veth, taps, VLAN y netns sin capa de equipos comerciales) y **realista**
+  (prepara plano 2D, catálogo de cables y costos). El tipo es retrocompatible: los
+  laboratorios antiguos se abren como alto nivel.
 - **Nodos lógicos** (equipo, router, switch e Internet) con **cableado puerto a puerto**
   por arrastre o clic origen→destino, router híbrido (VM con ISO propia o router ligero
   en netns Linux sin VM) y switch híbrido (bridge Linux o VM switch).
@@ -489,7 +494,7 @@ src/
   native/        # frontend nativo egui/eframe (subcomando gui)
     mod.rs       # arranque del backend embebido o conexión a un serve existente
     api.rs       # reexportación fina del cliente HTTP compartido
-    app/         # estado, tareas, actualización, formato y bucle eframe
+    app/         # estado, tareas, actualización, formato, terminología y bucle eframe
     views/       # una vista por archivo (hood, máquinas, red, terminal, auditoría, plugins, recursos, ajustes)
     dialogs/     # diálogos por familia y helpers puros de formularios
     topology.rs  # vista de topología lógica interactiva

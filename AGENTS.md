@@ -52,7 +52,8 @@ Estructura del frontend nativo (`src/native/`):
 - `api.rs`: **solo** reexporta `crate::client` y helpers tipados; no dupliques aquí HTTP, token ni validaciones.
 - `app/`: `mod.rs` (reexportaciones), `state.rs` (`NativeApp`, navegación, paneles, formularios, sesión y ventanas abiertas),
   `tasks.rs` (hilos, polling y acciones masivas existentes), `update.rs` (mensajes y selección de lab),
-  `format.rs` (etiquetas/tamaños/rutas), `files.rs` (botones «Examinar…» con ventanas nativas `rfd`),
+  `format.rs` (etiquetas/tamaños/rutas), `terminology.rs` (tarjetas, capacidades y textos por tipo de laboratorio),
+  `files.rs` (botones «Examinar…» con ventanas nativas `rfd`),
   `theme.rs` (paleta, tokens de espaciado,
   estilos, botones Office 2013 y filas de menú contextual), `ui.rs` (bucle eframe y toasts) y
   `shell.rs` (composición de la cabecera azul, paneles y mapa `SHORTCUTS` de atajos y su ayuda). La presentación se divide en

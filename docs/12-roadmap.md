@@ -154,3 +154,12 @@ Pendiente (extras):
   systemd no la tiene (usar captura de prueba).
 - El shell del lab comparte el sistema de archivos del usuario del servicio; el
   user namespace aísla privilegios y red, no el home.
+
+### Fase 2 actual — Tipos de laboratorio (base implementada)
+
+- Modelo retrocompatible `lab_type` (`high_level`, `low_level`, `realistic`) en
+  `lab.json`, API, MCP, export/import e instantáneas.
+- Selector de tipo con tarjetas explicativas al crear laboratorio y terminología
+  adaptada en lienzo, explorador, inspector, ribbon, diálogos y bienvenida.
+- Capacidades preparadas para el laboratorio realista (plano 2D, catálogo de cables
+  y costos, Fase 3).
