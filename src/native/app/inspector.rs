@@ -1,8 +1,13 @@
 //! Inspector contextual del nodo, enlace o laboratorio.
 
 use super::*;
-use crate::protocol::LabState;
+use crate::protocol::{CableEndpoint, LabState, LabType, LogicalNode, NodeBackend};
 use eframe::egui;
+
+/// Alto de las filas interactivas del resumen (equipos y enlaces).
+const SUMMARY_ROW_HEIGHT: f32 = 28.0;
+/// Alto de las mini-tarjetas de métricas del laboratorio.
+const SUMMARY_METRIC_HEIGHT: f32 = 48.0;
 
 impl NativeApp {
     pub(super) fn show_inspector_panel(&mut self, ui: &mut egui::Ui) {
@@ -67,76 +72,113 @@ impl NativeApp {
             .unwrap_or_else(|| lab.lab_id.clone());
         let lab_type = lab.lab_type;
         let capabilities = lab_capabilities(lab_type);
-        ui.heading("Laboratorio");
-        ui.strong(name);
-        ui.label(
-            egui::RichText::new(format!(
-                "{} {}",
-                lab_type_icon(lab_type),
-                lab_type_label(lab_type)
-            ))
-            .small()
-            .color(palette().muted),
+
+        // Cabecera: nombre + badge del modo del laboratorio.
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(shorten_label(&name, 24))
+                        .strong()
+                        .size(15.0),
+                )
+                .truncate(),
+            )
+            .on_hover_text(&name);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                lab_mode_badge(ui, lab_type);
+            });
+        });
+        ui.add_space(SPACE_SM);
+
+        // Métricas del laboratorio en tres mini-bloques iguales.
+        summary_metrics_row(
+            ui,
+            &[
+                ("VMs", lab.vms.len()),
+                ("Bridges", lab.bridges.len()),
+                ("Interfaces", lab.interfaces.len()),
+            ],
         );
-        let inventory = if capabilities.raw_primitives && !capabilities.commercial_equipment {
-            format!(
-                "{} VM QEMU · {} bridge(s) · {} interfaz(es) · {} netns",
-                lab.vms.len(),
-                lab.bridges.len(),
-                lab.interfaces.len(),
-                lab.logical
-                    .nodes
-                    .iter()
-                    .filter(|node| node.backend == crate::protocol::NodeBackend::Netns)
-                    .count()
-            )
-        } else {
-            format!(
-                "{} VM(s) · {} bridge(s) · {} interfaz(es)",
-                lab.vms.len(),
-                lab.bridges.len(),
-                lab.interfaces.len()
-            )
-        };
-        ui.label(inventory);
         if capabilities.realistic_tools {
+            ui.add_space(SPACE_XS);
             ui.label(
                 egui::RichText::new(realistic_tools_notice())
                     .small()
                     .color(palette().muted),
             );
         }
+        ui.add_space(SPACE_SM);
         ui.separator();
+        ui.add_space(SPACE_XS);
+
+        // Equipos / nodos del laboratorio.
         ui.strong(nodes_title(lab_type));
+        ui.add_space(SPACE_XS);
         if lab.logical.nodes.is_empty() {
             let empty = if capabilities.commercial_equipment {
                 "Todavía no hay equipos."
             } else {
                 "Todavía no hay VMs, bridges ni netns."
             };
-            ui.label(egui::RichText::new(empty).color(palette().muted));
+            ui.label(egui::RichText::new(empty).small().color(palette().muted));
         }
         for node in &lab.logical.nodes {
             let selected = self.selected_node.as_deref() == Some(&node.id);
-            let width = ui.available_width();
-            if ui
-                .add_sized(
-                    [width, 26.0],
-                    egui::Button::selectable(selected, &node.name),
-                )
-                .clicked()
+            let led = node_led_color(node, lab);
+            let visual = NodeVisual::from_node(node);
+            let icon = visual.glyph(node.kind);
+            let icon_color = visual.resolved_color(node.kind);
+            let meta = node_summary_meta(lab_type, node);
+            if summary_row(ui, selected, &node.name, |ui, rect, painter| {
+                let cy = rect.center().y;
+                painter.circle_filled(egui::pos2(rect.left() + 9.0, cy), 3.5, led);
+                painter.text(
+                    egui::pos2(rect.left() + 23.0, cy),
+                    egui::Align2::LEFT_CENTER,
+                    icon,
+                    egui::FontId::proportional(14.0),
+                    icon_color,
+                );
+                let meta_font = egui::FontId::proportional(10.5);
+                let meta_color = palette().muted;
+                let meta_galley =
+                    painter.layout_no_wrap(meta.clone(), meta_font.clone(), meta_color);
+                let meta_w = meta_galley.size().x;
+                let name_left = rect.left() + 41.0;
+                let name_max = (rect.right() - 8.0 - meta_w - 8.0 - name_left).max(24.0);
+                let name_text =
+                    ellipsize_to_width(ui, &node.name, egui::FontId::proportional(13.0), name_max);
+                painter.text(
+                    egui::pos2(name_left, cy),
+                    egui::Align2::LEFT_CENTER,
+                    name_text,
+                    egui::FontId::proportional(13.0),
+                    if selected {
+                        palette().selected_text
+                    } else {
+                        palette().text
+                    },
+                );
+                painter.galley(
+                    egui::pos2(rect.right() - 8.0 - meta_w, cy - meta_galley.size().y / 2.0),
+                    meta_galley,
+                    meta_color,
+                );
+            })
+            .clicked()
             {
-                if self.selected_node.as_deref() == Some(&node.id) {
-                    self.selected_node = None;
-                    self.port_pick = None;
-                } else {
-                    self.selected_node = Some(node.id.clone());
-                    self.selected_cable = None;
-                    self.hood_selected = None;
-                }
+                self.selected_node = Some(node.id.clone());
+                self.selected_cable = None;
+                self.hood_selected = None;
+                self.port_pick = None;
             }
         }
+
+        ui.add_space(SPACE_SM);
         ui.separator();
+        ui.add_space(SPACE_XS);
+
+        // Enlaces / cables del laboratorio.
         ui.strong(
             if capabilities.raw_primitives && !capabilities.commercial_equipment {
                 "Veth y enlaces"
@@ -144,33 +186,364 @@ impl NativeApp {
                 "Enlaces"
             },
         );
-        for cable in &lab.logical.cables {
-            let label = format!(
-                "{} {} {}",
-                egui_phosphor::regular::LINK_SIMPLE_HORIZONTAL,
-                cable.a.node,
-                cable.b.node
-            );
-            let width = ui.available_width();
-            if ui
-                .add_sized(
-                    [width, 26.0],
-                    egui::Button::selectable(
-                        self.selected_cable.as_deref() == Some(&cable.id),
-                        label,
-                    ),
+        ui.add_space(SPACE_XS);
+        if lab.logical.cables.is_empty() {
+            ui.label(
+                egui::RichText::new(
+                    "Sin enlaces aún. Haz clic en dos puertos del lienzo para cablear.",
                 )
-                .clicked()
+                .small()
+                .color(palette().muted),
+            );
+        }
+        for cable in &lab.logical.cables {
+            let selected = self.selected_cable.as_deref() == Some(&cable.id);
+            let up = crate::native::topology::cable_is_up(cable, lab);
+            let endpoint_a = cable_endpoint_name(lab, &cable.a);
+            let endpoint_b = cable_endpoint_name(lab, &cable.b);
+            let label = format!("{endpoint_a} ↔ {endpoint_b}");
+            let state = if up { "UP" } else { "OFF" };
+            let state_color = if up {
+                palette().running
+            } else {
+                palette().muted
+            };
+            if summary_row(ui, selected, &label, |ui, rect, painter| {
+                let cy = rect.center().y;
+                painter.text(
+                    egui::pos2(rect.left() + 9.0, cy),
+                    egui::Align2::LEFT_CENTER,
+                    egui_phosphor::regular::LINK_SIMPLE_HORIZONTAL,
+                    egui::FontId::proportional(13.0),
+                    if up {
+                        palette().accent
+                    } else {
+                        palette().muted
+                    },
+                );
+                let state_font = egui::FontId::proportional(10.5);
+                let state_galley =
+                    painter.layout_no_wrap(state.to_string(), state_font.clone(), state_color);
+                let state_w = state_galley.size().x;
+                let text_left = rect.left() + 26.0;
+                let text_max = (rect.right() - 8.0 - state_w - 8.0 - text_left).max(24.0);
+                let text =
+                    ellipsize_to_width(ui, &label, egui::FontId::proportional(13.0), text_max);
+                painter.text(
+                    egui::pos2(text_left, cy),
+                    egui::Align2::LEFT_CENTER,
+                    text,
+                    egui::FontId::proportional(13.0),
+                    if selected {
+                        palette().selected_text
+                    } else {
+                        palette().text
+                    },
+                );
+                painter.galley(
+                    egui::pos2(
+                        rect.right() - 8.0 - state_w,
+                        cy - state_galley.size().y / 2.0,
+                    ),
+                    state_galley,
+                    state_color,
+                );
+            })
+            .clicked()
             {
-                if self.selected_cable.as_deref() == Some(&cable.id) {
-                    self.selected_cable = None;
-                    self.port_pick = None;
-                } else {
-                    self.selected_cable = Some(cable.id.clone());
-                    self.selected_node = None;
-                    self.hood_selected = None;
-                }
+                self.selected_cable = Some(cable.id.clone());
+                self.selected_node = None;
+                self.hood_selected = None;
+                self.port_pick = None;
             }
         }
+    }
+}
+
+/// Badge plano con icono y etiqueta del modo del laboratorio.
+fn lab_mode_badge(ui: &mut egui::Ui, lab_type: LabType) {
+    let p = palette();
+    egui::Frame::new()
+        .fill(p.ribbon_active)
+        .stroke(egui::Stroke::new(1.0, p.border))
+        .corner_radius(egui::CornerRadius::same(RADIUS_SM))
+        .inner_margin(egui::Margin::symmetric(6, 2))
+        .show(ui, |ui| {
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} {}",
+                    lab_type_icon(lab_type),
+                    lab_type_label(lab_type)
+                ))
+                .small()
+                .color(p.accent),
+            );
+        });
+}
+
+/// Fila horizontal de mini-bloques de métricas con número destacado arriba y
+/// etiqueta debajo.
+fn summary_metrics_row(ui: &mut egui::Ui, metrics: &[(&str, usize)]) {
+    if metrics.is_empty() {
+        return;
+    }
+    let p = palette();
+    let gap = SPACE_XS;
+    let count = metrics.len() as f32;
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(width, SUMMARY_METRIC_HEIGHT),
+        egui::Sense::hover(),
+    );
+    let painter = ui.painter_at(rect);
+    let card_w = ((rect.width() - gap * (count - 1.0)) / count).max(1.0);
+    for (index, (label, value)) in metrics.iter().enumerate() {
+        let left = rect.left() + index as f32 * (card_w + gap);
+        let card = egui::Rect::from_min_size(
+            egui::pos2(left, rect.top()),
+            egui::vec2(card_w, rect.height()),
+        );
+        painter.rect(
+            card,
+            egui::CornerRadius::same(4),
+            p.card_fill,
+            egui::Stroke::new(1.0, p.border),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            egui::pos2(card.center().x, card.center().y - 8.0),
+            egui::Align2::CENTER_CENTER,
+            value.to_string(),
+            egui::FontId::proportional(17.0),
+            p.text,
+        );
+        painter.text(
+            egui::pos2(card.center().x, card.center().y + 11.0),
+            egui::Align2::CENTER_CENTER,
+            *label,
+            egui::FontId::proportional(10.0),
+            p.muted,
+        );
+    }
+}
+
+/// Dibuja una fila plana de ancho completo, alineada a la izquierda, con
+/// hover/selección sutiles y respuesta de clic accesible.
+fn summary_row(
+    ui: &mut egui::Ui,
+    selected: bool,
+    accessible_label: &str,
+    paint: impl FnOnce(&egui::Ui, egui::Rect, &egui::Painter),
+) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, SUMMARY_ROW_HEIGHT), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, accessible_label)
+    });
+    if ui.is_rect_visible(rect) {
+        let p = palette();
+        let fill = if selected {
+            Some(p.selected_fill)
+        } else if response.hovered() {
+            Some(p.ribbon_hover)
+        } else {
+            None
+        };
+        if let Some(fill) = fill {
+            ui.painter()
+                .rect_filled(rect, egui::CornerRadius::same(RADIUS_SM), fill);
+        }
+        paint(ui, rect, ui.painter());
+    }
+    response
+}
+
+/// Color semántico del LED de estado de un nodo.
+fn node_led_color(node: &LogicalNode, lab: &LabState) -> egui::Color32 {
+    let p = palette();
+    if node.status == "error" || node.error.is_some() {
+        return p.err;
+    }
+    if node.backend == NodeBackend::Vm {
+        if crate::native::topology::node_is_up(node, lab) {
+            return p.running;
+        }
+        return p.muted;
+    }
+    if matches!(node.status.as_str(), "running" | "up") {
+        p.running
+    } else {
+        p.muted
+    }
+}
+
+/// Etiqueta atenuada de tipo/subtipo de un nodo para el resumen.
+fn node_summary_meta(lab_type: LabType, node: &LogicalNode) -> String {
+    if lab_type == LabType::LowLevel {
+        return node_type_label(lab_type, node.kind, node.backend).to_string();
+    }
+    let kind = kind_label(node.kind);
+    let subtype = match node.subtype.as_str() {
+        "" => return kind.to_string(),
+        "pc" => "PC",
+        "server" => "Servidor",
+        "cloud" => "Cloud-init",
+        "alpine" => "Alpine",
+        "bridge" => "Bridge",
+        "netns" => "Netns",
+        "uplink" => "Uplink",
+        other => other,
+    };
+    format!("{kind} · {subtype}")
+}
+
+/// Nombre legible de un extremo de enlace (`Nodo:puerto`).
+fn cable_endpoint_name(lab: &LabState, endpoint: &CableEndpoint) -> String {
+    let node = lab
+        .logical
+        .nodes
+        .iter()
+        .find(|node| node.id == endpoint.node)
+        .map(|node| node.name.as_str())
+        .unwrap_or(endpoint.node.as_str());
+    if endpoint.port.is_empty() {
+        node.to_string()
+    } else {
+        format!("{node}:{}", endpoint.port)
+    }
+}
+
+/// Recorta un texto con elipsis para que quepa en `max_width` píxeles.
+fn ellipsize_to_width(ui: &egui::Ui, text: &str, font: egui::FontId, max_width: f32) -> String {
+    let painter = ui.painter();
+    let width_of = |value: &str| {
+        painter
+            .layout_no_wrap(value.to_string(), font.clone(), palette().text)
+            .size()
+            .x
+    };
+    if width_of(text) <= max_width {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut keep = chars.len();
+    while keep > 0 {
+        keep -= 1;
+        let mut candidate: String = chars[..keep].iter().collect();
+        candidate.push('…');
+        if width_of(&candidate) <= max_width {
+            return candidate;
+        }
+    }
+    "…".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{CableEndpoint, LogicalCable, LogicalConfig, NodeKind};
+
+    fn node(
+        id: &str,
+        name: &str,
+        kind: NodeKind,
+        backend: NodeBackend,
+        subtype: &str,
+    ) -> LogicalNode {
+        LogicalNode {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            backend,
+            subtype: subtype.into(),
+            color: String::new(),
+            icon: String::new(),
+            ref_name: String::new(),
+            x: 0.0,
+            y: 0.0,
+            ports: Vec::new(),
+            router: None,
+            status: String::new(),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn etiqueta_de_tipo_y_subtipo_del_resumen() {
+        let pc = node("n1", "PC-1", NodeKind::Equipment, NodeBackend::Vm, "pc");
+        let router = node("n2", "R1", NodeKind::Router, NodeBackend::Netns, "netns");
+        let switch = node("n3", "SW1", NodeKind::Switch, NodeBackend::Bridge, "bridge");
+        let uplink = node(
+            "n4",
+            "Internet",
+            NodeKind::Internet,
+            NodeBackend::Uplink,
+            "uplink",
+        );
+        assert_eq!(node_summary_meta(LabType::HighLevel, &pc), "Equipo · PC");
+        assert_eq!(
+            node_summary_meta(LabType::Realistic, &router),
+            "Router · Netns"
+        );
+        assert_eq!(
+            node_summary_meta(LabType::HighLevel, &switch),
+            "Switch · Bridge"
+        );
+        assert_eq!(
+            node_summary_meta(LabType::HighLevel, &uplink),
+            "Internet · Uplink"
+        );
+        assert_eq!(node_summary_meta(LabType::LowLevel, &pc), "VM QEMU/KVM");
+        let plain = node("n5", "Nodo", NodeKind::Equipment, NodeBackend::Vm, "");
+        assert_eq!(node_summary_meta(LabType::HighLevel, &plain), "Equipo");
+    }
+
+    #[test]
+    fn led_y_nombres_de_enlace_del_resumen() {
+        let lab = LabState {
+            lab_id: "lab".into(),
+            lab_type: LabType::HighLevel,
+            interfaces: Vec::new(),
+            bridges: Vec::new(),
+            vms: Vec::new(),
+            logical: LogicalConfig {
+                nodes: vec![
+                    node("a", "PC-1", NodeKind::Equipment, NodeBackend::Vm, "pc"),
+                    node("b", "SW-1", NodeKind::Switch, NodeBackend::Bridge, "bridge"),
+                ],
+                ..Default::default()
+            },
+            events: Vec::new(),
+            generated_at: 0,
+        };
+        let p = palette();
+        // VM detenida → LED atenuado; nodo en error → rojo.
+        assert_eq!(node_led_color(&lab.logical.nodes[0], &lab), p.muted);
+        let mut error = lab.logical.nodes[0].clone();
+        error.status = "error".into();
+        assert_eq!(node_led_color(&error, &lab), p.err);
+
+        let endpoint = CableEndpoint {
+            node: "a".into(),
+            port: "eth0".into(),
+        };
+        assert_eq!(cable_endpoint_name(&lab, &endpoint), "PC-1:eth0");
+        let missing = CableEndpoint {
+            node: "z".into(),
+            port: String::new(),
+        };
+        assert_eq!(cable_endpoint_name(&lab, &missing), "z");
+
+        let cable = LogicalCable {
+            id: "c".into(),
+            a: endpoint,
+            b: CableEndpoint {
+                node: "b".into(),
+                port: "port1".into(),
+            },
+            ..Default::default()
+        };
+        assert!(!crate::native::topology::cable_is_up(&cable, &lab));
     }
 }

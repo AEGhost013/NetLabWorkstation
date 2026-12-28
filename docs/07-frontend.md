@@ -90,7 +90,11 @@ netlab-workstation gui --connect-only --port 8787
     de Inicio y la barra de estado muestran una insignia con el tipo del laboratorio y
     adaptan el inventario y los títulos («Equipos»/«Puertos»/«Enlaces» en alto nivel;
     «Recursos Linux»/«Interfaces»/«Veth y enlaces» y VMs QEMU, bridges, netns en bajo
-    nivel).
+    nivel). El resumen del inspector (sin nodo seleccionado) muestra el nombre y la
+    insignia del modo, tres mini-bloques de métricas (VMs, bridges e interfaces) y
+    listas planas de ancho completo para equipos (LED de estado, icono, nombre y
+    tipo/subtipo) y enlaces (icono y estado `UP`/`OFF` o aviso vacío), con selección
+    directa del nodo o cable en el lienzo y su inspector.
 - `topology.rs`: lienzo lógico interactivo con `egui::Painter` (nodos, puertos, cables,
   zoom con rueda, paneo con botón central), arrastre de nodos con persistencia vía
   `POST /layout` (`view: "logical"`), clic en dos puertos para cablear y cables curvos

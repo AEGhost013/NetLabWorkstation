@@ -100,7 +100,7 @@ fn point_cubic_distance(point: Pos2, curve: [Pos2; 4]) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
-fn node_is_up(node: &LogicalNode, lab: &LabState) -> bool {
+pub(in crate::native) fn node_is_up(node: &LogicalNode, lab: &LabState) -> bool {
     node.backend == NodeBackend::Vm
         && lab
             .vms
@@ -108,7 +108,7 @@ fn node_is_up(node: &LogicalNode, lab: &LabState) -> bool {
             .any(|vm| vm.name == node.ref_name && vm.state == "running")
 }
 
-fn cable_is_up(cable: &LogicalCable, lab: &LabState) -> bool {
+pub(in crate::native) fn cable_is_up(cable: &LogicalCable, lab: &LabState) -> bool {
     let endpoints_up = [&cable.a.node, &cable.b.node].into_iter().all(|node_id| {
         lab.logical
             .nodes
