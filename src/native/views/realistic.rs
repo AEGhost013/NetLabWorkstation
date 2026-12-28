@@ -71,7 +71,30 @@ fn wall_color(kind: PlanWallKind) -> Color32 {
         PlanWallKind::Partition => palette().muted,
         PlanWallKind::Door => palette().running,
         PlanWallKind::CableTray => palette().warn,
+        PlanWallKind::PowerLine => palette().err,
     }
+}
+
+/// Ajuste magnético a la cuadrícula y a los ejes/aristas de paredes cercanas.
+fn snap_plan_point(plan: &RealisticPlan, mut p: PlanPoint) -> PlanPoint {
+    let step = plan.scale_m_per_cell.clamp(0.05, 2.0);
+    p.x = (p.x / step).round() * step;
+    p.y = (p.y / step).round() * step;
+    for wall in &plan.walls {
+        for x in [wall.a.x, wall.b.x] {
+            if (p.x - x).abs() <= 0.3 {
+                p.x = x;
+            }
+        }
+        for y in [wall.a.y, wall.b.y] {
+            if (p.y - y).abs() <= 0.3 {
+                p.y = y;
+            }
+        }
+    }
+    p.x = p.x.clamp(0.0, plan.room_width_m);
+    p.y = p.y.clamp(0.0, plan.room_height_m);
+    p
 }
 
 impl NativeApp {
@@ -82,6 +105,8 @@ impl NativeApp {
         let alerts = validate_realistic(&lab.logical);
         let mut header_edit_plan = false;
         let mut header_catalog = false;
+        let mut header_export_plan = false;
+        let mut header_import_plan = false;
 
         ui.horizontal(|ui| {
             ui.heading("Plano 2D realista");
@@ -142,6 +167,28 @@ impl NativeApp {
             ) {
                 header_catalog = true;
             }
+            let export_plan = ui.button("Exportar plano…");
+            help::note(ui, &export_plan, "Exportar el plano aislado como SVG o JSON");
+            if help::clicked(
+                ui,
+                &export_plan,
+                "Exportar plano…",
+                "Exportar el plano aislado como SVG o JSON",
+                "Guarda el plano 2D en la biblioteca de recursos (carpeta planos) como imagen SVG o como JSON reimportable.",
+            ) {
+                header_export_plan = true;
+            }
+            let import_plan = ui.button("Importar plano…");
+            help::note(ui, &import_plan, "Aplicar un plano JSON de la biblioteca");
+            if help::clicked(
+                ui,
+                &import_plan,
+                "Importar plano…",
+                "Aplicar un plano JSON de la biblioteca",
+                "Carga un plano JSON de la carpeta planos y lo aplica al laboratorio actual.",
+            ) {
+                header_import_plan = true;
+            }
             ui.label(
                 egui::RichText::new(format!(
                     "1 celda = {} m · Sala {} × {} m",
@@ -155,9 +202,36 @@ impl NativeApp {
         });
         if header_edit_plan {
             self.realistic_plan_editor = Some(lab.logical.realistic.clone());
+            self.realistic_plan_undo.clear();
+            self.realistic_plan_redo.clear();
+            self.realistic_plan_force = false;
+            self.realistic_editor_last = Some(lab.logical.realistic.clone());
         }
         if header_catalog {
             self.show_cable_catalog = true;
+        }
+        if header_export_plan {
+            let lab_id = self.current_lab.clone().unwrap_or_default();
+            let safe_id: String = lab_id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            self.plan_export = Some(PlanExportDialog {
+                path: format!("planos/plano-{safe_id}.svg"),
+                format: "svg".into(),
+                overwrite: false,
+            });
+        }
+        if header_import_plan {
+            let lab_id = self.current_lab.clone().unwrap_or_default();
+            let safe_id: String = lab_id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            self.plan_import = Some(PlanImportDialog {
+                path: format!("planos/plano-{safe_id}.json"),
+                force: false,
+            });
         }
         if !alerts.is_empty() {
             egui::CollapsingHeader::new(format!("Alertas de validación ({})", alerts.len()))
@@ -297,15 +371,41 @@ impl NativeApp {
             .interact_pointer_pos()
             .map(|ptr| screen_to_meters(rect, pan, px_per_m, ptr));
 
+        // Arrastre en curso de un punto de ruta (vértice intermedio) con ajuste
+        // magnético a la cuadrícula y a los ejes de paredes.
+        if let Some((cable_id, index)) = self.drag_waypoint.clone() {
+            if let Some(m) = ptr_m {
+                let next = snap_plan_point(&plan, PlanPoint { x: m.x, y: m.y });
+                if let Some(install) = plan.cables.get_mut(&cable_id) {
+                    if let Some(slot) = install.waypoints.get_mut(index) {
+                        if (slot.x - next.x).abs() + (slot.y - next.y).abs() > 0.02 {
+                            self.drag_waypoint_moved = true;
+                        }
+                        *slot = next;
+                    }
+                }
+                if let Some(state) = &mut self.lab_state {
+                    if let Some(install) = state.logical.realistic.cables.get_mut(&cable_id) {
+                        if let Some(slot) = install.waypoints.get_mut(index) {
+                            *slot = next;
+                        }
+                    }
+                }
+            }
+        }
+
         // Arrastre en curso de un equipo.
         if let Some((node_id, offset)) = self.drag_node.clone() {
             if let Some(m) = ptr_m {
                 let next = clamp_to_room(
                     &plan,
-                    PlanPoint {
-                        x: m.x - offset.x as f64,
-                        y: m.y - offset.y as f64,
-                    },
+                    snap_plan_point(
+                        &plan,
+                        PlanPoint {
+                            x: m.x - offset.x as f64,
+                            y: m.y - offset.y as f64,
+                        },
+                    ),
                 );
                 if let Some(old) = positions.get(&node_id) {
                     if (old.x - next.x).abs() + (old.y - next.y).abs() > 0.02 {
@@ -362,33 +462,107 @@ impl NativeApp {
             }
         }
 
-        // Inicio de arrastre de equipo.
+        // Inicio de arrastre de un punto de ruta intermedio o de un equipo.
         if response.drag_started_by(egui::PointerButton::Primary) {
             if let (Some(ptr), Some(m)) = (response.interact_pointer_pos(), ptr_m) {
-                let mut hit = None;
-                for node in lab.logical.nodes.iter().rev() {
-                    if let Some(p) = positions.get(&node.id) {
-                        let center = meters_to_screen(rect, pan, px_per_m, *p);
-                        let node_rect =
-                            Rect::from_center_size(center, Vec2::new(116.0 * zoom, 48.0 * zoom));
-                        if node_rect.expand(6.0).contains(ptr) {
-                            hit = Some((node.id.clone(), *p));
+                // Prioridad a los vértices intermedios de la ruta del cable
+                // seleccionado (y si no, de cualquier cable).
+                let mut hit_waypoint = None;
+                for (id, _, screen) in &cable_routes {
+                    if self.selected_cable.as_deref() != Some(id.as_str()) {
+                        continue;
+                    }
+                    if screen.len() < 3 {
+                        continue;
+                    }
+                    for (idx, p) in screen.iter().enumerate().skip(1).take(screen.len() - 2) {
+                        if p.distance(ptr) <= 11.0 {
+                            hit_waypoint = Some((id.clone(), idx - 1));
+                            break;
+                        }
+                    }
+                    if hit_waypoint.is_some() {
+                        break;
+                    }
+                }
+                if hit_waypoint.is_none() {
+                    for (id, _, screen) in &cable_routes {
+                        if screen.len() < 3 {
+                            continue;
+                        }
+                        for (idx, p) in screen.iter().enumerate().skip(1).take(screen.len() - 2) {
+                            if p.distance(ptr) <= 11.0 {
+                                hit_waypoint = Some((id.clone(), idx - 1));
+                                break;
+                            }
+                        }
+                        if hit_waypoint.is_some() {
                             break;
                         }
                     }
                 }
-                if let Some((node_id, p)) = hit {
-                    self.selected_node = Some(node_id.clone());
-                    self.selected_cable = None;
+                if let Some((cable_id, index)) = hit_waypoint {
+                    self.selected_cable = Some(cable_id.clone());
+                    self.selected_node = None;
                     self.hood_selected = None;
-                    self.drag_node =
-                        Some((node_id, Vec2::new((m.x - p.x) as f32, (m.y - p.y) as f32)));
-                    self.drag_moved = false;
+                    self.drag_waypoint = Some((cable_id, index));
+                    self.drag_waypoint_moved = false;
+                } else {
+                    let mut hit = None;
+                    for node in lab.logical.nodes.iter().rev() {
+                        if let Some(p) = positions.get(&node.id) {
+                            let center = meters_to_screen(rect, pan, px_per_m, *p);
+                            let node_rect = Rect::from_center_size(
+                                center,
+                                Vec2::new(116.0 * zoom, 48.0 * zoom),
+                            );
+                            if node_rect.expand(6.0).contains(ptr) {
+                                hit = Some((node.id.clone(), *p));
+                                break;
+                            }
+                        }
+                    }
+                    if let Some((node_id, p)) = hit {
+                        self.selected_node = Some(node_id.clone());
+                        self.selected_cable = None;
+                        self.hood_selected = None;
+                        self.drag_node =
+                            Some((node_id, Vec2::new((m.x - p.x) as f32, (m.y - p.y) as f32)));
+                        self.drag_moved = false;
+                    }
                 }
             }
         }
 
         if response.drag_stopped_by(egui::PointerButton::Primary) {
+            if let Some((cable_id, index)) = self.drag_waypoint.take() {
+                if self.drag_waypoint_moved {
+                    if let Some(state) = &mut self.lab_state {
+                        if let Some(p) = state
+                            .logical
+                            .realistic
+                            .cables
+                            .get(&cable_id)
+                            .and_then(|install| install.waypoints.get(index).copied())
+                        {
+                            if let Some(install) = plan.cables.get_mut(&cable_id) {
+                                install.waypoints[index] = p;
+                            }
+                        }
+                    }
+                    let save_plan = self
+                        .lab_state
+                        .as_ref()
+                        .map(|state| state.logical.realistic.clone());
+                    if let (Some(lab_id), Some(save_plan)) = (self.current_lab.clone(), save_plan) {
+                        self.spawn_action("Mover punto de ruta", move |c| {
+                            c.set_realistic_plan(&lab_id, &save_plan)?;
+                            Ok(String::new())
+                        });
+                    }
+                }
+                self.drag_waypoint_moved = false;
+            }
             if let Some((node_id, _)) = self.drag_node.take() {
                 if self.drag_moved {
                     if let Some(state) = &mut self.lab_state {
@@ -489,6 +663,7 @@ impl NativeApp {
                 PlanWallKind::Wall => 4.0,
                 PlanWallKind::Partition => 2.5,
                 PlanWallKind::Door | PlanWallKind::CableTray => 3.0,
+                PlanWallKind::PowerLine => 2.0,
             };
             painter.line_segment([a, b], Stroke::new(width, color));
             let mid = Pos2::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
@@ -598,17 +773,29 @@ impl NativeApp {
     ) {
         let plan = &lab.logical.realistic;
         let install = plan.cables.get(&cable.id).cloned().unwrap_or_default();
-        let spec = cable_spec(install.medium);
+        let spec = effective_spec(&install);
         let length =
             cable_route(plan, cable, &install).map(|route| route_length_m(&route, install.slack_m));
         ui.separator();
         ui.strong("Instalación física");
         ui.horizontal(|ui| {
-            ui.label(format!("Medio: {}", spec.label));
-            if help::cable_info_button(ui, install.medium) {
+            ui.label(format!(
+                "Medio: {}{}",
+                spec.label,
+                if spec.custom { " (personalizado)" } else { "" }
+            ));
+            if !spec.custom && help::cable_info_button(ui, install.medium) {
                 self.cable_info = Some(install.medium);
             }
         });
+        ui.label(
+            egui::RichText::new(format!(
+                "Simulación en netns: {}",
+                simulation_summary(&install)
+            ))
+            .small()
+            .color(palette().muted),
+        );
         match length {
             Some(len) => {
                 let over = len > spec.max_distance_m + 1e-9;
@@ -683,6 +870,8 @@ impl NativeApp {
                     medium: install.medium,
                     slack_m: install.slack_m,
                     waypoints: install.waypoints.clone(),
+                    custom: install.custom.clone(),
+                    force: false,
                 });
             }
             let catalog = ui.button("Catálogo de cables");
@@ -788,14 +977,41 @@ impl NativeApp {
                 }
                 ui.add_space(SPACE_XS);
                 ui.horizontal_wrapped(|ui| {
-                    ui.strong("Costos de equipos (editables en «Editar plano…»)");
+                    ui.strong("Costos y resumen económico");
                     ui.label(format!(
-                        "Cables: {} · Conectores: {} · Equipos: {}",
+                        "Cables: {} · Conectores: {} · Equipos: {} · Materiales: {}",
                         format_eur(bom.cable_total_eur),
                         format_eur(bom.connector_total_eur),
-                        format_eur(bom.equipment_total_eur)
+                        format_eur(bom.equipment_total_eur),
+                        format_eur(bom.materials_total_eur)
                     ));
                 });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!(
+                        "Descuento ({} %): -{} · Mano de obra ({} h × {}/h): {}",
+                        number_es(bom.discount_percent),
+                        format_eur(bom.discount_eur),
+                        number_es(bom.labor_hours),
+                        format_eur(bom.labor_rate_eur),
+                        format_eur(bom.labor_cost_eur)
+                    ));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(format!(
+                        "Base imponible: {} · Impuesto ({} %): {} · TOTAL: {}",
+                        format_eur(bom.tax_base_eur),
+                        number_es(bom.tax_percent),
+                        format_eur(bom.tax_eur),
+                        format_eur(bom.total_eur)
+                    ));
+                });
+                ui.label(
+                    egui::RichText::new(
+                        "Costes de equipos, mano de obra, descuento e impuesto ajustables en «Editar plano…»",
+                    )
+                    .small()
+                    .color(palette().muted),
+                );
                 if bom.equipment.is_empty() {
                     ui.label(egui::RichText::new("Sin equipos.").color(palette().muted));
                 } else {

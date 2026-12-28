@@ -20,6 +20,7 @@ pub(in crate::native) fn resource_kind_label(kind: ResourceKind) -> &'static str
         ResourceKind::Img => "Imagen de disco",
         ResourceKind::Topology => "Topología JSON",
         ResourceKind::Budget => "Presupuesto",
+        ResourceKind::Plan => "Plano 2D",
         ResourceKind::Other => "Archivo",
     }
 }
@@ -33,6 +34,7 @@ pub(in crate::native) fn resource_kind_icon(kind: ResourceKind) -> &'static str 
         ResourceKind::Img => egui_phosphor::regular::HARD_DRIVE,
         ResourceKind::Topology => egui_phosphor::regular::SHARE_NETWORK,
         ResourceKind::Budget => egui_phosphor::regular::FILE_TEXT,
+        ResourceKind::Plan => egui_phosphor::regular::MAP_TRIFOLD,
         ResourceKind::Other => egui_phosphor::regular::FILE,
     }
 }
@@ -109,6 +111,7 @@ fn resource_kind_color(kind: ResourceKind) -> egui::Color32 {
         ResourceKind::Qcow2 | ResourceKind::Img => palette().running,
         ResourceKind::Topology => palette().warn,
         ResourceKind::Budget => palette().accent,
+        ResourceKind::Plan => palette().running,
         ResourceKind::Other => palette().muted,
     }
 }
