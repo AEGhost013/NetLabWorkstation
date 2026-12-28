@@ -123,3 +123,11 @@
 ## Contexto de paneles y pestañas
 
 - [x] 1. Ocultar los paneles laterales del laboratorio en Recursos, Ajustes y Plugins; mostrar pestañas contextuales propias en el ribbon y en la barra de documentos de las vistas temporales, con ribbon contextual para Ajustes y Plugins y documentación/tests actualizados.
+
+## Migración definitiva al frontend nativo y versión 1.2
+
+- [x] 1. Retirar la UI web legacy: borrar `assets/` web (HTML/CSS/JS, xterm.js y noVNC), `src/assets.rs`, rutas estáticas, inyección de token en HTML y dependencias `rust-embed`/`mime_guess`; conservar solo el icono de la app.
+- [ ] 2. Adaptar backend, CLI, pruebas e instalador para operar solo con el frontend nativo (`gui`) y el backend/API (`serve` sin navegador ni `--no-open`).
+- [ ] 3. Sincronizar documentación y reglas de agentes eliminando todas las referencias a la interfaz legacy.
+- [ ] 4. Promover la versión del proyecto a `1.2.0`.
+- [ ] 5. Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `bash -n install.sh plugins/wireshark/run`) y limpieza.
