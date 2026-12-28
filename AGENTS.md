@@ -47,7 +47,8 @@ backend sirve únicamente la API REST/WebSocket local.
 
 Estructura del frontend nativo (`src/native/`):
 
-- `mod.rs`: arranque del backend embebido o conexión a un `serve` existente; registra `term_emu`, `vnc`, `window_layout`, `windows` y submódulos.
+- `mod.rs`: lanza la ventana nativa y delega el arranque en `boot.rs`; registra `term_emu`, `vnc`, `window_layout`, `windows` y submódulos.
+- `boot.rs`: hilo/runtime de arranque (preflight, backend embebido o conexión a `serve`, autenticación y carga inicial) con eventos para la pantalla de carga.
 - `api.rs`: **solo** reexporta `crate::client` y helpers tipados; no dupliques aquí HTTP, token ni validaciones.
 - `app/`: `mod.rs` (reexportaciones), `state.rs` (`NativeApp`, navegación, paneles, formularios, sesión y ventanas abiertas),
   `tasks.rs` (hilos, polling y acciones masivas existentes), `update.rs` (mensajes y selección de lab),

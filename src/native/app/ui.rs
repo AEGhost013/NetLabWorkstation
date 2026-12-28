@@ -4,6 +4,9 @@ use super::*;
 use eframe::egui;
 use std::time::{Duration, Instant};
 
+/// Duración del fundido de salida de la pantalla de carga.
+const BOOT_FADE_SECS: f32 = 0.32;
+
 /// Los avisos normales duran unos segundos; los errores permanecen más tiempo
 /// para que el usuario pueda leerlos antes de desaparecer.
 pub(in crate::native) fn toast_lifetime(error: bool) -> Duration {
@@ -26,7 +29,23 @@ impl eframe::App for NativeApp {
         while let Ok(msg) = self.rx.try_recv() {
             self.handle_msg(msg);
         }
+        self.sync_theme(&ctx);
+        if !self.boot.booted {
+            self.show_boot_screen(&ctx, 1.0);
+            ctx.request_repaint_after(Duration::from_millis(80));
+            return;
+        }
         let now = Instant::now();
+        let mut fade_alpha = 0.0;
+        if let Some(ready_at) = self.boot.ready_at {
+            let elapsed = now.duration_since(ready_at).as_secs_f32();
+            let t = (elapsed / BOOT_FADE_SECS).clamp(0.0, 1.0);
+            if t >= 1.0 {
+                self.boot.ready_at = None;
+            } else {
+                fade_alpha = 1.0 - t;
+            }
+        }
         if now.duration_since(self.last_labs_poll) > Duration::from_secs(5) {
             self.last_labs_poll = now;
             self.refresh_labs();
@@ -38,7 +57,6 @@ impl eframe::App for NativeApp {
             self.refresh_state();
         }
         self.ensure_view_data();
-        self.sync_theme(&ctx);
         self.flush_appearance_if_due(now);
         self.handle_resource_drop(&ctx);
         self.toasts
@@ -50,6 +68,10 @@ impl eframe::App for NativeApp {
         self.show_toasts(&ctx);
         self.handle_window_chrome(&ctx);
         self.save_window_prefs_if_due(now);
+        if fade_alpha > 0.0 {
+            self.show_boot_screen(&ctx, fade_alpha);
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
 
         if !self.toasts.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -95,6 +117,289 @@ impl eframe::App for NativeApp {
 }
 
 impl NativeApp {
+    /// Dibuja la pantalla de carga superpuesta a toda la ventana. Con
+    /// `opacity < 1.0` se usa como fundido de salida sobre la interfaz ya lista.
+    fn show_boot_screen(&mut self, ctx: &egui::Context, opacity: f32) {
+        use crate::native::boot::{BootCommand, BootStepStatus};
+
+        let steps = self.boot.steps.clone();
+        let error = self.boot.error.clone();
+        let failed = self.boot.is_failed();
+        let show_diagnostics = self.boot.show_diagnostics;
+        let preflight = self.preflight.clone();
+        let mut retry = false;
+        let mut toggle_diagnostics = false;
+        let mut close = false;
+
+        let rect = ctx.content_rect();
+        let background = palette().canvas_fill;
+        egui::Area::new(egui::Id::unique("boot-screen"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .show(ctx, |ui| {
+                ui.set_opacity(opacity);
+                let full = egui::Rect::from_min_size(rect.min, rect.size());
+                ui.painter().rect_filled(full, 0.0, background);
+                let _ = ui.interact(
+                    full,
+                    egui::Id::unique("boot-screen-block"),
+                    egui::Sense::click(),
+                );
+                let card_width = (full.width() - 48.0).clamp(360.0, 680.0);
+                let top_space = (full.height() * 0.08).clamp(18.0, 72.0);
+                ui.vertical_centered(|ui| {
+                    ui.add_space(top_space);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(card_width, 0.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            egui::Frame::new()
+                                .fill(palette().panel_fill)
+                                .stroke(egui::Stroke::new(1.0, palette().border))
+                                .corner_radius(egui::CornerRadius::same(8))
+                                .inner_margin(egui::Margin::same(24))
+                                .show(ui, |ui| {
+                                    ui.set_width(card_width - 48.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(egui_phosphor::regular::NETWORK)
+                                                .size(28.0)
+                                                .color(palette().accent),
+                                        );
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                egui::RichText::new("NetLab Workstation")
+                                                    .size(22.0)
+                                                    .strong(),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    "Laboratorios de red aislados",
+                                                )
+                                                .small()
+                                                .color(palette().muted),
+                                            );
+                                        });
+                                    });
+                                    ui.add_space(SPACE_LG);
+
+                                    for (index, step) in steps.iter().enumerate() {
+                                        ui.horizontal(|ui| {
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(24.0, 24.0),
+                                                egui::Layout::centered_and_justified(
+                                                    egui::Direction::TopDown,
+                                                ),
+                                                |ui| match step.status {
+                                                    BootStepStatus::Running => {
+                                                        ui.add(egui::Spinner::new().size(18.0));
+                                                    }
+                                                    BootStepStatus::Done => {
+                                                        ui.label(
+                                                            egui::RichText::new(
+                                                                egui_phosphor::regular::CHECK_CIRCLE,
+                                                            )
+                                                            .size(18.0)
+                                                            .color(palette().running),
+                                                        );
+                                                    }
+                                                    BootStepStatus::Failed => {
+                                                        ui.label(
+                                                            egui::RichText::new(
+                                                                egui_phosphor::regular::X_CIRCLE,
+                                                            )
+                                                            .size(18.0)
+                                                            .color(palette().err),
+                                                        );
+                                                    }
+                                                    BootStepStatus::Pending => {
+                                                        ui.label(
+                                                            egui::RichText::new(
+                                                                egui_phosphor::regular::CIRCLE,
+                                                            )
+                                                            .size(16.0)
+                                                            .color(palette().muted),
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                            ui.vertical(|ui| {
+                                                let title_color = match step.status {
+                                                    BootStepStatus::Pending => {
+                                                        palette().muted
+                                                    }
+                                                    BootStepStatus::Failed => palette().err,
+                                                    _ => palette().text,
+                                                };
+                                                ui.label(
+                                                    egui::RichText::new(step.title)
+                                                        .strong()
+                                                        .color(title_color),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(&step.detail)
+                                                        .small()
+                                                        .color(
+                                                            if step.status
+                                                                == BootStepStatus::Failed
+                                                            {
+                                                                palette().err
+                                                            } else {
+                                                                palette().muted
+                                                            },
+                                                        ),
+                                                );
+                                            });
+                                        });
+                                        if index + 1 < steps.len() {
+                                            ui.add_space(SPACE_XS);
+                                        }
+                                    }
+
+                                    if !failed {
+                                        ui.add_space(SPACE_MD);
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    "Si el arranque tarda demasiado, puedes cerrar la ventana.",
+                                                )
+                                                .small()
+                                                .color(palette().muted),
+                                            );
+                                            if ui.button("Cerrar").clicked() {
+                                                close = true;
+                                            }
+                                        });
+                                    }
+                                    if failed {
+                                        ui.add_space(SPACE_MD);
+                                        egui::Frame::new()
+                                            .fill(palette().panel_fill)
+                                            .stroke(egui::Stroke::new(1.0, palette().err))
+                                            .corner_radius(egui::CornerRadius::same(RADIUS_SM))
+                                            .inner_margin(egui::Margin::same(12))
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.strong(
+                                                    "No se pudo completar el arranque",
+                                                );
+                                                if let Some(message) = &error {
+                                                    ui.label(
+                                                        egui::RichText::new(message)
+                                                            .color(palette().err),
+                                                    );
+                                                }
+                                                ui.add_space(SPACE_SM);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    if ui.button("Reintentar").clicked() {
+                                                        retry = true;
+                                                    }
+                                                    let diag_label = if show_diagnostics {
+                                                        "Ocultar diagnóstico preflight"
+                                                    } else {
+                                                        "Ver diagnóstico preflight"
+                                                    };
+                                                    if ui.button(diag_label).clicked() {
+                                                        toggle_diagnostics = true;
+                                                    }
+                                                    if ui.button("Cerrar").clicked() {
+                                                        close = true;
+                                                    }
+                                                });
+                                                if show_diagnostics {
+                                                    ui.add_space(SPACE_SM);
+                                                    if let Some(res) = &preflight {
+                                                        ui.label(format!(
+                                                            "Preflight: {} comprobación(es), requisitos obligatorios {}.",
+                                                            res.checks.len(),
+                                                            if res.all_required_ok {
+                                                                "correctos"
+                                                            } else {
+                                                                "con fallos"
+                                                            }
+                                                        ));
+                                                        egui::ScrollArea::vertical()
+                                                            .max_height(180.0)
+                                                            .show(ui, |ui| {
+                                                                egui::Grid::new(
+                                                                    "boot-preflight-grid",
+                                                                )
+                                                                .striped(true)
+                                                                .num_columns(2)
+                                                                .show(ui, |ui| {
+                                                                    ui.strong("Estado");
+                                                                    ui.strong("Comprobación y detalle");
+                                                                    ui.end_row();
+                                                                    for check in &res.checks {
+                                                                        let (label, color) =
+                                                                            if check.ok {
+                                                                                (
+                                                                                    "OK",
+                                                                                    palette()
+                                                                                        .running,
+                                                                                )
+                                                                            } else if check
+                                                                                .required
+                                                                            {
+                                                                                (
+                                                                                    "FALLO",
+                                                                                    palette().err,
+                                                                                )
+                                                                            } else {
+                                                                                (
+                                                                                    "AVISO",
+                                                                                    palette().warn,
+                                                                                )
+                                                                            };
+                                                                        ui.label(
+                                                                            egui::RichText::new(
+                                                                                label,
+                                                                            )
+                                                                            .strong()
+                                                                            .color(color),
+                                                                        );
+                                                                        ui.label(format!(
+                                                                            "{} — {}",
+                                                                            check.name,
+                                                                            check.detail
+                                                                        ));
+                                                                        ui.end_row();
+                                                                    }
+                                                                });
+                                                            });
+                                                    } else {
+                                                        ui.label(
+                                                            egui::RichText::new(
+                                                                "El diagnóstico del preflight aún no está disponible. Vuelve a intentarlo.",
+                                                            )
+                                                            .color(palette().muted),
+                                                        );
+                                                    }
+                                                }
+                                            });
+                                    }
+                                });
+                        },
+                    );
+                });
+            });
+
+        if retry {
+            self.retry_boot();
+        }
+        if toggle_diagnostics {
+            let next = !self.boot.show_diagnostics;
+            self.boot.show_diagnostics = next;
+            if next && self.preflight.is_none() {
+                self.refresh_local_preflight();
+            }
+        }
+        if close {
+            let _ = self.boot_cmd.send(BootCommand::Shutdown);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
     /// Detecta el borde de la ventana principal sin decoraciones nativas y
     /// actualiza el cursor o inicia el redimensionado al pulsar en él.
     fn handle_window_chrome(&self, ctx: &egui::Context) {

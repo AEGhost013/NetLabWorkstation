@@ -43,8 +43,45 @@ impl NativeApp {
         self.refresh_state();
     }
 
+    /// Procesa eventos del hilo de arranque: progreso, preflight, listo o fallo.
+    pub(in crate::native) fn handle_boot_event(&mut self, event: crate::native::boot::BootEvent) {
+        use crate::native::boot::{BootEvent, BootStepStatus};
+        match event {
+            BootEvent::Step {
+                index,
+                status,
+                detail,
+            } => self.boot.set_step(index, status, detail),
+            BootEvent::Preflight(Ok(res)) => self.preflight = Some(res),
+            BootEvent::Preflight(Err(err)) => {
+                self.toast(format!("Preflight: {err}"), true);
+            }
+            BootEvent::Ready(ready) => {
+                self.client = ready.client;
+                self.labs = ready.labs;
+                self.boot
+                    .set_step(3, BootStepStatus::Done, "Interfaz lista");
+                self.boot.booted = true;
+                self.boot.failed_step = None;
+                self.boot.error = None;
+                self.boot.ready_at = Some(Instant::now());
+                self.api_connected = true;
+                self.connection_error = None;
+                self.last_labs_poll = Instant::now();
+                self.refresh_welcome_summaries();
+                self.refresh_settings();
+            }
+            BootEvent::Failed { step, message } => {
+                self.boot.fail(step, message.clone());
+                self.api_connected = false;
+                self.connection_error = Some(message);
+            }
+        }
+    }
+
     pub(in crate::native) fn handle_msg(&mut self, msg: Msg) {
         match msg {
+            Msg::Boot(event) => self.handle_boot_event(event),
             Msg::Labs(Ok(labs)) => {
                 self.labs_inflight = false;
                 self.connection_error = None;

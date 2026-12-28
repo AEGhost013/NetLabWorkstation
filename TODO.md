@@ -1,5 +1,15 @@
 # TODO — Seguimiento de tareas
 
+## Fase 1 — Pantalla de carga + pulido de UI nativa
+
+- [x] Pantalla de carga nativa ligada a pasos reales: ajustes locales/tema, preflight y conexión o arranque del backend embebido, autenticación y carga inicial de laboratorios.
+- [x] Arranque en hilo/runtime aparte sin congelar la ventana, con backend embebido y limpieza ordenada al cerrar o cancelar.
+- [x] Estados de error accionables en la propia pantalla de carga (Reintentar, Ver diagnóstico preflight, Cerrar), con timeout del preflight y del backend y mensajes en español.
+- [x] Transición suave (fundido) a la pantalla de bienvenida y conservación del tema/acento local mientras carga.
+- [x] Pruebas unitarias del estado de carga, documentación sincronizada y verificación completa.
+
+---
+
 ## Fase 0 — Revisión preliminar de bugs y fallos de UX
 
 - [x] Ciclo de vida y errores: esperar al supervisor muerto, evitar huérfanos por `PDEATHSIG`, limpiar carpeta/socket si falla el arranque, apagar el backend embebido si falla el arranque o el cliente, y mostrar en español los errores de puerto ocupado y de contacto con el backend.

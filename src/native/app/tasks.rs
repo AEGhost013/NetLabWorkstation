@@ -126,6 +126,36 @@ impl NativeApp {
         self.spawn_task(|c| Msg::Preflight(c.preflight()));
     }
 
+    /// Ejecuta el preflight local en segundo plano sin depender del backend
+    /// (para la pantalla de carga cuando todavía no hay conexión).
+    pub(in crate::native) fn refresh_local_preflight(&self) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let checks = crate::preflight::run_checks();
+            let result = Ok(crate::client::PreflightResponse {
+                all_required_ok: checks.iter().filter(|c| c.required).all(|c| c.ok),
+                checks,
+            });
+            let _ = tx.send(Msg::Boot(crate::native::boot::BootEvent::Preflight(result)));
+        });
+    }
+
+    /// Pide al hilo de arranque un nuevo intento tras un fallo.
+    pub(in crate::native) fn retry_boot(&mut self) {
+        self.boot.reset_for_retry();
+        self.preflight = None;
+        if self
+            .boot_cmd
+            .send(crate::native::boot::BootCommand::Retry)
+            .is_err()
+        {
+            self.boot.fail(
+                1,
+                "El proceso de arranque ya no está activo. Cierra y vuelve a abrir la aplicación.",
+            );
+        }
+    }
+
     pub(in crate::native) fn refresh_topo_snaps(&mut self) {
         let Some(id) = self.current_lab.clone() else {
             self.topo_snaps.clear();

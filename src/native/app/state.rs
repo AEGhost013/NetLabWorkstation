@@ -2,6 +2,7 @@
 
 use super::theme::ThemeDefinition;
 use crate::native::api::*;
+use crate::native::boot::{BootCommand, BootEvent, BootUi};
 use crate::native::window_layout::{WindowGeometry, WindowKind, WindowPrefs};
 use crate::protocol::*;
 use crate::resources::{ResourceListing, ResourceNode};
@@ -9,7 +10,7 @@ use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -184,6 +185,7 @@ impl DrawerTab {
 }
 
 pub(in crate::native) enum Msg {
+    Boot(BootEvent),
     Labs(Result<Vec<LabSummary>, String>),
     LabCardSummary {
         lab_id: String,
@@ -507,6 +509,8 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) home: PathBuf,
     pub(in crate::native) tx: Sender<Msg>,
     pub(in crate::native) rx: Receiver<Msg>,
+    pub(in crate::native) boot: BootUi,
+    pub(in crate::native) boot_cmd: tokio::sync::mpsc::UnboundedSender<BootCommand>,
     pub(in crate::native) labs: Vec<LabSummary>,
     pub(in crate::native) lab_card_summaries: HashMap<String, (usize, usize)>,
     pub(in crate::native) lab_card_errors: HashMap<String, String>,
@@ -646,16 +650,21 @@ impl NativeApp {
         cc: &eframe::CreationContext<'_>,
         client: ApiClient,
         home: PathBuf,
+        tx: Sender<Msg>,
+        rx: Receiver<Msg>,
+        boot_cmd: tokio::sync::mpsc::UnboundedSender<BootCommand>,
     ) -> Self {
         super::theme::install_fonts(&cc.egui_ctx);
         let (custom_themes, custom_theme_errors) = super::theme::load_custom_themes(&home);
-        let (tx, rx) = channel();
+        let local_settings = crate::settings::load(&home);
         let window_prefs = WindowPrefs::load(&home);
-        let mut app = Self {
+        Self {
             client,
             home,
             tx,
             rx,
+            boot: BootUi::new(),
+            boot_cmd,
             labs: Vec::new(),
             lab_card_summaries: HashMap::new(),
             lab_card_errors: HashMap::new(),
@@ -702,8 +711,8 @@ impl NativeApp {
             hood_drag: None,
             hood_drag_moved: false,
             hood_selected: None,
-            theme_id: crate::settings::DEFAULT_THEME.to_string(),
-            theme_accent: crate::settings::DEFAULT_ACCENT.to_string(),
+            theme_id: local_settings.theme,
+            theme_accent: local_settings.accent,
             custom_themes,
             custom_theme_errors,
             applied_theme_key: None,
@@ -785,11 +794,7 @@ impl NativeApp {
             shared_edit_vm: None,
             shared_edit_folders: Vec::new(),
             confirm: None,
-        };
-        app.refresh_labs();
-        app.refresh_preflight();
-        app.refresh_settings();
-        app
+        }
     }
 }
 

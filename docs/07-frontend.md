@@ -22,12 +22,22 @@ netlab-workstation gui --connect-only --port 8787
   ni laboratorios restaurados a medias, mostrando un error en español.
 - La sesión se renueva al recibir 401 releyendo el archivo de token y reintentando una
   vez (rotación por inactividad).
+- **Pantalla de carga**: la ventana se abre de inmediato con el tema/acento leído de
+  `settings.json` y un hilo de arranque propio (`boot.rs`) ejecuta los pasos reales:
+  preflight del entorno, conexión a un `serve` existente o inicio del backend embebido,
+  autenticación del token y carga inicial de laboratorios. Cada paso muestra su estado
+  y detalle; al terminar hay un fundido breve hacia la interfaz. Si un paso falla o
+  expira (preflight obligatorio, backend que no responde, token inválido, etc.) la
+  misma pantalla muestra el motivo y los botones **Reintentar**, **Ver diagnóstico
+  preflight** y **Cerrar**, sin dejar el spinner indefinido.
 
 ### Estructura
 
 - `api.rs`: reexportación fina de `crate::client`; helpers tipados bloqueantes para
   labs, VMs, snapshots, red, nodos/cables, router, layout, plugins, ajustes, preflight,
   export/import y `ws_url`.
+- `boot.rs`: tipos de la pantalla de carga (`BootUi`, pasos y eventos) y el hilo de
+  arranque que mantiene el backend embebido hasta el cierre ordenado.
 - `app/`:
   - `mod.rs`: reexporta los tipos y helpers de estado, formato y tema.
   - `state.rs`: `NativeApp`, `View` (Inicio, documentos, Recursos y destinos temporales),
