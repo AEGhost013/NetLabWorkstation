@@ -1,7 +1,7 @@
 //! Cliente HTTP compartido de la API local (`127.0.0.1:<port>`).
 //!
 //! Lo usan el frontend nativo y el servidor MCP por stdio: ambos hablan con el
-//! mismo backend Axum que la UI web, se autentican con el token de sesión de
+//! mismo backend Axum local, se autentican con el token de sesión de
 //! `<home>/session.token` en la cabecera `x-netlab-token` y comparten
 //! contrato, validación y manejo de errores.
 //!

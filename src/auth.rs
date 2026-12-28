@@ -1,14 +1,14 @@
 //! Autenticación de la sesión local.
 //!
-//! La UI y la API se sirven solo en loopback, pero cualquier proceso local (o
-//! una pestaña abierta contra el puerto) podría intentar hablar con el backend.
-//! Por eso cada arranque genera un token aleatorio de 256 bits en
-//! `<home>/session.token` (permisos 0600), lo inyecta en `index.html` y exige
-//! `x-netlab-token` (o `?token=`) en toda la API salvo `/api/health`.
+//! La API se sirve solo en loopback, pero cualquier proceso local podría
+//! intentar hablar con el backend. Por eso cada arranque genera un token
+//! aleatorio de 256 bits en `<home>/session.token` (permisos 0600), que leen
+//! el frontend nativo y el MCP, y exige `x-netlab-token` (o `?token=`) en toda
+//! la API salvo `/api/health`.
 //!
 //! La sesión caduca tras `idle` sin actividad explícita del usuario (los
-//! refrescos GET no cuentan): al caducar se rota el token, de modo que la
-//! página antigua deja de ser válida y hay que recargar para obtener el nuevo.
+//! refrescos GET no cuentan): al caducar se rota el token, de modo que los
+//! clientes deben releer `<home>/session.token` para seguir usando la API.
 
 use anyhow::{Context, Result};
 use std::fs;
@@ -54,11 +54,6 @@ impl Auth {
             idle,
             token_path,
         })
-    }
-
-    /// Token vigente que se inyecta en `index.html`.
-    pub fn current_token(&self) -> String {
-        self.lock().token.clone()
     }
 
     /// Bloquea el estado aunque un pánico previo haya envenenado el mutex.

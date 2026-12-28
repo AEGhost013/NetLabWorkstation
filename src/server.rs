@@ -1,12 +1,12 @@
-//! Servidor HTTP/WebSocket (Axum) en loopback: API REST, assets embebidos y
-//! túneles WebSocket ↔ socket Unix.
+//! Servidor HTTP/WebSocket (Axum) en loopback: API REST y túneles WebSocket ↔
+//! socket Unix para el frontend nativo y el servidor MCP.
 //!
 //! # Seguridad
 //!
 //! - Solo escucha en `127.0.0.1` y rechaza peticiones con cabecera `Host` que
 //!   no sea loopback (mitiga DNS rebinding).
-//! - Salvo `/api/health` y los assets públicos, toda ruta `/api/*` y `/ws/*`
-//!   exige el token de sesión por `x-netlab-token` o `?token=`.
+//! - Salvo `/api/health`, toda ruta `/api/*` y `/ws/*` exige el token de
+//!   sesión por `x-netlab-token` o `?token=`.
 //! - Se bloquean `Origin`/`Sec-Fetch-Site` de otros orígenes (CSRF) y el
 //!   terminal del host exige además `?confirm=host`.
 //! - Las respuestas llevan CSP estricta (sin scripts inline), `nosniff`,
@@ -14,7 +14,6 @@
 //! - Las mutaciones (`POST`/`PUT`/`DELETE`) renuevan la sesión; los `GET` de
 //!   polling no cuentan como actividad del usuario.
 
-use crate::assets;
 use crate::auth::Auth;
 use crate::manager::LabManager;
 use crate::plugins::{JobContext, PluginManager};
@@ -106,7 +105,7 @@ where
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!();
-    println!("  NetLab Workstation  ->  http://{addr}");
+    println!("  NetLab Workstation: API local en http://{addr}");
     println!("  Aislamiento: cada laboratorio vive en su propio netns");
     println!("  Detén con Ctrl+C");
     println!();
@@ -128,8 +127,6 @@ fn router(state: Arc<AppState>) -> Router {
     let resource_upload_route = post(upload_resource).layer(DefaultBodyLimit::disable());
 
     Router::new()
-        .route("/", get(index_page))
-        .route("/index.html", get(index_page))
         .route("/api/health", get(health))
         .route("/api/preflight", get(preflight))
         .route("/api/settings", get(get_settings).post(set_settings))
@@ -229,7 +226,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/ws/labs/{id}/vms/{name}/serial", get(ws_vm_serial))
         .route("/ws/labs/{id}/vms/{name}/vnc", get(ws_vm_vnc))
         .route("/ws/host/shell", get(ws_host_shell))
-        .fallback(static_handler)
+        .fallback(not_found)
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -301,7 +298,7 @@ async fn auth_middleware(
         return next.run(req).await;
     }
 
-    // CSRF: si el navegador envía Origin, debe ser loopback (nuestra UI).
+    // CSRF: si el cliente envía Origin, debe ser loopback (API local).
     if let Some(origin) = req
         .headers()
         .get(header::ORIGIN)
@@ -339,7 +336,7 @@ async fn auth_middleware(
     if let Err(err) = app.auth.verify(&token) {
         let expired = err == crate::auth::AuthError::Expired;
         let message = if expired {
-            "sesión expirada por inactividad; recarga la página"
+            "sesión expirada por inactividad; reinicia la interfaz"
         } else {
             "token de sesión inválido"
         };
@@ -404,47 +401,13 @@ async fn security_headers(request: HttpRequest, next: Next) -> Response {
     response
 }
 
-/* ---------------- páginas y estáticos ---------------- */
-
-/// Sirve `index.html` inyectando el token de sesión vigente en `__NETLAB_TOKEN__`.
-async fn index_page(State(app): State<Arc<AppState>>) -> Response {
-    let Some(file) = assets::get("index.html") else {
-        return (StatusCode::NOT_FOUND, "index.html no embebido").into_response();
-    };
-    let html =
-        String::from_utf8_lossy(&file.data).replace("__NETLAB_TOKEN__", &app.auth.current_token());
+/// Respuesta uniforme para rutas desconocidas (la API no sirve estáticos).
+async fn not_found() -> Response {
     (
-        [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        html,
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "ruta no encontrada" })),
     )
         .into_response()
-}
-
-/// Sirve el asset embebido correspondiente a la ruta (fallback de `/`).
-/// Rechaza rutas con `..` o vacías para no salir de `assets/`.
-async fn static_handler(uri: axum::http::Uri) -> Response {
-    let raw = uri.path().trim_start_matches('/');
-    if raw.is_empty() || raw == "index.html" || raw.contains("..") {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    match assets::get(raw) {
-        Some(file) => {
-            let mut response = Response::new(file.data.to_vec().into());
-            let content_type = HeaderValue::from_str(&assets::mime(raw))
-                .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
-            response
-                .headers_mut()
-                .insert(header::CONTENT_TYPE, content_type);
-            response
-                .headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            response
-        }
-        None => (StatusCode::NOT_FOUND, "no encontrado").into_response(),
-    }
 }
 
 /* ---------------- sistema / ajustes / ISOs ---------------- */
