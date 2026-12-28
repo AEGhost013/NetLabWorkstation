@@ -130,4 +130,4 @@
 - [x] 2. Adaptar backend, CLI, pruebas e instalador para operar solo con el frontend nativo (`gui`) y el backend/API (`serve` sin navegador ni `--no-open`).
 - [x] 3. Sincronizar documentación y reglas de agentes eliminando todas las referencias a la interfaz legacy.
 - [x] 4. Promover la versión del proyecto a `1.2.0`.
-- [ ] 5. Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `bash -n install.sh plugins/wireshark/run`) y limpieza.
+- [x] 5. Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `bash -n install.sh plugins/wireshark/run`) y limpieza.
