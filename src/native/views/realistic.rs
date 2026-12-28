@@ -93,6 +93,78 @@ fn point_polyline_distance(ptr: Pos2, points: &[Pos2]) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
+/// Segmento de una polilínea en pantalla más cercano al puntero.
+///
+/// Devuelve el índice del segmento (`windows(2)`) y su distancia en píxeles.
+fn nearest_polyline_segment(ptr: Pos2, points: &[Pos2]) -> Option<(usize, f32)> {
+    points
+        .windows(2)
+        .enumerate()
+        .map(|(idx, seg)| {
+            let a = seg[0];
+            let b = seg[1];
+            let ab = b - a;
+            let len2 = ab.length_sq();
+            let dist = if len2 <= f32::EPSILON {
+                (ptr - a).length()
+            } else {
+                let t = ((ptr - a).dot(ab) / len2).clamp(0.0, 1.0);
+                (ptr - (a + ab * t)).length()
+            };
+            (idx, dist)
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// Índice (en `install.waypoints`) del primer vértice intermedio de la
+/// polilínea en pantalla que esté dentro de `radius` del puntero.
+fn hit_waypoint_index(points: &[Pos2], ptr: Pos2, radius: f32) -> Option<usize> {
+    if points.len() < 3 {
+        return None;
+    }
+    points
+        .iter()
+        .enumerate()
+        .skip(1)
+        .take(points.len() - 2)
+        .find_map(|(idx, p)| (p.distance(ptr) <= radius).then_some(idx - 1))
+}
+
+fn hit_cable_waypoint(
+    cable_routes: &[(String, Vec<PlanPoint>, Vec<Pos2>)],
+    selected_cable: Option<&str>,
+    ptr: Pos2,
+    radius: f32,
+) -> Option<(String, usize)> {
+    let selected_hit = selected_cable.and_then(|selected| {
+        cable_routes
+            .iter()
+            .find(|(id, _, _)| id == selected)
+            .and_then(|(id, _, screen)| {
+                hit_waypoint_index(screen, ptr, radius).map(|index| (id.clone(), index))
+            })
+    });
+    selected_hit.or_else(|| {
+        cable_routes.iter().find_map(|(id, _, screen)| {
+            hit_waypoint_index(screen, ptr, radius).map(|index| (id.clone(), index))
+        })
+    })
+}
+
+/// Inserta un punto de ruta en el segmento indicado de la polilínea del cable.
+///
+/// El índice de segmento coincide con la posición de inserción dentro de
+/// `waypoints` (el extremo A y el extremo B no son puntos de ruta). Devuelve
+/// `false` si se alcanzó el máximo de 64 puntos de ruta.
+fn insert_waypoint(install: &mut CableInstall, segment: usize, point: PlanPoint) -> bool {
+    if install.waypoints.len() >= 64 {
+        return false;
+    }
+    let index = segment.min(install.waypoints.len());
+    install.waypoints.insert(index, point);
+    true
+}
+
 fn wall_color(kind: PlanWallKind) -> Color32 {
     match kind {
         PlanWallKind::Wall => palette().text,
@@ -336,7 +408,7 @@ impl NativeApp {
         help::note(
             ui,
             &response,
-            "Plano 2D: arrastra equipos, Ctrl+arrastra para conectar, clic en dos puertos para cablear y rueda para zoom",
+            "Plano 2D: arrastra equipos, doble clic en un cable para añadir punto de ruta, clic derecho en un punto para eliminarlo, Ctrl+arrastra para conectar y rueda para zoom",
         );
         let help_canvas_click = help::is_mode(ui.ctx()) && response.clicked();
         if help_canvas_click {
@@ -344,7 +416,7 @@ impl NativeApp {
                 ui.ctx(),
                 "Plano 2D realista",
                 "Sala a escala con equipos, paredes, zonas de interferencia y rutas de cables",
-                "Arrastra equipos para colocarlos en metros, mantén Ctrl al arrastrar un equipo sobre otro para conectarlos automáticamente o haz clic en dos puertos para cablearlos. Usa la rueda para acercar/alejar y el botón central para desplazar el plano; las alertas de distancia, paredes, EMI y conectores se recalculan automáticamente.",
+                "Arrastra equipos para colocarlos en metros, mantén Ctrl al arrastrar un equipo sobre otro para conectarlos automáticamente o haz clic en dos puertos para cablearlos. Haz doble clic sobre un cable para insertar un punto de ruta, arrástralo para moldear la ruta y elimínalo con clic derecho. Usa la rueda para acercar/alejar y el botón central para desplazar el plano; las alertas de distancia, paredes, EMI y conectores se recalculan automáticamente.",
             );
         }
 
@@ -472,6 +544,85 @@ impl NativeApp {
             })
             .collect();
 
+        // Doble clic cerca de un segmento de cable: inserta un punto de ruta
+        // en ese segmento, respetando el snap activo de la cuadrícula/paredes.
+        if !help_canvas_click && response.double_clicked() {
+            if let (Some(ptr), Some(m)) = (response.interact_pointer_pos(), ptr_m) {
+                let nearest = cable_routes
+                    .iter()
+                    .filter(|(_, _, screen)| screen.len() >= 2)
+                    .filter_map(|(id, _, screen)| {
+                        let (seg, dist) = nearest_polyline_segment(ptr, screen)?;
+                        (dist <= 8.0).then_some((id.clone(), seg, dist))
+                    })
+                    .min_by(|a, b| a.2.total_cmp(&b.2));
+                if let Some((cable_id, segment, _)) = nearest {
+                    let point =
+                        clamp_to_room(&plan, snap_plan_point(&plan, PlanPoint { x: m.x, y: m.y }));
+                    let install = plan.cables.entry(cable_id.clone()).or_default();
+                    if insert_waypoint(install, segment, point) {
+                        self.selected_cable = Some(cable_id.clone());
+                        self.selected_node = None;
+                        self.hood_selected = None;
+                        if let Some(state) = &mut self.lab_state {
+                            let install =
+                                state.logical.realistic.cables.entry(cable_id).or_default();
+                            insert_waypoint(install, segment, point);
+                        }
+                        let save_plan = self
+                            .lab_state
+                            .as_ref()
+                            .map(|state| state.logical.realistic.clone());
+                        if let (Some(lab_id), Some(save_plan)) =
+                            (self.current_lab.clone(), save_plan)
+                        {
+                            self.spawn_action("Añadir punto de ruta", move |c| {
+                                c.set_realistic_plan(&lab_id, &save_plan)?;
+                                Ok(String::new())
+                            });
+                        }
+                    } else {
+                        self.toast("El cable ya tiene el máximo de 64 puntos de ruta", true);
+                    }
+                }
+            }
+        }
+
+        // Clic derecho sobre un punto de ruta: lo elimina y guarda el plano.
+        if !help_canvas_click && response.secondary_clicked() {
+            if let Some(ptr) = response.interact_pointer_pos() {
+                let hit =
+                    hit_cable_waypoint(&cable_routes, self.selected_cable.as_deref(), ptr, 11.0);
+                if let Some((cable_id, index)) = hit {
+                    if let Some(install) = plan.cables.get_mut(&cable_id) {
+                        if index < install.waypoints.len() {
+                            install.waypoints.remove(index);
+                        }
+                    }
+                    if let Some(state) = &mut self.lab_state {
+                        if let Some(install) = state.logical.realistic.cables.get_mut(&cable_id) {
+                            if index < install.waypoints.len() {
+                                install.waypoints.remove(index);
+                            }
+                        }
+                    }
+                    self.selected_cable = Some(cable_id);
+                    self.selected_node = None;
+                    self.hood_selected = None;
+                    let save_plan = self
+                        .lab_state
+                        .as_ref()
+                        .map(|state| state.logical.realistic.clone());
+                    if let (Some(lab_id), Some(save_plan)) = (self.current_lab.clone(), save_plan) {
+                        self.spawn_action("Eliminar punto de ruta", move |c| {
+                            c.set_realistic_plan(&lab_id, &save_plan)?;
+                            Ok(String::new())
+                        });
+                    }
+                }
+            }
+        }
+
         // Clic primario: primero puertos para cablear; luego cable, equipo o vacío.
         if !help_canvas_click && response.clicked() {
             if let Some(ptr) = response.interact_pointer_pos() {
@@ -557,40 +708,8 @@ impl NativeApp {
             if let (Some(ptr), Some(m)) = (response.interact_pointer_pos(), ptr_m) {
                 // Prioridad a los vértices intermedios de la ruta del cable
                 // seleccionado (y si no, de cualquier cable).
-                let mut hit_waypoint = None;
-                for (id, _, screen) in &cable_routes {
-                    if self.selected_cable.as_deref() != Some(id.as_str()) {
-                        continue;
-                    }
-                    if screen.len() < 3 {
-                        continue;
-                    }
-                    for (idx, p) in screen.iter().enumerate().skip(1).take(screen.len() - 2) {
-                        if p.distance(ptr) <= 11.0 {
-                            hit_waypoint = Some((id.clone(), idx - 1));
-                            break;
-                        }
-                    }
-                    if hit_waypoint.is_some() {
-                        break;
-                    }
-                }
-                if hit_waypoint.is_none() {
-                    for (id, _, screen) in &cable_routes {
-                        if screen.len() < 3 {
-                            continue;
-                        }
-                        for (idx, p) in screen.iter().enumerate().skip(1).take(screen.len() - 2) {
-                            if p.distance(ptr) <= 11.0 {
-                                hit_waypoint = Some((id.clone(), idx - 1));
-                                break;
-                            }
-                        }
-                        if hit_waypoint.is_some() {
-                            break;
-                        }
-                    }
-                }
+                let hit_waypoint =
+                    hit_cable_waypoint(&cable_routes, self.selected_cable.as_deref(), ptr, 11.0);
                 if let Some((cable_id, index)) = hit_waypoint {
                     self.selected_cable = Some(cable_id.clone());
                     self.selected_node = None;
@@ -1296,5 +1415,89 @@ mod tests {
         assert_eq!(sw_ports.len(), 1);
         assert_eq!(sw_ports[0].1.y, rect.max.y);
         assert_eq!(sw_ports[0].1.x, rect.center().x);
+    }
+
+    #[test]
+    fn segmento_mas_cercano_de_polilinea_en_pantalla() {
+        let screen = [
+            Pos2::new(0.0, 0.0),
+            Pos2::new(100.0, 0.0),
+            Pos2::new(100.0, 100.0),
+        ];
+        let (seg, dist) = nearest_polyline_segment(Pos2::new(40.0, 5.0), &screen).unwrap();
+        assert_eq!(seg, 0);
+        assert!((dist - 5.0).abs() < 1e-3);
+        let (seg, dist) = nearest_polyline_segment(Pos2::new(105.0, 70.0), &screen).unwrap();
+        assert_eq!(seg, 1);
+        assert!((dist - 5.0).abs() < 1e-3);
+        assert!(nearest_polyline_segment(Pos2::new(0.0, 0.0), &[]).is_none());
+    }
+
+    #[test]
+    fn hit_de_punto_de_ruta_ignora_extremos() {
+        let screen = [
+            Pos2::new(0.0, 0.0),
+            Pos2::new(50.0, 50.0),
+            Pos2::new(100.0, 0.0),
+        ];
+        assert_eq!(hit_waypoint_index(&screen, Pos2::new(0.0, 0.0), 11.0), None);
+        assert_eq!(
+            hit_waypoint_index(&screen, Pos2::new(100.0, 0.0), 11.0),
+            None
+        );
+        assert_eq!(
+            hit_waypoint_index(&screen, Pos2::new(53.0, 47.0), 11.0),
+            Some(0)
+        );
+        assert_eq!(
+            hit_waypoint_index(&screen[..2], Pos2::new(50.0, 50.0), 11.0),
+            None
+        );
+    }
+
+    #[test]
+    fn hit_de_waypoint_prioriza_el_cable_seleccionado() {
+        let screen = vec![
+            Pos2::new(0.0, 0.0),
+            Pos2::new(50.0, 50.0),
+            Pos2::new(100.0, 0.0),
+        ];
+        let routes = vec![
+            ("cable-a".into(), Vec::new(), screen.clone()),
+            ("cable-b".into(), Vec::new(), screen),
+        ];
+
+        assert_eq!(
+            hit_cable_waypoint(&routes, Some("cable-b"), Pos2::new(50.0, 50.0), 11.0),
+            Some(("cable-b".into(), 0))
+        );
+        assert_eq!(
+            hit_cable_waypoint(&routes, None, Pos2::new(50.0, 50.0), 11.0),
+            Some(("cable-a".into(), 0))
+        );
+    }
+
+    #[test]
+    fn insertar_punto_de_ruta_en_segmento_y_limite() {
+        let mut install = CableInstall::default();
+        assert!(insert_waypoint(
+            &mut install,
+            0,
+            PlanPoint { x: 1.0, y: 1.0 }
+        ));
+        assert!(insert_waypoint(
+            &mut install,
+            0,
+            PlanPoint { x: 2.0, y: 2.0 }
+        ));
+        assert!(insert_waypoint(
+            &mut install,
+            2,
+            PlanPoint { x: 3.0, y: 3.0 }
+        ));
+        let xs: Vec<f64> = install.waypoints.iter().map(|p| p.x).collect();
+        assert_eq!(xs, vec![2.0, 1.0, 3.0]);
+        while insert_waypoint(&mut install, 0, PlanPoint { x: 0.0, y: 0.0 }) {}
+        assert_eq!(install.waypoints.len(), 64);
     }
 }
