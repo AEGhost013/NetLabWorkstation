@@ -189,6 +189,10 @@ impl NativeApp {
             return;
         };
 
+        if lab.lab_type == LabType::Realistic {
+            self.view_realistic_plan(ui, &lab);
+            return;
+        }
         let lab_type = lab.lab_type;
         let capabilities = lab_capabilities(lab_type);
         ui.horizontal(|ui| {
@@ -994,6 +998,10 @@ impl NativeApp {
                 if let Some(iface) = &cable.if_b {
                     ui.label(format!("Interfaz B: {iface}"));
                 }
+                if lab.lab_type == LabType::Realistic {
+                    let cable_clone = cable.clone();
+                    self.realistic_cable_inspector(ui, lab, &cable_clone);
+                }
                 ui.add_space(6.0);
                 if ui.button("Desconectar cable").clicked() {
                     if let Some(lab_id) = self.current_lab.clone() {
@@ -1061,6 +1069,49 @@ impl NativeApp {
                                 }
                             }
                         });
+                        if lab.lab_type == LabType::Realistic {
+                            let current = port.connector;
+                            egui::ComboBox::from_id_salt(("port-connector", &node.id, &port.id))
+                                .selected_text(
+                                    current
+                                        .map(|c| c.label().to_string())
+                                        .unwrap_or_else(|| "Conector sin declarar".into()),
+                                )
+                                .show_ui(ui, |ui| {
+                                    let mut chosen = current;
+                                    let mut changed = false;
+                                    if ui
+                                        .selectable_label(chosen.is_none(), "Sin declarar")
+                                        .clicked()
+                                    {
+                                        chosen = None;
+                                        changed = true;
+                                    }
+                                    for kind in ConnectorKind::ALL {
+                                        if ui
+                                            .selectable_label(chosen == Some(kind), kind.label())
+                                            .clicked()
+                                        {
+                                            chosen = Some(kind);
+                                            changed = true;
+                                        }
+                                    }
+                                    if changed && chosen != current {
+                                        if let Some(lab_id) = self.current_lab.clone() {
+                                            let node_id = node.id.clone();
+                                            let port_id = port.id.clone();
+                                            self.spawn_action("Conector del puerto", move |c| {
+                                                c.set_port_connector(
+                                                    &lab_id, &node_id, &port_id, chosen,
+                                                )?;
+                                                Ok(format!(
+                                                    "Conector de {node_id}:{port_id} actualizado"
+                                                ))
+                                            });
+                                        }
+                                    }
+                                });
+                        }
                         if let Some(ifname) = &port.ifname {
                             ui.label(
                                 egui::RichText::new(format!("Interfaz: {ifname}"))

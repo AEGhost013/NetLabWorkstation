@@ -19,6 +19,7 @@ pub(in crate::native) fn resource_kind_label(kind: ResourceKind) -> &'static str
         ResourceKind::Qcow2 => "Disco qcow2",
         ResourceKind::Img => "Imagen de disco",
         ResourceKind::Topology => "Topología JSON",
+        ResourceKind::Budget => "Presupuesto",
         ResourceKind::Other => "Archivo",
     }
 }
@@ -31,6 +32,7 @@ pub(in crate::native) fn resource_kind_icon(kind: ResourceKind) -> &'static str 
         ResourceKind::Qcow2 => egui_phosphor::regular::HARD_DRIVES,
         ResourceKind::Img => egui_phosphor::regular::HARD_DRIVE,
         ResourceKind::Topology => egui_phosphor::regular::SHARE_NETWORK,
+        ResourceKind::Budget => egui_phosphor::regular::FILE_TEXT,
         ResourceKind::Other => egui_phosphor::regular::FILE,
     }
 }
@@ -76,9 +78,9 @@ pub(in crate::native) fn filter_and_sort_resources(
 }
 
 /// Indica si la ruta corresponde a una de las carpetas base protegidas de la
-/// biblioteca (`isos`, `discos` o `topologias`).
+/// biblioteca (`isos`, `discos`, `topologias` o `presupuestos`).
 pub(in crate::native) fn is_protected_resource_path(path: &str) -> bool {
-    !path.contains('/') && matches!(path, "isos" | "discos" | "topologias")
+    !path.contains('/') && matches!(path, "isos" | "discos" | "topologias" | "presupuestos")
 }
 
 /// Separación fija entre tarjetas de la cuadrícula de recursos.
@@ -106,6 +108,7 @@ fn resource_kind_color(kind: ResourceKind) -> egui::Color32 {
         ResourceKind::Iso => palette().accent,
         ResourceKind::Qcow2 | ResourceKind::Img => palette().running,
         ResourceKind::Topology => palette().warn,
+        ResourceKind::Budget => palette().accent,
         ResourceKind::Other => palette().muted,
     }
 }
@@ -956,7 +959,7 @@ mod tests {
 
     #[test]
     fn protege_solo_las_carpetas_base() {
-        for base in ["isos", "discos", "topologias"] {
+        for base in ["isos", "discos", "topologias", "presupuestos"] {
             assert!(is_protected_resource_path(base));
         }
         assert!(!is_protected_resource_path("isos/debian"));
@@ -973,7 +976,9 @@ mod tests {
             resource_kind_label(ResourceKind::Topology),
             "Topología JSON"
         );
+        assert_eq!(resource_kind_label(ResourceKind::Budget), "Presupuesto");
         assert!(!resource_kind_icon(ResourceKind::Iso).is_empty());
+        assert!(!resource_kind_icon(ResourceKind::Budget).is_empty());
     }
 
     #[test]

@@ -170,16 +170,19 @@ pub(in crate::native) enum DrawerTab {
     Terminal,
     Audit,
     Hood,
+    Budget,
 }
 
 impl DrawerTab {
-    pub(in crate::native) const ALL: [Self; 3] = [Self::Terminal, Self::Audit, Self::Hood];
+    pub(in crate::native) const ALL: [Self; 4] =
+        [Self::Terminal, Self::Audit, Self::Hood, Self::Budget];
 
     pub(in crate::native) fn label(self) -> &'static str {
         match self {
             Self::Terminal => "Terminal",
             Self::Audit => "Auditoría",
             Self::Hood => "Bajo el capó",
+            Self::Budget => "Presupuesto",
         }
     }
 }
@@ -389,6 +392,25 @@ pub(in crate::native) struct UplinkForm {
     pub(in crate::native) host_if: String,
 }
 
+/// Editor de la instalación física (medio, holgura y puntos de ruta) de un
+/// cable del laboratorio realista.
+#[derive(Clone)]
+pub(in crate::native) struct CableRouteForm {
+    pub(in crate::native) cable_id: String,
+    pub(in crate::native) cable_name: String,
+    pub(in crate::native) medium: CableMedium,
+    pub(in crate::native) slack_m: f64,
+    pub(in crate::native) waypoints: Vec<PlanPoint>,
+}
+
+/// Diálogo de exportación del presupuesto a la biblioteca de recursos.
+#[derive(Clone)]
+pub(in crate::native) struct BudgetExportDialog {
+    pub(in crate::native) path: String,
+    pub(in crate::native) format: String,
+    pub(in crate::native) overwrite: bool,
+}
+
 pub(in crate::native) enum ConfirmAction {
     DeleteLab {
         id: String,
@@ -527,6 +549,11 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) ribbon_collapsed: bool,
     pub(in crate::native) show_shortcuts: bool,
     pub(in crate::native) show_about: bool,
+    // laboratorio realista: catálogo, editor del plano, rutas y presupuesto
+    pub(in crate::native) show_cable_catalog: bool,
+    pub(in crate::native) realistic_plan_editor: Option<RealisticPlan>,
+    pub(in crate::native) cable_route_form: Option<CableRouteForm>,
+    pub(in crate::native) budget_export: Option<BudgetExportDialog>,
     pub(in crate::native) selected_node: Option<String>,
     pub(in crate::native) selected_cable: Option<String>,
     pub(in crate::native) topology_context: Option<TopologyContextTarget>,
@@ -682,6 +709,10 @@ impl NativeApp {
             ribbon_collapsed: false,
             show_shortcuts: false,
             show_about: false,
+            show_cable_catalog: false,
+            realistic_plan_editor: None,
+            cable_route_form: None,
+            budget_export: None,
             selected_node: None,
             selected_cable: None,
             topology_context: None,
@@ -859,7 +890,7 @@ mod tests {
         );
         assert_eq!(
             DrawerTab::ALL.map(DrawerTab::label),
-            ["Terminal", "Auditoría", "Bajo el capó"]
+            ["Terminal", "Auditoría", "Bajo el capó", "Presupuesto"]
         );
     }
 

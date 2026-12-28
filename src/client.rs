@@ -475,6 +475,26 @@ impl ApiClient {
         self.post("/api/resources/import-topology", body)
     }
 
+    /// Exporta el presupuesto (BOM) del laboratorio a la biblioteca en
+    /// formato `csv`, `json` o `markdown`/`md`.
+    pub fn resource_export_bom(
+        &self,
+        lab_id: &str,
+        path: &str,
+        format: &str,
+        overwrite: bool,
+    ) -> Result<ResourceEntry, String> {
+        self.post(
+            "/api/resources/export-bom",
+            json!({
+                "lab_id": lab_id,
+                "path": path,
+                "format": format,
+                "overwrite": overwrite,
+            }),
+        )
+    }
+
     /// Instala una imagen qcow2 de la biblioteca como disco de una VM detenida.
     pub fn resource_install_disk(&self, lab: &str, vm: &str, path: &str) -> Result<Value, String> {
         self.post(
@@ -795,6 +815,37 @@ impl ApiClient {
         self.post_ok(
             &format!("/api/labs/{}/layout", enc(lab)),
             json!({ "view": view, "positions": positions }),
+        )
+    }
+
+    /// Reemplaza el plano físico 2D del laboratorio realista.
+    pub fn set_realistic_plan(
+        &self,
+        lab: &str,
+        plan: &RealisticPlan,
+    ) -> Result<RealisticPlan, String> {
+        self.post(
+            &format!("/api/labs/{}/realistic/plan", enc(lab)),
+            json!({ "plan": plan }),
+        )
+    }
+
+    /// Asigna o limpia el conector físico de un puerto lógico.
+    pub fn set_port_connector(
+        &self,
+        lab: &str,
+        node: &str,
+        port: &str,
+        connector: Option<ConnectorKind>,
+    ) -> Result<Value, String> {
+        self.post_ok(
+            &format!(
+                "/api/labs/{}/nodes/{}/ports/{}/connector",
+                enc(lab),
+                enc(node),
+                enc(port)
+            ),
+            json!({ "connector": connector }),
         )
     }
 

@@ -2,9 +2,9 @@
 
 ## Fase 3 — Laboratorio Realista (plano 2D, cables y costos)
 
-- [ ] Catálogo de cables y medios con ficha comparativa (velocidad, distancia, EMI, ventajas/desventajas, conectores y costos).
-- [ ] Plano 2D a escala con paredes, canaletas, interferencias, posiciones, puntos de paso y longitud real; validación en vivo de distancia, EMI y compatibilidad de puerto.
-- [ ] Calculador de costos (BOM) en el inspector con costos de equipos editables y exportación CSV/JSON/Markdown a `<home>/recursos`.
+- [x] Catálogo de cables y medios con ficha comparativa (velocidad, distancia, EMI, ventajas/desventajas, conectores y costos).
+- [x] Plano 2D a escala con paredes, canaletas, interferencias, posiciones, puntos de paso y longitud real; validación en vivo de distancia, EMI y compatibilidad de puerto.
+- [x] Calculador de costos (BOM) en el inspector con costos de equipos editables y exportación CSV/JSON/Markdown a `<home>/recursos`.
 - [ ] Documentación sincronizada y verificación completa de la fase.
 
 ---

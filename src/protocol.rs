@@ -118,6 +118,17 @@ pub enum Request {
         view: String,
         positions: HashMap<String, Position>,
     },
+    /// Reemplaza el plano físico 2D (escala, paredes, rutas y costos) del
+    /// laboratorio realista.
+    SetRealisticPlan {
+        plan: RealisticPlan,
+    },
+    /// Asigna o limpia el conector físico de un puerto lógico.
+    SetPortConnector {
+        node: String,
+        port: String,
+        connector: Option<ConnectorKind>,
+    },
     /// Configura un router netns (IPs de puertos, forwarding, NAT y gateway).
     ConfigureRouter {
         name: String,
@@ -315,6 +326,83 @@ pub enum NodeBackend {
     Uplink,
 }
 
+/// Medio físico o lógico de un cable para el laboratorio realista.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CableMedium {
+    UtpCat5e,
+    #[default]
+    UtpCat6,
+    UtpCat6a,
+    FiberMultimode,
+    FiberSinglemode,
+    DacTwinax,
+    SerialConsole,
+}
+
+impl CableMedium {
+    /// Medios en el orden del catálogo comparativo.
+    pub const ALL: [CableMedium; 7] = [
+        CableMedium::UtpCat5e,
+        CableMedium::UtpCat6,
+        CableMedium::UtpCat6a,
+        CableMedium::FiberMultimode,
+        CableMedium::FiberSinglemode,
+        CableMedium::DacTwinax,
+        CableMedium::SerialConsole,
+    ];
+}
+
+/// Conector o transceptor requerido por un medio de cable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectorKind {
+    Rj45,
+    Sfp,
+    SfpPlus,
+    Serial,
+}
+
+impl ConnectorKind {
+    /// Conectores disponibles para declarar en un puerto físico.
+    pub const ALL: [ConnectorKind; 4] = [
+        ConnectorKind::Rj45,
+        ConnectorKind::Sfp,
+        ConnectorKind::SfpPlus,
+        ConnectorKind::Serial,
+    ];
+
+    /// Etiqueta legible en español.
+    pub fn label(self) -> &'static str {
+        match self {
+            ConnectorKind::Rj45 => "RJ45",
+            ConnectorKind::Sfp => "SFP",
+            ConnectorKind::SfpPlus => "SFP+",
+            ConnectorKind::Serial => "Serial/consola",
+        }
+    }
+}
+
+/// Resistencia a interferencias electromagnéticas (EMI) de un medio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmiResistance {
+    Low,
+    Medium,
+    High,
+}
+
+impl EmiResistance {
+    /// Etiqueta legible en español.
+    pub fn label(self) -> &'static str {
+        match self {
+            EmiResistance::Low => "Baja",
+            EmiResistance::Medium => "Media",
+            EmiResistance::High => "Alta",
+        }
+    }
+}
+
 /// Coordenada libre de un nodo en el lienzo SVG.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
 pub struct Position {
@@ -344,6 +432,10 @@ pub struct LogicalPort {
     /// Direcciones IP observadas en la interfaz (CIDR, IPv4/IPv6).
     #[serde(default)]
     pub addresses: Vec<String>,
+    /// Conector físico declarado para el puerto (solo laboratorio realista).
+    /// `None` significa «sin declarar» y no dispara alertas de compatibilidad.
+    #[serde(default)]
+    pub connector: Option<ConnectorKind>,
 }
 
 /// Configuración básica de un router netns.
@@ -437,7 +529,152 @@ pub struct UplinkInfo {
     pub nat: bool,
 }
 
-/// Topología lógica persistida: nodos, cables, posiciones y uplink.
+/// Punto del plano físico en metros (origen en la esquina superior izquierda).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub struct PlanPoint {
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+}
+
+/// Tipo de elemento constructivo del plano 2D.
+///
+/// Las paredes y tabiques bloquean el paso del cable; puertas y bandejas son
+/// pasos permitidos (se dibujan con estilo propio y no generan alerta).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanWallKind {
+    #[default]
+    Wall,
+    Partition,
+    Door,
+    CableTray,
+}
+
+impl PlanWallKind {
+    pub const ALL: [PlanWallKind; 4] = [
+        PlanWallKind::Wall,
+        PlanWallKind::Partition,
+        PlanWallKind::Door,
+        PlanWallKind::CableTray,
+    ];
+
+    /// Etiqueta legible en español.
+    pub fn label(self) -> &'static str {
+        match self {
+            PlanWallKind::Wall => "Pared",
+            PlanWallKind::Partition => "Tabique",
+            PlanWallKind::Door => "Puerta (paso)",
+            PlanWallKind::CableTray => "Bandeja de cables",
+        }
+    }
+
+    /// `true` si el elemento impide el paso del cable (pared o tabique).
+    pub fn blocks_cables(self) -> bool {
+        matches!(self, PlanWallKind::Wall | PlanWallKind::Partition)
+    }
+}
+
+/// Segmento constructivo del plano (pared, tabique, puerta o bandeja).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PlanWall {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub a: PlanPoint,
+    #[serde(default)]
+    pub b: PlanPoint,
+    #[serde(default)]
+    pub kind: PlanWallKind,
+}
+
+/// Zona circular del plano con una fuente de interferencias electromagnéticas.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct InterferenceZone {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub center: PlanPoint,
+    #[serde(default)]
+    pub radius_m: f64,
+}
+
+/// Instalación física de un cable lógico en el plano realista.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CableInstall {
+    #[serde(default)]
+    pub medium: CableMedium,
+    /// Puntos intermedios de la ruta (en metros) entre ambos equipos.
+    #[serde(default)]
+    pub waypoints: Vec<PlanPoint>,
+    /// Holgura vertical o de rack añadida a la longitud calculada.
+    #[serde(default)]
+    pub slack_m: f64,
+}
+
+/// Plano físico 2D y costos del laboratorio realista.
+///
+/// Las posiciones de equipos, cables y costos se indexan por los ids de nodo
+/// y cable de [`LogicalConfig`]. Todos los campos tienen valores por defecto
+/// para conservar laboratorios y exportaciones anteriores.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RealisticPlan {
+    /// Metros reales representados por cada celda de la cuadrícula.
+    #[serde(default = "default_plan_scale")]
+    pub scale_m_per_cell: f64,
+    #[serde(default = "default_room_width")]
+    pub room_width_m: f64,
+    #[serde(default = "default_room_height")]
+    pub room_height_m: f64,
+    #[serde(default)]
+    pub walls: Vec<PlanWall>,
+    #[serde(default)]
+    pub interference: Vec<InterferenceZone>,
+    /// Posición del equipo en metros (clave = id de nodo lógico).
+    #[serde(default)]
+    pub equipment: HashMap<String, PlanPoint>,
+    /// Medio, ruta y holgura de cada cable (clave = id de cable lógico).
+    #[serde(default)]
+    pub cables: HashMap<String, CableInstall>,
+    /// Costo unitario editable de cada equipo en euros (clave = id de nodo).
+    #[serde(default)]
+    pub equipment_costs: HashMap<String, f64>,
+}
+
+fn default_plan_scale() -> f64 {
+    1.0
+}
+
+fn default_room_width() -> f64 {
+    20.0
+}
+
+fn default_room_height() -> f64 {
+    12.0
+}
+
+impl Default for RealisticPlan {
+    fn default() -> Self {
+        Self {
+            scale_m_per_cell: default_plan_scale(),
+            room_width_m: default_room_width(),
+            room_height_m: default_room_height(),
+            walls: Vec::new(),
+            interference: Vec::new(),
+            equipment: HashMap::new(),
+            cables: HashMap::new(),
+            equipment_costs: HashMap::new(),
+        }
+    }
+}
+
+/// Topología lógica persistida: nodos, cables, posiciones, uplink y plano
+/// físico del laboratorio realista.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct LogicalConfig {
     #[serde(default)]
@@ -448,6 +685,8 @@ pub struct LogicalConfig {
     pub hood_positions: HashMap<String, Position>,
     #[serde(default)]
     pub uplink: Option<UplinkInfo>,
+    #[serde(default)]
+    pub realistic: RealisticPlan,
 }
 
 /// Petición de alta de un nodo lógico.
@@ -603,7 +842,7 @@ pub enum LabType {
     HighLevel,
     /// Primitivas de red Linux: VMs QEMU, bridges, veth, taps, VLAN y netns.
     LowLevel,
-    /// Plano físico 2D, catálogo de cables y costos (Fase 3).
+    /// Plano físico 2D, catálogo de cables y costos del laboratorio realista.
     Realistic,
 }
 

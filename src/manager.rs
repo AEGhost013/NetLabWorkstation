@@ -1014,6 +1014,8 @@ fn changes_topology(req: &Request) -> bool {
             | Request::ConnectCable { .. }
             | Request::DisconnectCable { .. }
             | Request::SetPositions { .. }
+            | Request::SetRealisticPlan { .. }
+            | Request::SetPortConnector { .. }
             | Request::ConfigureRouter { .. }
             | Request::SetMaster { .. }
             | Request::SetUplinkInfo { .. }

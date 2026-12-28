@@ -75,7 +75,7 @@ pub(in crate::native) fn lab_type_icon(lab_type: LabType) -> &'static str {
 
 /// Capacidades de interfaz asociadas a un tipo de laboratorio.
 ///
-/// Las banderas de la Fase 3 (`realistic_tools`) ya se calculan aquí para que
+/// Las banderas de herramientas realistas (`realistic_tools`) se calculan aquí para que
 /// las vistas puedan activar plano 2D, catálogo de cables y costos sin volver
 /// a consultar el tipo en cada punto.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,9 +213,9 @@ pub(in crate::native) fn legend_labels(lab_type: LabType) -> [&'static str; 4] {
     }
 }
 
-/// Aviso de capacidades de la Fase 3 que ya están preparadas en el tipo realista.
+/// Aviso de capacidades activas en el tipo de laboratorio realista.
 pub(in crate::native) fn realistic_tools_notice() -> &'static str {
-    "Realista: plano 2D a escala, catálogo de cables y panel de costos preparados para la Fase 3."
+    "Modo realista: plano 2D a escala, catálogo de cables y presupuesto en el cajón «Presupuesto»."
 }
 
 #[cfg(test)]
@@ -276,6 +276,6 @@ mod tests {
         );
         assert_eq!(legend_labels(LabType::LowLevel)[0], "VM QEMU");
         assert_eq!(legend_labels(LabType::HighLevel)[0], "Equipo");
-        assert!(realistic_tools_notice().contains("Fase 3"));
+        assert!(realistic_tools_notice().contains("plano 2D"));
     }
 }
