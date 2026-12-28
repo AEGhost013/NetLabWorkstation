@@ -155,11 +155,26 @@ Pendiente (extras):
 - El shell del lab comparte el sistema de archivos del usuario del servicio; el
   user namespace aísla privilegios y red, no el home.
 
-### Fase 2 actual — Tipos de laboratorio (base implementada)
+### Fase 3 actual — Laboratorio realista (implementada)
+
+- Catálogo comparativo de cables y medios: UTP Cat5e/Cat6/Cat6a, fibra multimodo
+  OM3/OM4, fibra monomodo OS2, DAC/Twinax y Serial/Consola, con velocidad, alcance,
+  EMI, conectores compatibles, ventajas/desventajas y costos por metro/conector.
+- Plano 2D a escala con sala configurable, paredes, tabiques, puertas y bandejas,
+  zonas de interferencia EMI, equipos arrastrables, rutas con puntos de paso y
+  holgura, longitud real y alertas en vivo de distancia máxima, cruce de pared, EMI
+  y conector incompatible.
+- Persistencia retrocompatible en `LogicalConfig.realistic` y
+  `LogicalPort.connector`, con actualización vía API/supervisor, export/import e
+  instantáneas.
+- Presupuesto (BOM) en el cajón «Presupuesto»: metros/cables/conectores por medio,
+  costes de cables/conectores y de equipos editables, total general y exportación
+  CSV/JSON/Markdown a `<home>/recursos/presupuestos/`.
+
+### Fase 2 — Tipos de laboratorio (base implementada)
 
 - Modelo retrocompatible `lab_type` (`high_level`, `low_level`, `realistic`) en
   `lab.json`, API, MCP, export/import e instantáneas.
 - Selector de tipo con tarjetas explicativas al crear laboratorio y terminología
   adaptada en lienzo, explorador, inspector, ribbon, diálogos y bienvenida.
-- Capacidades preparadas para el laboratorio realista (plano 2D, catálogo de cables
-  y costos, Fase 3).
+- Capacidades del laboratorio realista completadas en la Fase 3.

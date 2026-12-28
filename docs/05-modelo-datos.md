@@ -134,9 +134,34 @@ tipo de nodo); se persisten en `lab.json` y en las exportaciones.
   "nodes": [ /* LogicalNode[] */ ],
   "cables": [ /* LogicalCable[] */ ],
   "hood_positions": { "iface-o-id": { "x": 0, "y": 0 } },
-  "uplink": { /* UplinkInfo | null */ }
+  "uplink": { /* UplinkInfo | null */ },
+  "realistic": {
+    "scale_m_per_cell": 1.0,
+    "room_width_m": 20.0,
+    "room_height_m": 12.0,
+    "walls": [ /* PlanWall[] */ ],
+    "interference": [ /* InterferenceZone[] */ ],
+    "equipment": { "node-id": { "x": 1.0, "y": 1.0 } },
+    "cables": { "cable-id": { "medium": "utp_cat6", "waypoints": [], "slack_m": 0.0 } },
+    "equipment_costs": { "node-id": 450.0 }
+  }
 }
 ```
+
+- `LogicalPort.connector` (opcional, por defecto ausente/null): conector físico
+  declarado (`rj45`, `sfp`, `sfp_plus`, `serial`). `null` significa «sin declarar»
+  y no genera alertas de compatibilidad.
+- `LogicalConfig.realistic` (`RealisticPlan`) y todos sus campos usan
+  `serde(default)` con valores por defecto (escala 1 m/celda, sala 20×12 m,
+  sin paredes/rutas/costos), de modo que `lab.json` v2 anteriores, exportaciones
+  e instantáneas se leen sin migración. El plano se guarda con
+  `POST /api/labs/{id}/realistic/plan` (y `SetRealisticPlan` en el supervisor);
+  los conectores con `POST .../ports/{port}/connector` (`SetPortConnector`).
+- `PlanWallKind`: `wall`, `partition`, `door`, `cable_tray`; solo pared y
+  tabique bloquean cables. `CableMedium`: `utp_cat5e`, `utp_cat6`, `utp_cat6a`,
+  `fiber_multimode`, `fiber_singlemode`, `dac_twinax`, `serial_console`.
+  `ConnectorKind`: `rj45`, `sfp`, `sfp_plus`, `serial`; `EmiResistance`:
+  `low`, `medium`, `high`.
 
 ### Estado del laboratorio — `LabState`
 
@@ -173,8 +198,8 @@ tipo de nodo); se persisten en `lab.json` y en las exportaciones.
 - Permisos: `0600`; escritura atómica (`lab.json.tmp` + rename).
 - Versión actual: **2** (`LAB_RECORD_VERSION`). Incluye `logical`.
 - Se guarda tras cada cambio de topología (bridges, veth, VLAN, VMs, NICs,
-  ISO, cloud-init, nodos lógicos, puertos, cables, configuración de routers y
-  posiciones de ambas vistas).
+  ISO, cloud-init, nodos lógicos, puertos, cables, conectores declarados,
+  configuración de routers, posiciones de ambas vistas y plano realista).
 - Incluye la configuración de cloud-init (y la contraseña, si la hay); por eso
   el archivo es 0600 y no se exporta fuera del estado local.
 - Versiones antiguas:
@@ -198,7 +223,10 @@ Estructura aproximada:
     "veths": [],
     "vlans": [],
     "vms": [ /* VmSpec con discos existentes */ ],
-    "logical": { "nodes": [], "cables": [], "hood_positions": {}, "uplink": null }
+    "logical": { "nodes": [], "cables": [], "hood_positions": {}, "uplink": null,
+                 "realistic": { "scale_m_per_cell": 1.0, "room_width_m": 20.0,
+                                "room_height_m": 12.0, "walls": [], "interference": [],
+                                "equipment": {}, "cables": {}, "equipment_costs": {} } }
   }
 }
 ```
@@ -235,7 +263,7 @@ Dentro de `<home>/labs/<id>/`:
 
 Biblioteca local única y confinada a `<home>/recursos` (constante
 `LIBRARY_DIR`). Al abrirla se crean si faltan las carpetas de categoría
-protegidas `isos/`, `discos/` y `topologias/`.
+protegidas `isos/`, `discos/`, `topologias/` y `presupuestos/`.
 
 ### Tipos
 
@@ -256,7 +284,7 @@ protegidas `isos/`, `discos/` y `topologias/`.
   válido, máximo 16 MiB; resto hasta el límite de subida de ISOs/disco).
 - Se rechazan enlaces simbólicos y se comprueba que la ruta resuelta quede
   dentro de la raíz canónica.
-- Las carpetas de primer nivel (`isos`, `discos`, `topologias`) no se pueden
+- Las carpetas de primer nivel (`isos`, `discos`, `topologias`, `presupuestos`) no se pueden
   renombrar, mover ni eliminar.
 - Las operaciones de escritura fallan si el destino ya existe salvo petición
   explícita de sobrescritura (escritura temporal + rename atómico).

@@ -41,9 +41,11 @@ netlab-workstation gui --connect-only --port 8787
 - `app/`:
   - `mod.rs`: reexporta los tipos y helpers de estado, formato y tema.
   - `state.rs`: `NativeApp`, `View` (Inicio, documentos, Recursos y destinos temporales),
-    pestañas de ribbon/cajón, visibilidad de paneles, `Msg`, formularios, confirmaciones,
-    sesión de terminal del cajón, ventanas abiertas de consola serial/VNC y preferencias
-    de ventana; canal `mpsc` para resultados de tareas en hilos.
+    pestañas de ribbon/cajón (incluida **Presupuesto**), visibilidad de paneles, `Msg`,
+    formularios (incluidos el editor del plano realista, la ruta de cable y la
+    exportación del presupuesto), confirmaciones, sesión de terminal del cajón,
+    ventanas abiertas de consola serial/VNC y preferencias de ventana; canal `mpsc`
+    para resultados de tareas en hilos.
   - `tasks.rs`: lanzamiento de tareas en segundo plano y polling del estado cada 2 s,
     labs cada 5 s, jobs de plugins cada 1,2 s en la vista Plugins, refresco de
     listado/árbol de la biblioteca de recursos y acciones masivas sobre VMs con las
@@ -55,7 +57,7 @@ netlab-workstation gui --connect-only --port 8787
   - `terminology.rs`: tarjetas del selector de tipo de laboratorio
     (`high_level`, `low_level`, `realistic`), etiquetas y capacidades por tipo
     (`LabCapabilities`: equipos comerciales, primitivas Linux y herramientas
-    realistas preparadas para plano 2D/cables/costos) usadas por bienvenida,
+    realistas de plano 2D/cables/costos) usadas por bienvenida,
     explorador, inspector, ribón, lienzo y diálogos.
   - `files.rs`: botones «Examinar…» con las ventanas nativas del sistema (`rfd`,
     backend XDG Portal) para cargar archivos existentes o elegir destino de guardado,
@@ -107,8 +109,10 @@ netlab-workstation gui --connect-only --port 8787
   las VMs detenidas se atenúan con `OFF`; el lienzo y el explorador izquierdo reflejan
   el icono y el color elegidos. La terminología del lienzo, leyenda, menús y vacíos se
   adapta al tipo de laboratorio; en alto nivel «Bajo el capó» queda como inspección
-  técnica secundaria en Diagnóstico y el cajón, y en realista se muestra un aviso de las
-  capacidades preparadas para la Fase 3 (plano 2D, catálogo de cables y costos).
+  técnica secundaria en Diagnóstico y el cajón. En un laboratorio realista,
+  `view_topology` delega en el plano 2D de `views/realistic.rs`; el inspector del
+  cable muestra su ficha y alertas, y el inspector de nodo incluye un selector de
+  conector físico por puerto (`set_port_connector`).
 - `views/`: un archivo por vista — `hood.rs` (vista «Bajo el capó»: bridges, VMs, taps,
   veth/VLAN, disposición automática o `hood_positions` con arrastre, zoom/paneo, guardado
   `POST /layout` `view: "hood"`, inspector con acciones de VM, NIC, master L2, backup de
@@ -141,6 +145,9 @@ netlab-workstation gui --connect-only --port 8787
   `resources.rs` (nueva carpeta, renombrar, mover/copiar, subir con selector nativo de
   archivo, descargar con selector nativo de guardado, exportar lab, importar topología,
   asignar ISO/instalar disco en VM y abrir en gestor del sistema),
+  `realistic.rs` (catálogo comparativo de cables, editor de escala/sala/paredes/EMI/
+  costos del plano, editor de medio/ruta/holgura de un cable y exportación del
+  presupuesto CSV/JSON/Markdown a la biblioteca),
   `confirm.rs` (`egui::Modal` de confirmación de acciones destructivas), helpers comunes
   en `mod.rs` (`Escape` uniforme y pie de acciones primario/secundario) y `forms.rs`
   (builders puros de `VmSpec`/`NodeCreateRequest` con tests unitarios).
@@ -191,8 +198,8 @@ netlab-workstation gui --connect-only --port 8787
     veth/VLAN); loopback no ofrece acciones destructivas.
   - **Recursos**: tarjetas y nodos del árbol (abrir carpeta, descargar, acciones de
     ISO/disco/topología, abrir en el gestor, renombrar con `F2`, mover/copiar y eliminar
-    con confirmación); las carpetas base `isos/`, `discos/` y `topologias/` quedan
-    protegidas y el menú solo informa de ello.
+    con confirmación); las carpetas base `isos/`, `discos/`, `topologias/` y
+    `presupuestos/` quedan protegidas y el menú solo informa de ello.
 - **Atajos globales** (`SHORTCUTS` en `app/shell.rs`, única fuente para el manejador y
   el diálogo «Atajos de teclado»): `Ctrl+H` Inicio, `Ctrl+N` nuevo laboratorio,
   `Ctrl+B`/`Ctrl+I`/`Ctrl+J` explorador/inspector/cajón, `Ctrl+F1` ribbon, `Ctrl+,`
@@ -233,9 +240,10 @@ netlab-workstation gui --connect-only --port 8787
 
 #### Explorador de recursos (`views/resources.rs` y `dialogs/resources.rs`)
 
-- Biblioteca única `<home>/recursos` con tres carpetas base protegidas:
-  `isos/`, `discos/` y `topologias/`. Todas las peticiones pasan por
-  `client.rs`; ninguna vista hace HTTP ni E/S bloqueante.
+- Biblioteca única `<home>/recursos` con cuatro carpetas base protegidas:
+  `isos/`, `discos/`, `topologias/` y `presupuestos/`. Todas las peticiones pasan por
+  `client.rs`; ninguna vista hace HTTP ni E/S bloqueante. Los archivos `.csv`, `.md` y
+  los `.json` dentro de `presupuestos/` se muestran como `Budget` («Presupuesto»).
 - Mientras la vista activa es **Recursos** (igual que en **Ajustes** y **Plugins**),
   la shell oculta los paneles laterales del laboratorio (explorador izquierdo e
   inspector derecho) para que el árbol de carpetas quede pegado al borde izquierdo y

@@ -56,25 +56,26 @@ curl -s -H "x-netlab-token: $TOKEN" http://127.0.0.1:8787/api/labs | jq .
 ### Biblioteca de recursos
 
 Biblioteca local sandboxed en `<home>/recursos` con carpetas base protegidas
-`isos/`, `discos/` y `topologias/`. Las rutas (`path`, `from`, `to`, `dir`)
-son relativas a la raíz con separador `/` (`""` = raíz); se rechazan `..`,
-rutas absolutas, componentes vacíos/ocultos, enlaces simbólicos y cualquier
+`isos/`, `discos/`, `topologias/` y `presupuestos/`. Las rutas (`path`, `from`,
+`to`, `dir`) son relativas a la raíz con separador `/` (`""` = raíz); se rechazan
+`..`, rutas absolutas, componentes vacíos/ocultos, enlaces simbólicos y cualquier
 resolución fuera de la raíz. Límites: ruta ≤ 512 caracteres y 16 niveles,
-nombre ≤ 120, extensiones `.iso`/`.img`/`.qcow2`/`.json`, JSON ≤ 16 MiB.
+nombre ≤ 120, extensiones `.iso`/`.img`/`.qcow2`/`.json`/`.csv`/`.md`, JSON ≤ 16 MiB.
 Las categorías de primer nivel no se pueden renombrar, mover ni eliminar.
 
 | Método | Ruta | Cuerpo / query | Respuesta / notas |
 |---|---|---|---|
-| `GET` | `/api/resources?path=<rel>` | `path` opcional | `ResourceListing` = `{root, current, absolute, parent?, entries[]}`; `ResourceEntry` = `{name, path, kind, size, modified}`; `kind` ∈ `dir`, `iso`, `qcow2`, `img`, `topology`, `other` |
+| `GET` | `/api/resources?path=<rel>` | `path` opcional | `ResourceListing` = `{root, current, absolute, parent?, entries[]}`; `ResourceEntry` = `{name, path, kind, size, modified}`; `kind` ∈ `dir`, `iso`, `qcow2`, `img`, `topology`, `budget`, `other` (un `.json` dentro de `presupuestos/` se clasifica como `budget`) |
 | `GET` | `/api/resources/tree` | — | `{tree: ResourceNode[]}` (`{name, path, children[]}`); profundidad ≤ 6 y ≤ 1000 nodos |
 | `POST` | `/api/resources/mkdir` | `{path}` (ruta completa de la carpeta nueva) | `ResourceEntry` creado |
 | `POST` | `/api/resources/rename` | `{path, name}` | `ResourceEntry` renombrado en la misma carpeta |
 | `POST` | `/api/resources/move` | `{from, to}` | `ResourceEntry`; `to` es la carpeta destino existente |
 | `POST` | `/api/resources/copy` | `{from, to}` | `ResourceEntry`; copia recursiva a carpeta destino |
 | `POST` | `/api/resources/delete` | `{path}` | `{ok: true}`; borrado recursivo de carpeta o archivo |
-| `POST` | `/api/resources/upload?dir=<rel>&name=<archivo>[&overwrite=true]` | binario | `ResourceEntry`; escribe temporal + rename, valida extensión, JSON parseable y firma `QFI\xfb` en qcow2; sin `overwrite` falla si existe. Si `dir` no pertenece a la categoría del archivo (`.iso`/`.img` → `isos`, `.qcow2` → `discos`, `.json` → `topologias`) lo guarda en la raíz de esa categoría; si `dir` es la categoría o una subcarpeta suya, conserva la ruta. El `path` devuelto refleja la ubicación final |
+| `POST` | `/api/resources/upload?dir=<rel>&name=<archivo>[&overwrite=true]` | binario | `ResourceEntry`; escribe temporal + rename, valida extensión, JSON parseable y firma `QFI\xfb` en qcow2; sin `overwrite` falla si existe. Si `dir` no pertenece a la categoría del archivo (`.iso`/`.img` → `isos`, `.qcow2` → `discos`, `.json` → `topologias`, `.csv`/`.md` → `presupuestos`) lo guarda en la raíz de esa categoría; si `dir` es la categoría o una subcarpeta suya, conserva la ruta. El `path` devuelto refleja la ubicación final |
 | `GET` | `/api/resources/download?path=<rel>&token=…` | — | Binario del archivo con `Content-Disposition`; solo archivos (no carpetas) |
 | `POST` | `/api/resources/export-lab` | `{lab_id, path, overwrite?}` | `ResourceEntry` JSON; guarda la topología exportable del lab en `path` (escritura temporal + rename) |
+| `POST` | `/api/resources/export-bom` | `{lab_id, path, format, overwrite?}` | `ResourceEntry`; calcula el presupuesto del lab realista y lo guarda en `path` con `format` ∈ `csv`, `json`, `md`/`markdown`. La extensión de `path` debe coincidir con el formato; `csv`/`md` usan `write_text` y `json` usa `write_json` (temporal + rename, sin sobrescribir salvo `overwrite=true`) |
 | `POST` | `/api/resources/import-topology` | `{path, name?}` | `{lab: LabSummary, warnings: string[]}`; crea un laboratorio nuevo desde el JSON de la biblioteca (nombre del archivo si `name` falta) |
 | `POST` | `/api/resources/install-disk` | `{lab, vm, path}` | `{ok: true, …}`; instala la imagen qcow2 de la biblioteca como disco de una VM detenida (reemplazo atómico) |
 
@@ -121,6 +122,8 @@ estado real del laboratorio (`lab` ignora el nombre). Lanzar un plugin registra
 | `POST` | `/api/labs/{id}/cables` | `{a: {node, port}, b: {node, port}}` | Conecta puertos creando tap/veth/bridge auxiliar |
 | `DELETE` | `/api/labs/{id}/cables/{cable}` | — | Elimina cable y sus primitivas |
 | `POST` | `/api/labs/{id}/layout` | `{view: "logical"\|"hood", positions: {id: {x, y}}}` | Guarda posiciones de la vista |
+| `POST` | `/api/labs/{id}/realistic/plan` | `{plan: RealisticPlan}` | Valida (escala 0,05–20 m/celda; sala 1–500 m; paredes/puntos/radios dentro de la sala; holguras/costos no negativos) y reemplaza el plano 2D del laboratorio realista; devuelve el plan guardado |
+| `POST` | `/api/labs/{id}/nodes/{node}/ports/{port}/connector` | `{connector?: "rj45"\|"sfp"\|"sfp_plus"\|"serial"\|null}` | Declara o limpia (`null`) el conector físico del puerto; devuelve `{node, port, connector}` |
 | `POST` | `/api/labs/{id}/interfaces/{iface}/master` | `{master: string\|null}` | Esclaviza interfaz a bridge o la libera; sincroniza cables lógicos |
 
 ### Red L2 (bridges, veth, VLAN)
@@ -254,6 +257,33 @@ proceso (`SIGHUP` → `SIGKILL` tras 800 ms) al cerrar el WebSocket.
 ```json
 { "view": "logical", "positions": { "node-id": { "x": 100, "y": 200 } } }
 ```
+
+### `RealisticPlan` (cuerpo de `/realistic/plan`)
+
+```json
+{
+  "plan": {
+    "scale_m_per_cell": 1.0,
+    "room_width_m": 20.0,
+    "room_height_m": 12.0,
+    "walls": [{ "id": "wall-1", "label": "Pared norte",
+                "a": { "x": 0, "y": 2 }, "b": { "x": 12, "y": 2 },
+                "kind": "wall | partition | door | cable_tray" }],
+    "interference": [{ "id": "emi-1", "label": "Motor",
+                       "center": { "x": 4, "y": 4 }, "radius_m": 1.5 }],
+    "equipment": { "node-id": { "x": 1, "y": 1 } },
+    "cables": { "cable-id": { "medium": "utp_cat6",
+                              "waypoints": [{ "x": 2, "y": 3 }],
+                              "slack_m": 1.5 } },
+    "equipment_costs": { "node-id": 120.0 }
+  }
+}
+```
+
+`medium` ∈ `utp_cat5e`, `utp_cat6`, `utp_cat6a`, `fiber_multimode`,
+`fiber_singlemode`, `dac_twinax`, `serial_console`. Las paredes y tabiques
+bloquean cables; puertas y bandejas son pasos permitidos. Todos los campos del
+plan tienen valores por defecto para compatibilidad.
 
 ### `UplinkBody`
 
