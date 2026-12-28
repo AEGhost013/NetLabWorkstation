@@ -17,7 +17,9 @@ netlab-workstation gui --connect-only --port 8787
   puerto libre salvo que se use `--connect-only`, que falla con un error claro.
 - Si no, y no se indica `--connect-only`, arranca `LabManager`/`Auth` y un servidor Axum
   embebido con `server::run_until`, espera a que responda y abre la ventana. Al cerrarla
-  apaga el servidor ordenadamente y llama a `shutdown_all`.
+  apaga el servidor ordenadamente y llama a `shutdown_all`; si el backend no llega a
+  estar listo o el puerto está ocupado, también se apaga y se limpia sin dejar procesos
+  ni laboratorios restaurados a medias, mostrando un error en español.
 - La sesión se renueva al recibir 401 releyendo el archivo de token y reintentando una
   vez (rotación por inactividad).
 
@@ -102,7 +104,9 @@ netlab-workstation gui --connect-only --port 8787
   acciones), `settings.rs` (preflight y datos de ajustes) y `views/mod.rs`
   (helper de estado de carga compartido).
 - `dialogs/`: `lab.rs` (alta de laboratorio), `vm.rs` (VM, instantáneas, ISO y
-  carpetas compartidas virtio-9p; el alta de VM y el diálogo «Carpetas compartidas…»
+  carpetas compartidas virtio-9p; los formularios validan en tiempo real con
+  `crate::validate` y muestran el motivo concreto (nombres de lab/VM/nodo/instantánea);
+  los toasts de error permanecen más tiempo que los informativos; el alta de VM y el diálogo «Carpetas compartidas…»
   comparten un editor con nombre, ruta del host o desplegable de la biblioteca,
   casilla «Solo lectura» y el comando `mount -t 9p` listo para copiar; los
   campos de ISO e imagen qcow2, la edición de ISO y la subida/descarga de discos en
@@ -264,8 +268,10 @@ netlab-workstation gui --connect-only --port 8787
   **Restablecer en cascada**. Las geometrías se ajustan al área de la app (modo flotante)
   o al monitor (modo nativo), se guardan por ventana y se aplican al reabrir; los cambios
   durante arrastre/redimensionado se persisten de forma atómica (tmp + rename) con espera
-  limitada y se vuelcan al cerrar ventanas o la aplicación. Un archivo ausente o dañado
-  vuelve a los valores por defecto sin romper el arranque.
+  limitada y se vuelcan al cerrar ventanas o la aplicación. La última geometría usada
+  tiene prioridad sobre una disposición guardada antigua, y recuperar el foco de una
+  ventana de consola mantiene el foco de teclado en su terminal. Un archivo ausente o
+  dañado vuelve a los valores por defecto sin romper el arranque.
 - **Aislamiento del cajón**: el cajón inferior (pestaña Terminal) solo muestra los shells
   del laboratorio, del host (con confirmación explícita) y de routers netns; ya no
   incrusta serial ni VNC. Al cambiar de laboratorio, retirar el lab actual o cerrar la

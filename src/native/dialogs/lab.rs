@@ -38,25 +38,33 @@ impl NativeApp {
                     cancel = true;
                 }
                 ui.add_space(SPACE_SM);
-                let can_create = !name.trim().is_empty();
-                if !can_create {
+                let validation = crate::validate::validate_lab_name(&name);
+                let can_create = validation.is_ok();
+                if name.trim().is_empty() {
                     ui.label(
                         egui::RichText::new("Escribe un nombre para poder crear el laboratorio.")
                             .small()
                             .color(palette().muted),
                     );
+                } else if let Err(err) = &validation {
+                    ui.label(
+                        egui::RichText::new(format!("Nombre inválido: {err}."))
+                            .small()
+                            .color(palette().err),
+                    );
                 }
-                let (footer_cancel, footer_submit) = dialog_actions_enabled(
-                    ui,
-                    "Crear",
-                    can_create,
-                    "Escribe un nombre para el laboratorio",
-                );
+                let hint = validation
+                    .as_ref()
+                    .err()
+                    .map(|err| err.to_string())
+                    .unwrap_or_default();
+                let (footer_cancel, footer_submit) =
+                    dialog_actions_enabled(ui, "Crear", can_create, &hint);
                 cancel |= footer_cancel;
                 submit |= footer_submit;
             });
         self.new_lab_name = name.clone();
-        if submit && !name.trim().is_empty() {
+        if submit && crate::validate::validate_lab_name(&name).is_ok() {
             let n = name.trim().to_string();
             self.spawn_action("Crear laboratorio", move |c| {
                 let lab = c.create_lab(&n)?;

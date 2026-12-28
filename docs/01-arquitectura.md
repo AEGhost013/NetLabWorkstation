@@ -132,7 +132,9 @@ Cada VM arranca con:
 1. `POST /api/labs {name}` → `LabManager` genera un id alfanumérico.
 2. Crea `<home>/labs/<id>/{vms,}`.
 3. Lanza el binario con `supervisor --lab <id> --socket ... --dir ...`
-   dentro de `unshare -Urnm`.
+   dentro de `unshare -Urnm`. Si el arranque falla o expira, se mata y espera al
+   hijo, se limpia el socket y la carpeta vacía del laboratorio, y se muestra
+   un error en español con la causa probable y el final del log.
 4. El supervisor remonta `sysfs` en un mount namespace privado, levanta `lo`,
    crea el bridge `lab0` y abre `control.sock` y `shell.sock`.
 5. El laboratorio se autoguarda en `lab.json`.

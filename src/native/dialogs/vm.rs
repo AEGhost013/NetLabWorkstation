@@ -152,7 +152,20 @@ impl NativeApp {
                             .num_columns(2)
                             .show(ui, |ui| {
                                 ui.label("Nombre");
-                                ui.text_edit_singleline(&mut form.name);
+                                ui.vertical(|ui| {
+                                    ui.text_edit_singleline(&mut form.name);
+                                    if !form.name.trim().is_empty() {
+                                        if let Err(err) =
+                                            crate::validate::validate_vm_name(&form.name)
+                                        {
+                                            ui.label(
+                                                egui::RichText::new(err.to_string())
+                                                    .small()
+                                                    .color(palette().err),
+                                            );
+                                        }
+                                    }
+                                });
                                 ui.end_row();
                                 ui.label("Memoria (MiB)");
                                 ui.add(
@@ -412,12 +425,18 @@ impl NativeApp {
                             .desired_width(240.0)
                             .hint_text("nombre de la instantánea"),
                     );
-                    let can_create = !new_name.trim().is_empty();
+                    let validation = crate::validate::validate_snapshot_name(new_name.trim());
+                    let can_create = validation.is_ok();
                     if primary_button_enabled(
                         ui,
                         "Crear instantánea",
                         can_create,
-                        "Escribe un nombre para la instantánea",
+                        validation
+                            .as_ref()
+                            .err()
+                            .map(|err| err.to_string())
+                            .as_deref()
+                            .unwrap_or("Escribe un nombre para la instantánea"),
                     )
                     .clicked()
                         && can_create
@@ -428,6 +447,15 @@ impl NativeApp {
                         refresh = true;
                     }
                 });
+                if !new_name.trim().is_empty() {
+                    if let Err(err) = crate::validate::validate_snapshot_name(new_name.trim()) {
+                        ui.label(
+                            egui::RichText::new(err.to_string())
+                                .small()
+                                .color(palette().err),
+                        );
+                    }
+                }
                 if escape_pressed(ui) {
                     cancel = true;
                 }
@@ -476,7 +504,7 @@ impl NativeApp {
                 }
             });
         self.snapshot_new = new_name.clone();
-        if create && !new_name.trim().is_empty() {
+        if create && crate::validate::validate_snapshot_name(new_name.trim()).is_ok() {
             let snap = new_name.trim().to_string();
             let vm2 = vm.clone();
             let lab2 = lab_id.clone();
@@ -572,7 +600,7 @@ impl NativeApp {
                 ))
             });
             self.iso_edit_vm = None;
-        } else if !open {
+        } else if !open || cancel {
             self.iso_edit_vm = None;
         }
     }

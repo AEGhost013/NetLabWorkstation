@@ -206,11 +206,17 @@ pub(super) fn qemu_spawner() -> &'static mpsc::Sender<SpawnJob> {
 /// supervisor, y no al hilo efímero que atendió la petición RPC.
 pub(super) fn spawn_qemu(mut cmd: Command) -> std::io::Result<Child> {
     let (tx, rx) = mpsc::channel::<std::io::Result<Child>>();
+    let parent_pid = std::process::id() as i32;
     let job: SpawnJob = Box::new(move || {
         use std::os::unix::process::CommandExt;
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                // Si el supervisor murió entre el fork y el prctl, evita que
+                // QEMU quede huérfano dentro del netns.
+                if libc::getppid() != parent_pid {
+                    libc::_exit(1);
+                }
                 Ok(())
             });
         }

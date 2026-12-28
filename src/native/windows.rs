@@ -58,6 +58,11 @@ impl NativeApp {
         let key = window_key(kind, &lab, vm);
         if let Some(win) = self.windows.iter_mut().find(|win| win.key == key) {
             win.focus_requested = true;
+            if let WindowContent::Serial(session) = &win.content {
+                session
+                    .focus_pending
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
             if self.window_prefs.mode == WindowMode::Native {
                 ctx.send_viewport_cmd_to(viewport_id(&key), egui::ViewportCommand::Focus);
             }
@@ -86,12 +91,14 @@ impl NativeApp {
         };
 
         let workspace = self.window_workspace(ctx);
+        // La última geometría usada manda sobre una disposición guardada
+        // antigua: si el usuario movió o redimensionó la ventana, se respeta.
         let saved = self
             .window_prefs
-            .saved_layout
+            .geometries
             .get(&key)
             .copied()
-            .or_else(|| self.window_prefs.geometries.get(&key).copied());
+            .or_else(|| self.window_prefs.saved_layout.get(&key).copied());
         let geometry = match saved {
             Some(geometry) => clamp_geometry(geometry, workspace),
             None => {
@@ -135,6 +142,7 @@ impl NativeApp {
     pub(in crate::native) fn close_all_windows(&mut self) {
         let windows = std::mem::take(&mut self.windows);
         if windows.is_empty() {
+            self.flush_window_prefs();
             return;
         }
         for win in windows {
@@ -157,6 +165,11 @@ impl NativeApp {
     pub(in crate::native) fn focus_window(&mut self, key: &str, ctx: &egui::Context) {
         if let Some(win) = self.windows.iter_mut().find(|win| win.key == key) {
             win.focus_requested = true;
+            if let WindowContent::Serial(session) = &win.content {
+                session
+                    .focus_pending
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
         }
         if self.window_prefs.mode == WindowMode::Native {
             ctx.send_viewport_cmd_to(viewport_id(key), egui::ViewportCommand::Focus);
@@ -351,8 +364,8 @@ impl NativeApp {
             return;
         }
         if let Err(err) = self.window_prefs.save(&self.home) {
-            eprintln!(
-                "[netlab] no se pudo guardar {}: {err}",
+            tracing::warn!(
+                "no se pudo guardar {}: {err}",
                 self.home.join(WINDOW_PREFS_FILE).display()
             );
         }
@@ -382,6 +395,13 @@ impl NativeApp {
         for win in &mut windows {
             if win.pending_geometry {
                 win.geometry = clamp_geometry(win.geometry, workspace);
+            }
+            if win.focus_requested {
+                if let WindowContent::Serial(session) = &win.content {
+                    session
+                        .focus_pending
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                }
             }
             let mut close = false;
             match mode {
@@ -413,8 +433,9 @@ impl NativeApp {
                             rect.height(),
                         );
                         if win.focus_requested {
+                            // Trae la ventana al frente sin quitar el foco de
+                            // teclado a la terminal o pantalla VNC.
                             ctx.move_to_top(response.response.layer_id);
-                            response.response.request_focus();
                         }
                         if response.inner.unwrap_or(false) {
                             close = true;

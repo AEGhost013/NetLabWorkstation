@@ -103,7 +103,18 @@ where
     let app = router(Arc::clone(&state));
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let listener = tokio::net::TcpListener::bind(addr).await.map_err(|err| {
+        if err.kind() == std::io::ErrorKind::AddrInUse {
+            anyhow::anyhow!(
+                "el puerto {port} ya está ocupado en 127.0.0.1; cierra el proceso que lo usa \
+                 o arranca con otro --port"
+            )
+        } else if err.kind() == std::io::ErrorKind::PermissionDenied {
+            anyhow::anyhow!("sin permisos para escuchar en 127.0.0.1:{port}: {err}")
+        } else {
+            anyhow::anyhow!("no se pudo abrir el puerto 127.0.0.1:{port}: {err}")
+        }
+    })?;
     println!();
     println!("  NetLab Workstation: API local en http://{addr}");
     println!("  Aislamiento: cada laboratorio vive en su propio netns");

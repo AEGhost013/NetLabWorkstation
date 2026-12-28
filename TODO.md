@@ -1,5 +1,15 @@
 # TODO — Seguimiento de tareas
 
+## Fase 0 — Revisión preliminar de bugs y fallos de UX
+
+- [x] Ciclo de vida y errores: esperar al supervisor muerto, evitar huérfanos por `PDEATHSIG`, limpiar carpeta/socket si falla el arranque, apagar el backend embebido si falla el arranque o el cliente, y mostrar en español los errores de puerto ocupado y de contacto con el backend.
+- [x] UX nativa: evitar peticiones duplicadas y tormentas de refresco de ajustes/ISOs/plugins, y mantener los toasts de error más tiempo.
+- [x] Ventanas y teclado: respetar la última geometría usada sobre disposiciones antiguas, conservar el foco de la terminal al enfocar su ventana y no perder cambios pendientes al cerrar sin ventanas.
+- [x] Diálogos: validación en tiempo real con `crate::validate` para nombres de laboratorio, VM, nodo e instantánea, corregir Escape en el editor de ISO y ampliar el bloqueo de atajos tras diálogos modales.
+- [x] Documentación sincronizada, pruebas y verificación completa de la fase.
+
+---
+
 ## Apariencia de nodos de la topología (color e icono) y edición in-place
 
 - [x] Backend, supervisor, API, cliente y MCP: campos `color`/`icon` en `LogicalNode`, validación, `Request::SetNodeAppearance`, `POST /api/labs/{id}/nodes/{node}/appearance`, `netlab_set_node_appearance`, persistencia y tests.

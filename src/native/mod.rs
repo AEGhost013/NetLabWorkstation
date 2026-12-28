@@ -147,7 +147,13 @@ pub async fn run(home: PathBuf, port: u16, connect_only: bool) -> anyhow::Result
                 }
             }
         };
-        ready?;
+        if let Err(err) = ready {
+            // Si el backend no llegó a estar listo, no dejes supervisores
+            // restaurados ni tareas vivas antes de devolver el error.
+            let _ = shutdown_tx.send(());
+            manager.shutdown_all().await;
+            return Err(err);
+        }
         embedded = Some((shutdown_tx, handle, manager));
     }
 
@@ -156,9 +162,14 @@ pub async fn run(home: PathBuf, port: u16, connect_only: bool) -> anyhow::Result
         .next()
         .and_then(|p| p.parse().ok())
         .unwrap_or(port);
+    let client = match api::ApiClient::new(base.clone(), home.join("session.token")) {
+        Ok(client) => client,
+        Err(err) => {
+            stop_embedded(embedded).await;
+            return Err(anyhow!("{err}"));
+        }
+    };
     api::ApiClient::write_backend_port(&home, active_port);
-    let client = api::ApiClient::new(base.clone(), home.join("session.token"))
-        .map_err(|e| anyhow!("{e}"))?;
     let home_for_app = home.clone();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
@@ -175,19 +186,7 @@ pub async fn run(home: PathBuf, port: u16, connect_only: bool) -> anyhow::Result
     );
 
     let embedded_was_started = embedded.is_some();
-    if let Some((shutdown_tx, mut handle, manager)) = embedded {
-        let _ = shutdown_tx.send(());
-        match tokio::time::timeout(Duration::from_secs(8), &mut handle).await {
-            Ok(Ok(Ok(()))) => {}
-            Ok(Ok(Err(err))) => tracing::warn!("backend embebido terminó con error: {err}"),
-            Ok(Err(join)) => tracing::warn!("tarea del backend embebido: {join}"),
-            Err(_) => {
-                tracing::warn!("el backend embebido tardó en cerrarse; se aborta");
-                handle.abort();
-            }
-        }
-        manager.shutdown_all().await;
-    }
+    stop_embedded(embedded).await;
 
     if embedded_was_started {
         api::ApiClient::remove_backend_port(&home, active_port);
@@ -195,4 +194,23 @@ pub async fn run(home: PathBuf, port: u16, connect_only: bool) -> anyhow::Result
     gui_result
         .map_err(|err| anyhow!("error de la interfaz nativa: {err}"))
         .with_context(|| "ejecutando eframe")
+}
+
+/// Apaga de forma ordenada el backend embebido (si lo hay) y todos sus
+/// laboratorios, con un límite de tiempo antes de abortar la tarea.
+async fn stop_embedded(embedded: Option<EmbeddedBackend>) {
+    let Some((shutdown_tx, mut handle, manager)) = embedded else {
+        return;
+    };
+    let _ = shutdown_tx.send(());
+    match tokio::time::timeout(Duration::from_secs(8), &mut handle).await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(err))) => tracing::warn!("backend embebido terminó con error: {err}"),
+        Ok(Err(join)) => tracing::warn!("tarea del backend embebido: {join}"),
+        Err(_) => {
+            tracing::warn!("el backend embebido tardó en cerrarse; se aborta");
+            handle.abort();
+        }
+    }
+    manager.shutdown_all().await;
 }

@@ -71,7 +71,20 @@ impl NativeApp {
                                     });
                                 ui.end_row();
                                 ui.label("Nombre");
-                                ui.text_edit_singleline(&mut form.name);
+                                ui.vertical(|ui| {
+                                    ui.text_edit_singleline(&mut form.name);
+                                    if !form.name.trim().is_empty() {
+                                        if let Err(err) =
+                                            crate::validate::validate_logical_name(&form.name)
+                                        {
+                                            ui.label(
+                                                egui::RichText::new(err.to_string())
+                                                    .small()
+                                                    .color(palette().err),
+                                            );
+                                        }
+                                    }
+                                });
                                 ui.end_row();
                                 let backends: Vec<(&str, &str)> = match form.kind.as_str() {
                                     "equipment" => vec![("vm", "VM QEMU/KVM")],

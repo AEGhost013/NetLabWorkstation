@@ -220,7 +220,11 @@ impl ApiClient {
             Ok(resp) => (resp.status(), resp),
             Err(ureq::Error::Status(code, resp)) => (code, resp),
             Err(ureq::Error::Transport(err)) => {
-                return Err(format!("no se pudo contactar con el backend: {err}"));
+                return Err(format!(
+                    "no se pudo contactar con el backend en {}: {err}. \
+                     Comprueba que el backend siga en marcha.",
+                    self.base
+                ));
             }
         };
         let text = resp.into_string().unwrap_or_default();
@@ -290,7 +294,8 @@ impl ApiClient {
                         }
                     }
                     return Err(format!(
-                        "sesión caducada o token inválido: {message}. Si el backend se reinició, pulsa Reconectar."
+                        "sesión caducada o token inválido: {message}. Si el backend se reinició, \
+                         cierra y vuelve a abrir la aplicación para recargar la sesión."
                     ));
                 }
                 Err(message)
@@ -821,7 +826,10 @@ impl ApiClient {
                         .unwrap_or_else(|| format!("HTTP {status}"));
                     Attempt::Failed(msg)
                 }
-                Err(ureq::Error::Transport(err)) => Attempt::Failed(format!("{what}: {err}")),
+                Err(ureq::Error::Transport(err)) => Attempt::Failed(format!(
+                    "{what}: no se pudo contactar con el backend en {}: {err}",
+                    self.base
+                )),
             }
         };
         let token = self.ensure_token()?;

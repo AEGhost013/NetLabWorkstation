@@ -17,7 +17,7 @@ impl NativeApp {
                 self.open_vm_form();
             }
             if ui.button("Refrescar ISOs").clicked() {
-                self.spawn_task(|c| Msg::Isos(c.isos()));
+                self.refresh_isos();
             }
             ui.label(
                 egui::RichText::new("QEMU/KVM dentro del netns del laboratorio")

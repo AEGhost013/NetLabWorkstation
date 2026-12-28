@@ -56,9 +56,7 @@ pub(super) fn parse_backend(backend: &str) -> NodeBackend {
 
 pub(super) fn build_vm_spec(form: &VmForm) -> Result<VmSpec, String> {
     let name = form.name.trim().to_string();
-    if name.is_empty() {
-        return Err("Indica un nombre para la VM".into());
-    }
+    crate::validate::validate_vm_name(&name).map_err(|e| format!("Nombre de VM: {e}"))?;
     let nics: Vec<NicSpec> = if form.offline {
         Vec::new()
     } else {
@@ -165,9 +163,7 @@ pub(super) fn build_vm_spec(form: &VmForm) -> Result<VmSpec, String> {
 
 pub(super) fn build_node_request(form: &NodeForm) -> Result<NodeCreateRequest, String> {
     let name = form.name.trim().to_string();
-    if name.is_empty() {
-        return Err("Indica un nombre para el nodo".into());
-    }
+    crate::validate::validate_logical_name(&name).map_err(|e| format!("Nombre de nodo: {e}"))?;
     let kind = parse_kind(&form.kind);
     let backend = parse_backend(&form.backend);
     let vm = if backend == NodeBackend::Vm {
@@ -322,6 +318,9 @@ mod tests {
         f.name = "  ".into();
         assert!(build_vm_spec(&f).unwrap_err().contains("nombre"));
         let mut f = vm_form();
+        f.name = "vm con espacios".into();
+        assert!(build_vm_spec(&f).unwrap_err().contains("Nombre de VM"));
+        let mut f = vm_form();
         f.nics.clear();
         assert!(build_vm_spec(&f).unwrap_err().contains("NIC"));
     }
@@ -363,5 +362,10 @@ mod tests {
         let req = build_node_request(&form).expect("nodo internet válido");
         assert_eq!(req.kind, NodeKind::Internet);
         assert_eq!(req.backend, NodeBackend::Uplink);
+
+        form.name = "nombre con espacios".into();
+        assert!(build_node_request(&form)
+            .unwrap_err()
+            .contains("Nombre de nodo"));
     }
 }

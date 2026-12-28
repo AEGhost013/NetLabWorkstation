@@ -311,6 +311,8 @@ impl NativeApp {
             || self.show_new_link
             || self.show_new_vlan
             || self.show_topo_snaps
+            || self.node_appearance.is_some()
+            || self.node_rename.is_some()
             || self.snapshot_vm.is_some()
             || self.iso_edit_vm.is_some()
             || self.shared_edit_vm.is_some()

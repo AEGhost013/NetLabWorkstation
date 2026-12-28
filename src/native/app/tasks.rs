@@ -96,12 +96,29 @@ impl NativeApp {
     }
 
     pub(in crate::native) fn refresh_plugins(&mut self) {
+        if self.plugins_inflight {
+            return;
+        }
+        self.plugins_inflight = true;
         self.last_plugins_poll = Instant::now();
         self.spawn_task(|c| Msg::Plugins(c.plugins()));
     }
 
     pub(in crate::native) fn refresh_settings(&mut self) {
-        self.spawn_task(|c| Msg::Settings(c.settings()));
+        self.last_settings_poll = Instant::now();
+        if !self.settings_inflight {
+            self.settings_inflight = true;
+            self.spawn_task(|c| Msg::Settings(c.settings()));
+        }
+        self.refresh_isos();
+    }
+
+    /// Solicita el listado de ISOs e imágenes; evita peticiones duplicadas.
+    pub(in crate::native) fn refresh_isos(&mut self) {
+        if self.isos_inflight {
+            return;
+        }
+        self.isos_inflight = true;
         self.spawn_task(|c| Msg::Isos(c.isos()));
     }
 

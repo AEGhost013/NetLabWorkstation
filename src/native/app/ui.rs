@@ -4,6 +4,16 @@ use super::*;
 use eframe::egui;
 use std::time::{Duration, Instant};
 
+/// Los avisos normales duran unos segundos; los errores permanecen más tiempo
+/// para que el usuario pueda leerlos antes de desaparecer.
+pub(in crate::native) fn toast_lifetime(error: bool) -> Duration {
+    if error {
+        Duration::from_secs(12)
+    } else {
+        Duration::from_secs(5)
+    }
+}
+
 impl eframe::App for NativeApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.close_all_windows();
@@ -32,7 +42,7 @@ impl eframe::App for NativeApp {
         self.flush_appearance_if_due(now);
         self.handle_resource_drop(&ctx);
         self.toasts
-            .retain(|toast| toast.at.elapsed() < Duration::from_secs(5));
+            .retain(|toast| toast.at.elapsed() < toast_lifetime(toast.error));
 
         self.show_shell(root_ui, &ctx);
         self.show_terminal_windows(&ctx);
@@ -59,6 +69,14 @@ impl eframe::App for NativeApp {
             || (self.bottom_drawer_visible && self.drawer_tab == DrawerTab::Hood)
         {
             ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        if self.settings_inflight
+            || self.isos_inflight
+            || self.plugins_inflight
+            || self.resource_inflight
+            || self.resource_tree_inflight
+        {
+            ctx.request_repaint_after(Duration::from_millis(120));
         }
         if let Some(term) = &self.terminal {
             if term.alive.load(std::sync::atomic::Ordering::Relaxed) {
@@ -191,7 +209,7 @@ impl NativeApp {
         self.vm_form = VmForm::new(bridge);
         self.vm_form_error = None;
         self.show_vm_form = true;
-        self.spawn_task(|client| Msg::Isos(client.isos()));
+        self.refresh_isos();
         if self.resource_tree.is_empty() {
             self.spawn_task(|client| Msg::ResourceTree(client.resource_tree()));
         }
@@ -214,7 +232,7 @@ impl NativeApp {
         self.node_form = NodeForm::default();
         self.node_form_error = None;
         self.show_node_form = true;
-        self.spawn_task(|client| Msg::Isos(client.isos()));
+        self.refresh_isos();
     }
 
     /// Abre el editor de color e icono de un nodo lógico existente.
@@ -258,7 +276,7 @@ impl NativeApp {
     pub(in crate::native) fn open_iso_editor(&mut self, vm_name: &str, current: Option<&str>) {
         self.iso_edit_vm = Some(vm_name.to_string());
         self.iso_edit_value = current.unwrap_or("").to_string();
-        self.spawn_task(|client| Msg::Isos(client.isos()));
+        self.refresh_isos();
     }
 
     pub(in crate::native) fn open_snapshots(&mut self, vm_name: &str) {
@@ -273,5 +291,17 @@ impl NativeApp {
             let result = client.snapshots(&lab_id, &vm);
             Msg::Snapshots { vm, result }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::toast_lifetime;
+    use std::time::Duration;
+
+    #[test]
+    fn los_errores_permanecen_mas_que_los_avisos() {
+        assert!(toast_lifetime(true) > toast_lifetime(false));
+        assert_eq!(toast_lifetime(false), Duration::from_secs(5));
     }
 }

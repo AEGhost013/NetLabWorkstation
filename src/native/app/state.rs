@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::native) enum View {
@@ -533,10 +533,14 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) labs_inflight: bool,
     pub(in crate::native) state_inflight: bool,
     pub(in crate::native) jobs_inflight: bool,
+    pub(in crate::native) settings_inflight: bool,
+    pub(in crate::native) isos_inflight: bool,
+    pub(in crate::native) plugins_inflight: bool,
     pub(in crate::native) last_labs_poll: Instant,
     pub(in crate::native) last_state_poll: Instant,
     pub(in crate::native) last_jobs_poll: Instant,
     pub(in crate::native) last_plugins_poll: Instant,
+    pub(in crate::native) last_settings_poll: Instant,
     // topología
     pub(in crate::native) topo_zoom: f32,
     pub(in crate::native) topo_pan: egui::Vec2,
@@ -678,10 +682,16 @@ impl NativeApp {
             labs_inflight: false,
             state_inflight: false,
             jobs_inflight: false,
+            settings_inflight: false,
+            isos_inflight: false,
+            plugins_inflight: false,
             last_labs_poll: Instant::now(),
             last_state_poll: Instant::now(),
             last_jobs_poll: Instant::now(),
-            last_plugins_poll: Instant::now(),
+            last_plugins_poll: Instant::now()
+                .checked_sub(Duration::from_secs(10))
+                .unwrap_or_else(Instant::now),
+            last_settings_poll: Instant::now(),
             topo_zoom: 1.0,
             topo_pan: egui::Vec2::ZERO,
             drag_node: None,
