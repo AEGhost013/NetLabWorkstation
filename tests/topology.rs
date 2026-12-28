@@ -658,3 +658,109 @@ fn logical_nodes_cables_router_and_layout() {
     let (status, _) = server.api("DELETE", &format!("/api/labs/{id}"), None);
     assert_eq!(status, 200);
 }
+
+#[test]
+fn lab_types_are_validated_persisted_and_exported() {
+    if !userns_available() {
+        eprintln!("omitido: unshare -Urnm no está disponible en este entorno");
+        return;
+    }
+    let server = Server::start("lab-types");
+
+    // Sin lab_type el contrato anterior sigue creando laboratorios de alto nivel.
+    let (status, legacy) = server.api("POST", "/api/labs", Some(json!({ "name": "Alto nivel" })));
+    assert_eq!(status, 200, "crear lab por defecto: {legacy}");
+    assert_eq!(legacy["lab_type"], "high_level");
+
+    // Tipo inválido: error de validación 400 en español.
+    let (status, invalid) = server.api(
+        "POST",
+        "/api/labs",
+        Some(json!({ "name": "Inválido", "lab_type": "cuantico" })),
+    );
+    assert_eq!(status, 400, "tipo inválido debe fallar: {invalid}");
+
+    // Bajo nivel: se persiste en LabSummary, LabState, lab.json y exportación.
+    let (status, low) = server.api(
+        "POST",
+        "/api/labs",
+        Some(json!({ "name": "Bajo nivel", "lab_type": "low_level" })),
+    );
+    assert_eq!(status, 200, "crear lab bajo nivel: {low}");
+    let low_id = low["id"].as_str().expect("id").to_string();
+    assert_eq!(low["lab_type"], "low_level");
+    let state = server.wait_lab(&low_id, "lab_type en estado", |s| {
+        s["lab_type"] == "low_level"
+    });
+    assert_eq!(state["lab_type"], "low_level");
+
+    let record_path = server.home.join("labs").join(&low_id).join("lab.json");
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(&record_path).expect("lab.json")).unwrap();
+    assert_eq!(record["lab_type"], "low_level");
+
+    let (status, exported) = server.api("GET", &format!("/api/labs/{low_id}/export"), None);
+    assert_eq!(status, 200, "exportar: {exported}");
+    assert_eq!(exported["lab_type"], "low_level");
+
+    // Importar conserva el tipo si se indica; sin él vuelve a alto nivel.
+    let (status, invalid_import) = server.api(
+        "POST",
+        "/api/labs/import",
+        Some(json!({
+            "name": "Importado inválido",
+            "lab_type": "cuantico",
+            "config": exported["config"].clone()
+        })),
+    );
+    assert_eq!(status, 400, "tipo inválido al importar: {invalid_import}");
+
+    let (status, imported_low) = server.api(
+        "POST",
+        "/api/labs/import",
+        Some(json!({
+            "name": "Importado bajo nivel",
+            "lab_type": "low_level",
+            "config": exported["config"].clone()
+        })),
+    );
+    assert_eq!(status, 200, "importar con tipo: {imported_low}");
+    assert_eq!(imported_low["lab"]["lab_type"], "low_level");
+    let imported_low_id = imported_low["lab"]["id"].as_str().unwrap().to_string();
+
+    let (status, imported_default) = server.api(
+        "POST",
+        "/api/labs/import",
+        Some(json!({
+            "name": "Importado sin tipo",
+            "config": exported["config"].clone()
+        })),
+    );
+    assert_eq!(status, 200, "importar sin tipo: {imported_default}");
+    assert_eq!(imported_default["lab"]["lab_type"], "high_level");
+
+    // Realista se conserva en listado.
+    let (status, realistic) = server.api(
+        "POST",
+        "/api/labs",
+        Some(json!({ "name": "Realista", "lab_type": "realistic" })),
+    );
+    assert_eq!(status, 200, "crear lab realista: {realistic}");
+    assert_eq!(realistic["lab_type"], "realistic");
+    let (_, labs) = server.api("GET", "/api/labs", None);
+    assert!(labs
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|lab| { lab["id"] == low_id && lab["lab_type"] == "low_level" }));
+
+    for id in [
+        low_id,
+        imported_low_id,
+        imported_default["lab"]["id"].as_str().unwrap().to_string(),
+        realistic["id"].as_str().unwrap().to_string(),
+    ] {
+        let (status, _) = server.api("DELETE", &format!("/api/labs/{id}"), None);
+        assert_eq!(status, 200, "eliminar {id}");
+    }
+}

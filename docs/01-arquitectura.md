@@ -46,13 +46,14 @@ Backend Axum (usuario sin privilegios de red en el host)
 | `plugins.rs` | Descubrimiento de plugins, validación de manifiestos, ejecución como jobs, captura de salida, timeout y cancelación |
 | `mcp/` | Servidor MCP por stdio (JSON-RPC 2.0) que traduce herramientas a la API HTTP local: `mod.rs` (protocolo y errores) y `tools/` (catálogo y despacho por dominio) |
 | `client.rs` | Cliente HTTP local compartido con token y reintento 401, subida/descarga en streaming y operaciones de la biblioteca de recursos; `native/api.rs` lo reexporta |
-| `resources.rs` | Biblioteca local `<home>/recursos` (`isos/`, `discos/`, `topologias/`): validación y sandbox de rutas, listado, árbol, gestión de archivos/carpetas y escritura de topologías JSON |
+| `resources.rs` | Biblioteca local `<home>/recursos` (`isos/`, `discos/`, `topologias/`, `presupuestos/`): validación y sandbox de rutas, listado, árbol, gestión de archivos/carpetas, escritura de topologías JSON y de presupuestos CSV/Markdown |
+| `realistic.rs` | Datos puros del laboratorio realista: catálogo de cables y medios, geometría del plano 2D (ruta, longitud, cruces, interferencias), validación en vivo, BOM y exportadores CSV/JSON/Markdown |
 | `validate.rs` | Validadores compartidos de ids, componentes de ruta, nombres y archivos de subida |
 | `preflight.rs` | Comprobaciones del entorno sin efectos laterales |
 | `settings.rs` | Ajustes persistentes (`settings.json`): `iso_dir`, `recent_isos`, `theme` y `accent`, con validadores de tema y acento |
 | `pty.rs` | PTY para shell del laboratorio y del host |
 | `protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
-| `native/` | **Frontend único** (egui/eframe): `api.rs` reexporta `client`, `app/` (estado, tema, shell modular Office 2013, barra de título/menús, ribbon, bienvenida, explorador, inspector, cajón inferior, barra de estado, tareas, actualización y selectores nativos de archivos en `files.rs`), `views/`, `dialogs/`, `topology.rs` (lienzo lógico), `terminal.rs`, `term_emu.rs`, `vnc.rs`, `window_layout.rs` (plantillas y persistencia de ventanas), `windows.rs` (consolas serial/VNC en ventanas flotantes integradas o nativas del SO) y `mod.rs` (arranque del backend embebido o conexión a uno existente) |
+| `native/` | **Frontend único** (egui/eframe): `api.rs` reexporta `client`, `app/` (estado, tema, shell modular Office 2013, barra de título/menús, ribbon, bienvenida, explorador, inspector, cajón inferior, barra de estado, tareas, actualización, ayuda contextual (`help.rs`), manual integrado (`manual.rs`), terminología/capacidades por tipo de laboratorio y selectores nativos de archivos en `files.rs`), `views/`, `dialogs/`, `topology.rs` (lienzo lógico), `terminal.rs`, `term_emu.rs`, `vnc.rs`, `window_layout.rs` (plantillas y persistencia de ventanas), `windows.rs` (consolas serial/VNC en ventanas flotantes integradas o nativas del SO), `boot.rs` (arranque en segundo plano y eventos de la pantalla de carga) y `mod.rs` (ventana nativa y coordinación del arranque) |
 
 ### Frontend nativo (`src/native/`)
 
@@ -75,7 +76,7 @@ del laboratorio, el ribbon muestra su pestaña contextual (navegación con migas
 biblioteca y filtrado/orden) y el centro presenta una cuadrícula responsive de
 tarjetas con árbol de carpetas a la izquierda y detalles/acciones a la derecha
 (`<home>/recursos`). En el resto del Workspace se componen explorador, inspector,
-cajón inferior (shells de terminal, auditoría o «Bajo el capó») y barra de estado; las
+cajón inferior (shells de terminal, auditoría, «Bajo el capó» o presupuesto del laboratorio realista) y barra de estado; las
 consolas seriales y pantallas VNC se abren en ventanas flotantes integradas o nativas del
 SO (configurable) con plantillas y disposición persistente en `<home>/native-windows.json`;
 Plugins
@@ -89,7 +90,7 @@ se centralizan en `app/theme.rs`; la apariencia se persiste en `settings.json` v
 - `plugins/wireshark/`: plugin de referencia (`plugin.json` + `run`).
 - `tests/common/mod.rs`: helpers compartidos de las pruebas E2E (servidor real
   con `NETLAB_HOME` temporal, puerto libre, HTTP crudo y token de sesión).
-- `tests/{auth,topology,vms,uplink,plugins,mcp,resources}.rs`: pruebas de
+- `tests/{auth,topology,vms,uplink,plugins,mcp,resources,realistic}.rs`: pruebas de
   integración por dominio; cada una es una crate independiente que declara
   `mod common;`.
 - `install.sh`: instalador/desinstalador (binario o servicio systemd).
@@ -132,7 +133,9 @@ Cada VM arranca con:
 1. `POST /api/labs {name}` → `LabManager` genera un id alfanumérico.
 2. Crea `<home>/labs/<id>/{vms,}`.
 3. Lanza el binario con `supervisor --lab <id> --socket ... --dir ...`
-   dentro de `unshare -Urnm`.
+   dentro de `unshare -Urnm`. Si el arranque falla o expira, se mata y espera al
+   hijo, se limpia el socket y la carpeta vacía del laboratorio, y se muestra
+   un error en español con la causa probable y el final del log.
 4. El supervisor remonta `sysfs` en un mount namespace privado, levanta `lo`,
    crea el bridge `lab0` y abre `control.sock` y `shell.sock`.
 5. El laboratorio se autoguarda en `lab.json`.
@@ -201,7 +204,8 @@ El estado vive en `<home>` (por defecto `~/.netlab-workstation` en desarrollo,
 ├── recursos/                # biblioteca local de recursos (sandbox de rutas)
 │   ├── isos/                # directorio de ISOs por defecto
 │   ├── discos/              # imágenes qcow2/img
-│   └── topologias/          # topologías JSON exportadas
+│   ├── topologias/          # topologías JSON exportadas
+│   └── presupuestos/        # presupuestos BOM en CSV, JSON o Markdown
 ├── cache/wireshark-prefix/  # copia sin privilegios de wireshark/dumpcap
 ├── topology-snapshots/<lab>/<name>.json
 └── labs/<id>/
@@ -250,6 +254,7 @@ La guía operativa para agentes está en `AGENTS.md`; en resumen:
 | Hipervisor | QEMU directo con `-accel kvm:tcg`, un tap por NIC |
 | Frontend | Un único binario con frontend nativo egui/eframe; sin Node ni interfaz web |
 | Persistencia | Autoguardado `lab.json` v2 + restauración al arrancar |
+| Laboratorio realista | Plano 2D (escala, sala, paredes, EMI, rutas y costos) persistido en `LogicalConfig.realistic` con valores por defecto retrocompatibles |
 | Privilegios | Root solo en instalación y helper de uplink |
 | Auth | Loopback + token rotativo + CSRF + cabeceras de seguridad + idle-expiry |
 | Extensiones | Plugins locales con manifiesto; MCP por stdio sobre la API |

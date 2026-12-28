@@ -8,6 +8,12 @@ alcance salvo autorización explícita de uplink.
 - Backend **Rust + Axum** y **frontend nativo** de escritorio en Rust con
   egui/eframe (`gui`), única interfaz y consumidor de la API local.
 - VMs **QEMU/KVM** directas dentro del netns, sin libvirt ni Docker/Podman.
+- **Tres tipos de laboratorio** seleccionables al crear uno: **alto nivel** (equipos,
+  puertos y enlaces simples con router/switch/PC/servidor), **bajo nivel** (VMs QEMU,
+  bridges, veth, taps, VLAN y netns sin capa de equipos comerciales) y **realista**
+  (plano 2D a escala con paredes e interferencias, catálogo de cables, validación en
+  vivo y presupuesto editable). El tipo es retrocompatible: los laboratorios antiguos
+  se abren como alto nivel.
 - **Nodos lógicos** (equipo, router, switch e Internet) con **cableado puerto a puerto**
   por arrastre o clic origen→destino, router híbrido (VM con ISO propia o router ligero
   en netns Linux sin VM) y switch híbrido (bridge Linux o VM switch).
@@ -16,8 +22,13 @@ alcance salvo autorización explícita de uplink.
   servidor (`lab.json`, export/import e instantáneas de topología).
 - Terminal nativo con emulador VT/ANSI, consola serial por VM y pantalla VNC/RFB; subida
   de ISOs y backup/restauración de discos qcow2.
+- **Laboratorio realista**: catálogo comparativo de medios UTP/Fibra/DAC/Serial
+  (velocidad, distancia máxima, EMI, conectores y costos), plano 2D a escala con sala,
+  paredes/tabiques/puertas/bandejas, zonas de interferencia, equipos, rutas con puntos
+  de paso y holgura, alertas en vivo (distancia, pared, EMI, conector) y presupuesto
+  (BOM) con costos de equipos editables y exportación CSV/JSON/Markdown.
 - **Explorador de recursos** en la biblioteca única `<home>/recursos` (`isos/`,
-  `discos/`, `topologias/`): árbol de carpetas, navegación en migas, búsqueda y orden
+  `discos/`, `topologias/`, `presupuestos/`): árbol de carpetas, navegación en migas, búsqueda y orden
   en el ribbon contextual, cuadrícula responsive de tarjetas con icono grande, panel
   de detalles, nueva carpeta, renombrar, mover/copiar, eliminar con confirmación,
   subir/descargar, arrastrar y soltar archivos, exportar/importar topologías JSON como
@@ -117,20 +128,22 @@ NETLAB_HOME=/tmp/opencode/netlab-dev cargo run --release -- gui --connect-only -
 ```
 
 El frontend nativo cubre selección y alta de labs, topología lógica interactiva, vista
-«Bajo el capó», VMs y snapshots, red L2, terminales WebSocket con emulador VT/ANSI (lab,
-host con confirmación, routers y serial), pantalla VNC nativa, explorador de recursos
-para ISOs, discos y topologías, backup/descarga de discos, auditoría, plugins y
+«Bajo el capó», VMs y snapshots, red L2, plano 2D realista con catálogo de cables y
+presupuesto, terminales WebSocket con emulador VT/ANSI (lab, host con confirmación,
+routers y serial), pantalla VNC nativa, explorador de recursos para ISOs, discos,
+topologías y presupuestos, backup/descarga de discos, auditoría, plugins y
 ajustes/preflight. Al cerrar la ventana, el backend embebido se apaga de forma ordenada.
 
 El estado se guarda en `~/.netlab-workstation` (cámbialo con `--home` o
 `NETLAB_HOME`). Cada laboratorio se **autoguarda** en `<home>/labs/<id>/lab.json`
 (0600) tras cada cambio de topología (bridges, veth, VLAN, VMs, NICs, ISO, cloud-init,
-nodos lógicos, puertos, cables, configuración de routers y posiciones de ambas vistas):
-al arrancar el backend se restauran con su mismo id y nombre, la topología L2 y las VMs
+nodos lógicos, puertos, cables, configuración de routers, conectores declarados,
+posiciones de ambas vistas y plano realista): al arrancar el backend se restauran con su mismo id y nombre, la topología L2 y las VMs
 con sus discos existentes. Las VMs se restauran **detenidas** (aunque estuvieran
 arrancadas) y el uplink autorizado debe reautorizarse; los discos, ajustes, ISOs
 recordadas, instantáneas de topología y backups también quedan en disco, junto con la
-biblioteca de recursos en `<home>/recursos` (`isos/`, `discos/`, `topologias/`). Los `lab.json`
+biblioteca de recursos en `<home>/recursos` (`isos/`, `discos/`, `topologias/`,
+`presupuestos/`). Los `lab.json`
 de versión 1 (sin campo `logical`) se migran al arrancar sintetizando nodos y cables a
 partir de las VMs y los bridges existentes.
 
@@ -152,6 +165,8 @@ partir de las VMs y los bridges existentes.
    vista *Bajo el capó* para las primitivas reales del netns. En ambas se arrastran
    nodos, se hace zoom/paneo y se guarda la disposición en el servidor
    (`POST /api/labs/{id}/layout`); ⟲ restablece la disposición de la vista activa.
+   En un laboratorio **realista**, la vista Lógica se sustituye por el **plano 2D a
+   escala** (ver más abajo).
 7. **Red**: bridges, veth, VLAN 802.1Q y uplink autorizado L2/L3.
 8. **Recursos**: explorador clásico de la biblioteca local (`Ctrl+R`). Oculta los
    paneles laterales del laboratorio para ocupar todo el ancho, con árbol de carpetas a
@@ -208,21 +223,50 @@ El detalle de vistas y estructura interna del frontend nativo está en
 - La topología lógica sale en `GET /api/labs/{id}/state` (`logical`), se guarda en
   `lab.json`, se exporta/importa y entra en las instantáneas de topología.
 
+### Laboratorio realista: plano 2D, cables y presupuesto
+
+- **Catálogo comparativo** (`src/realistic.rs`): UTP Cat5e/Cat6/Cat6a, fibra multimodo
+  OM3/OM4, fibra monomodo OS2, DAC/Twinax y Serial/Consola, con velocidad máxima,
+  distancia máxima, resistencia EMI, ventajas/desventajas, conectores compatibles
+  (RJ45, SFP, SFP+, Serial) y coste por metro y por conector. Se consulta desde
+  *Catálogo de cables* en la vista realista o en el inspector de un cable.
+- **Plano 2D**: la vista dibuja la sala a escala configurable (`scale_m_per_cell`,
+  `room_width_m`, `room_height_m`), con paredes/tabiques (bloquean cables), puertas y
+  bandejas (paso permitido), zonas circulares de interferencia EMI, equipos
+  arrastrables y rutas con puntos de paso. *Editar plano…* ajusta escala, sala,
+  elementos constructivos, zonas EMI y costes de equipos.
+- **Longitud y validación en vivo**: la longitud real suma los tramos de la polilínea
+  entre equipos más la holgura vertical/de rack (`slack_m`). El plano avisa si se
+  supera la distancia máxima del medio, si la ruta cruza una pared/tabique, si pasa
+  junto a una fuente EMI en un medio no inmune y si un conector declarado en el puerto
+  (`LogicalPort.connector`) no es compatible con el medio. Los cables sin posición de
+  ambos extremos muestran un aviso.
+- **Persistencia retrocompatible**: `RealisticPlan` y `LogicalPort.connector` tienen
+  valores por defecto en `LogicalConfig` (`serde(default)`), por lo que `lab.json`,
+  exportaciones e instantáneas anteriores se abren sin migración y conservan el plano
+  y los conectores declarados.
+- **Presupuesto (BOM)**: la pestaña **Presupuesto** del cajón inferior agrega metros,
+  número de cables y conectores por medio, costes de cables/conectores y costes de
+  equipos editables, con total general. *Exportar presupuesto…* escribe CSV
+  (separador `;`, coma decimal), JSON autodescriptivo (`format: netlab-budget`) o
+  Markdown en `<home>/recursos/presupuestos/` (valida extensión y sobrescritura).
+
 Detalle de red, nodos y persistencia: [`docs/06-supervisor-red.md`](docs/06-supervisor-red.md).
 
 ### ISOs, cloud-init y plantillas
 
-- La biblioteca única es `<home>/recursos` (`isos/`, `discos/`, `topologias/`); las
-  carpetas base no se renombran, mueven ni eliminan y todas las rutas se validan dentro
-  de esa raíz. El directorio de ISOs por defecto es `<home>/recursos/isos` y las
+- La biblioteca única es `<home>/recursos` (`isos/`, `discos/`, `topologias/`,
+  `presupuestos/`); las carpetas base no se renombran, mueven ni eliminan y todas las
+  rutas se validan dentro de esa raíz. El directorio de ISOs por defecto es `<home>/recursos/isos` y las
   `*.iso`/`*.qcow2` se listan en `GET /api/isos`; cada ISO usada se recuerda en
   `<home>/settings.json` (`recent_isos`).
 - El modal de VM permite elegir ISO o escribir una ruta absoluta. Los archivos se suben
   en streaming a la biblioteca (`POST /api/resources/upload`, `.iso`/`.img`/`.qcow2`/
-  `.json`, firma `QFI\xfb` en qcow2, sin sobrescribir salvo `overwrite=true`); si la
-  carpeta actual no corresponde a la categoría del archivo, se guarda automáticamente
-  en la raíz de su categoría (`isos/`, `discos/` o `topologias/`). Desde *Recursos*
-  pueden descargarse, abrirse en el gestor del sistema o usarse en VMs.
+  `.json`/`.csv`/`.md`, firma `QFI\xfb` en qcow2, sin sobrescribir salvo
+  `overwrite=true`); si la carpeta actual no corresponde a la categoría del archivo,
+  se guarda automáticamente en la raíz de su categoría (`isos/`, `discos/`,
+  `topologias/` o `presupuestos/`). Desde *Recursos* pueden descargarse, abrirse en el
+  gestor del sistema o usarse en VMs.
 - Las topologías se exportan a `topologias/<nombre>.json` e importan como laboratorio
   nuevo desde *Recursos*; el JSON también se puede descargar a una ruta local.
 - **Cloud-init estándar (Debian/Ubuntu)**: seed NoCloud `cidata` con `xorriso` y
@@ -414,10 +458,11 @@ bash -n install.sh plugins/wireshark/run
 - **Tests de integración** (`tests/`): `tests/common/mod.rs` concentra los helpers
   (`Server` con el binario real, `NETLAB_HOME` temporal, HTTP crudo y token de sesión) y
   cada dominio es una crate independiente: `auth.rs`, `topology.rs`, `vms.rs`,
-  `uplink.rs`, `plugins.rs`, `mcp.rs` y `resources.rs`. Cubren autenticación/CSRF/cabeceras, ciclo de
-  vida L2, autoguardado/restauración, topología lógica con routers, VM real con serial y
-  snapshots, subida de ISOs, biblioteca de recursos (sandbox, gestión, streaming,
-  export/import e instalación de discos), uplink sin autorización, plugins/Wireshark y MCP. Si faltan
+  `uplink.rs`, `plugins.rs`, `mcp.rs`, `resources.rs` y `realistic.rs`. Cubren
+  autenticación/CSRF/cabeceras, ciclo de vida L2, autoguardado/restauración, topología
+  lógica con routers, VM real con serial y snapshots, subida de ISOs, biblioteca de
+  recursos (sandbox, gestión, streaming, export/import e instalación de discos), plano
+  realista/conectores/presupuesto, uplink sin autorización, plugins/Wireshark y MCP. Si faltan
   `unshare -Urnm`, QEMU/KVM o requisitos del plugin Wireshark, los casos afectados se
   omiten o avisan. `NETLAB_TEST_ISO=/ruta/iso` verifica el arranque por consola serial.
 - **Frontend nativo**: es la única interfaz y el foco de mantenimiento; sus mejoras y
@@ -484,14 +529,15 @@ src/
     mod.rs       # protocolo, sesión, errores y helpers de herramientas
     tools/       # catálogo y despacho por dominio (labs, l2, vms, logical, plugins, system)
   client.rs      # cliente HTTP local con token, subida/descarga y API de recursos (MCP y frontend nativo)
-  resources.rs   # biblioteca local <home>/recursos sandboxed (listado, árbol, gestión y JSON)
+  resources.rs   # biblioteca local <home>/recursos sandboxed (listado, árbol, gestión, JSON y texto)
+  realistic.rs   # catálogo de cables, geometría/validación del plano 2D, BOM y exportadores
   validate.rs    # validadores compartidos de ids, nombres y rutas
   native/        # frontend nativo egui/eframe (subcomando gui)
     mod.rs       # arranque del backend embebido o conexión a un serve existente
     api.rs       # reexportación fina del cliente HTTP compartido
-    app/         # estado, tareas, actualización, formato y bucle eframe
-    views/       # una vista por archivo (hood, máquinas, red, terminal, auditoría, plugins, recursos, ajustes)
-    dialogs/     # diálogos por familia y helpers puros de formularios
+    app/         # estado, tareas, actualización, formato, terminología y bucle eframe
+    views/       # una vista por archivo (hood, máquinas, red, terminal, auditoría, plugins, recursos, realista, ajustes)
+    dialogs/     # diálogos por familia (incl. catálogo/plano/ruta/presupuesto realistas) y helpers puros
     topology.rs  # vista de topología lógica interactiva
     terminal.rs  # terminal WebSocket del cliente nativo
     term_emu.rs  # emulador VT/ANSI mínimo (colores, cursor, pantalla alternativa)
@@ -522,7 +568,7 @@ plugins/
   wireshark/     # plugin de prueba: plugin.json + run (tcpdump en el netns → Wireshark)
 tests/
   common/mod.rs  # helpers compartidos de integración (Server, HTTP crudo, token)
-  auth.rs, topology.rs, vms.rs, uplink.rs, plugins.rs, mcp.rs, resources.rs  # E2E por dominio
+  auth.rs, topology.rs, vms.rs, uplink.rs, plugins.rs, mcp.rs, resources.rs, realistic.rs  # E2E por dominio
 docs/            # documentación por subsistema (ver índice arriba)
 install.sh       # usuario netlab + systemd + sudoers del helper de uplink + plugins
 .editorconfig    # estilo de indentación/finales de línea por tipo de archivo

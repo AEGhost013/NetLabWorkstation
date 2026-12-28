@@ -103,7 +103,18 @@ where
     let app = router(Arc::clone(&state));
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let listener = tokio::net::TcpListener::bind(addr).await.map_err(|err| {
+        if err.kind() == std::io::ErrorKind::AddrInUse {
+            anyhow::anyhow!(
+                "el puerto {port} ya está ocupado en 127.0.0.1; cierra el proceso que lo usa \
+                 o arranca con otro --port"
+            )
+        } else if err.kind() == std::io::ErrorKind::PermissionDenied {
+            anyhow::anyhow!("sin permisos para escuchar en 127.0.0.1:{port}: {err}")
+        } else {
+            anyhow::anyhow!("no se pudo abrir el puerto 127.0.0.1:{port}: {err}")
+        }
+    })?;
     println!();
     println!("  NetLab Workstation: API local en http://{addr}");
     println!("  Aislamiento: cada laboratorio vive en su propio netns");
@@ -142,6 +153,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/resources/download", get(download_resource))
         .route("/api/resources/upload", resource_upload_route)
         .route("/api/resources/export-lab", post(export_lab_resource))
+        .route("/api/resources/export-bom", post(export_bom_resource))
         .route(
             "/api/resources/import-topology",
             post(import_topology_resource),
@@ -185,6 +197,11 @@ fn router(state: Arc<AppState>) -> Router {
             delete_route(disconnect_cable),
         )
         .route("/api/labs/{id}/layout", post(set_layout))
+        .route("/api/labs/{id}/realistic/plan", post(set_realistic_plan))
+        .route(
+            "/api/labs/{id}/nodes/{node}/ports/{port}/connector",
+            post(set_port_connector),
+        )
         .route(
             "/api/labs/{id}/interfaces/{iface}/master",
             post(set_interface_master),
@@ -866,6 +883,75 @@ async fn export_lab_resource(
 }
 
 #[derive(Deserialize)]
+struct ResourceExportBomBody {
+    lab_id: String,
+    path: String,
+    format: String,
+    #[serde(default)]
+    overwrite: bool,
+}
+
+/// Exporta el presupuesto (BOM) del laboratorio realista a la biblioteca.
+///
+/// Acepta `csv`, `json`, `md` o `markdown`; la extensión del destino debe
+/// coincidir con el formato para evitar archivos con contenido engañoso.
+async fn export_bom_resource(
+    State(app): State<Arc<AppState>>,
+    Json(body): Json<ResourceExportBomBody>,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    require_id(&body.lab_id)?;
+    let format = body.format.trim().to_ascii_lowercase();
+    let normalized = match format.as_str() {
+        "csv" => "csv",
+        "json" => "json",
+        "md" | "markdown" => "md",
+        other => {
+            return Err(anyhow::anyhow!(
+                "formato de presupuesto inválido «{other}»; usa csv, json o markdown"
+            )
+            .into())
+        }
+    };
+    let lower_path = body.path.trim().to_ascii_lowercase();
+    if !lower_path.ends_with(&format!(".{normalized}")) {
+        return Err(anyhow::anyhow!(
+            "para el formato {normalized} la ruta debe terminar en .{normalized}"
+        )
+        .into());
+    }
+    let state = app.manager.state(&body.lab_id).await?;
+    let lab_name = app
+        .manager
+        .lab_name(&body.lab_id)
+        .await
+        .unwrap_or_else(|| body.lab_id.clone());
+    let bom = crate::realistic::calculate_bom(&state.logical);
+    let lib = app.manager.resources();
+    let path = body.path.clone();
+    let overwrite = body.overwrite;
+    let entry = resource_blocking(move || match normalized {
+        "csv" => lib.write_text(
+            &path,
+            &crate::realistic::budget_csv(&lab_name, &bom),
+            overwrite,
+        ),
+        "md" => lib.write_text(
+            &path,
+            &crate::realistic::budget_markdown(&lab_name, &bom),
+            overwrite,
+        ),
+        _ => lib.write_json(
+            &path,
+            &crate::realistic::budget_json(&lab_name, &bom),
+            overwrite,
+        ),
+    })
+    .await?;
+    Ok(Json(serde_json::to_value(entry)?))
+}
+
+#[derive(Deserialize)]
 struct ResourceImportBody {
     path: String,
     name: Option<String>,
@@ -891,6 +977,14 @@ async fn import_topology_resource(
         .map_err(|e| anyhow::anyhow!("leyendo topología: {e}"))?;
     let value: Value =
         serde_json::from_slice(&bytes).map_err(|e| anyhow::anyhow!("JSON inválido: {e}"))?;
+    let lab_type = match value.get("lab_type").and_then(Value::as_str) {
+        Some(raw) => LabType::parse(raw).ok_or_else(|| {
+            anyhow::anyhow!(
+                "tipo de laboratorio inválido en la topología «{raw}»; usa high_level, low_level o realistic"
+            )
+        })?,
+        None => LabType::HighLevel,
+    };
     let config_value = value.get("config").cloned().unwrap_or(value);
     let config: LabConfig = serde_json::from_value(config_value)
         .map_err(|e| anyhow::anyhow!("topología inválida: {e}"))?;
@@ -903,7 +997,10 @@ async fn import_topology_resource(
                 .map(str::to_string)
         })
         .unwrap_or_else(|| "Laboratorio importado".to_string());
-    let (summary, warnings) = app.manager.create_from_config(name.trim(), &config).await?;
+    let (summary, warnings) = app
+        .manager
+        .create_from_config_with_type(name.trim(), &config, lab_type)
+        .await?;
     Ok(Json(json!({
         "lab": summary,
         "warnings": warnings,
@@ -1154,6 +1251,23 @@ async fn list_labs(State(app): State<Arc<AppState>>) -> Json<Vec<LabSummary>> {
 #[derive(Deserialize)]
 struct CreateLabBody {
     name: String,
+    /// Tipo de laboratorio (`high_level`, `low_level` o `realistic`); si falta,
+    /// se usa `high_level` para conservar el contrato anterior.
+    #[serde(default)]
+    lab_type: Option<String>,
+}
+
+/// Convierte el campo opcional `lab_type` de la API en un [`LabType`] validado.
+fn parse_lab_type_field(raw: Option<&str>) -> ApiResult<LabType> {
+    match raw {
+        None => Ok(LabType::HighLevel),
+        Some(value) => LabType::parse(value).ok_or_else(|| {
+            anyhow::anyhow!(
+                "tipo de laboratorio inválido «{value}»; usa high_level, low_level o realistic"
+            )
+            .into()
+        }),
+    }
 }
 
 async fn create_lab(
@@ -1161,7 +1275,10 @@ async fn create_lab(
     Json(body): Json<CreateLabBody>,
 ) -> ApiResult<Json<LabSummary>> {
     app.auth.touch();
-    Ok(Json(app.manager.create(&body.name).await?))
+    let lab_type = parse_lab_type_field(body.lab_type.as_deref())?;
+    Ok(Json(
+        app.manager.create_with_type(&body.name, lab_type).await?,
+    ))
 }
 
 async fn delete_lab(
@@ -1210,6 +1327,8 @@ async fn export_lab(
 #[derive(Deserialize)]
 struct ImportBody {
     name: Option<String>,
+    #[serde(default)]
+    lab_type: Option<String>,
     config: LabConfig,
 }
 
@@ -1222,7 +1341,11 @@ async fn import_lab(
         .name
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "Laboratorio importado".to_string());
-    let (summary, warnings) = app.manager.create_from_config(&name, &body.config).await?;
+    let lab_type = parse_lab_type_field(body.lab_type.as_deref())?;
+    let (summary, warnings) = app
+        .manager
+        .create_from_config_with_type(&name, &body.config, lab_type)
+        .await?;
     Ok(Json(json!({
         "lab": summary,
         "warnings": warnings,
@@ -1517,6 +1640,58 @@ async fn set_layout(
             Request::SetPositions {
                 view: body.view,
                 positions: body.positions,
+            },
+            Duration::from_secs(10),
+        )
+        .await?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+struct RealisticPlanBody {
+    plan: RealisticPlan,
+}
+
+/// Persiste el plano físico 2D del laboratorio realista (escala, paredes,
+/// rutas, conectores y costos) tras validarlo en el supervisor.
+async fn set_realistic_plan(
+    State(app): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<RealisticPlanBody>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(
+            &id,
+            Request::SetRealisticPlan { plan: body.plan },
+            Duration::from_secs(10),
+        )
+        .await?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+struct PortConnectorBody {
+    #[serde(default)]
+    connector: Option<ConnectorKind>,
+}
+
+/// Declara el conector físico de un puerto lógico (`null` lo deja sin declarar).
+async fn set_port_connector(
+    State(app): State<Arc<AppState>>,
+    Path((id, node, port)): Path<(String, String, String)>,
+    Json(body): Json<PortConnectorBody>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(
+            &id,
+            Request::SetPortConnector {
+                node,
+                port,
+                connector: body.connector,
             },
             Duration::from_secs(10),
         )

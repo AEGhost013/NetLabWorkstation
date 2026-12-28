@@ -321,6 +321,17 @@ fn dispatch(s: &mut Sup, req: Request) -> (String, Result<Value>, bool) {
         Request::SetPositions { view, positions } => {
             ("layout".into(), s.set_positions(&view, positions), false)
         }
+        Request::SetRealisticPlan { plan } => {
+            ("realistic-plan".into(), s.set_realistic_plan(plan), false)
+        }
+        Request::SetPortConnector {
+            node,
+            port,
+            connector,
+        } => {
+            let action = format!("port-connector:{node}:{port}");
+            (action, s.set_port_connector(&node, &port, connector), false)
+        }
         Request::ConfigureRouter {
             name,
             config,
@@ -536,6 +547,7 @@ impl Sup {
         }
         let state = LabState {
             lab_id: self.lab_id.clone(),
+            lab_type: LabType::HighLevel,
             interfaces,
             bridges,
             vms,

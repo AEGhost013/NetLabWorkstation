@@ -220,7 +220,11 @@ impl ApiClient {
             Ok(resp) => (resp.status(), resp),
             Err(ureq::Error::Status(code, resp)) => (code, resp),
             Err(ureq::Error::Transport(err)) => {
-                return Err(format!("no se pudo contactar con el backend: {err}"));
+                return Err(format!(
+                    "no se pudo contactar con el backend en {}: {err}. \
+                     Comprueba que el backend siga en marcha.",
+                    self.base
+                ));
             }
         };
         let text = resp.into_string().unwrap_or_default();
@@ -290,7 +294,8 @@ impl ApiClient {
                         }
                     }
                     return Err(format!(
-                        "sesión caducada o token inválido: {message}. Si el backend se reinició, pulsa Reconectar."
+                        "sesión caducada o token inválido: {message}. Si el backend se reinició, \
+                         cierra y vuelve a abrir la aplicación para recargar la sesión."
                     ));
                 }
                 Err(message)
@@ -327,7 +332,20 @@ impl ApiClient {
     }
 
     pub fn create_lab(&self, name: &str) -> Result<LabSummary, String> {
-        self.post("/api/labs", json!({ "name": name }))
+        self.create_lab_with_type(name, LabType::HighLevel)
+    }
+
+    /// Crea un laboratorio con el tipo indicado (`high_level`, `low_level` o
+    /// `realistic`).
+    pub fn create_lab_with_type(
+        &self,
+        name: &str,
+        lab_type: LabType,
+    ) -> Result<LabSummary, String> {
+        self.post(
+            "/api/labs",
+            json!({ "name": name, "lab_type": lab_type.key() }),
+        )
     }
 
     pub fn delete_lab(&self, id: &str) -> Result<Value, String> {
@@ -455,6 +473,26 @@ impl ApiClient {
             None => json!({ "path": path }),
         };
         self.post("/api/resources/import-topology", body)
+    }
+
+    /// Exporta el presupuesto (BOM) del laboratorio a la biblioteca en
+    /// formato `csv`, `json` o `markdown`/`md`.
+    pub fn resource_export_bom(
+        &self,
+        lab_id: &str,
+        path: &str,
+        format: &str,
+        overwrite: bool,
+    ) -> Result<ResourceEntry, String> {
+        self.post(
+            "/api/resources/export-bom",
+            json!({
+                "lab_id": lab_id,
+                "path": path,
+                "format": format,
+                "overwrite": overwrite,
+            }),
+        )
     }
 
     /// Instala una imagen qcow2 de la biblioteca como disco de una VM detenida.
@@ -780,6 +818,37 @@ impl ApiClient {
         )
     }
 
+    /// Reemplaza el plano físico 2D del laboratorio realista.
+    pub fn set_realistic_plan(
+        &self,
+        lab: &str,
+        plan: &RealisticPlan,
+    ) -> Result<RealisticPlan, String> {
+        self.post(
+            &format!("/api/labs/{}/realistic/plan", enc(lab)),
+            json!({ "plan": plan }),
+        )
+    }
+
+    /// Asigna o limpia el conector físico de un puerto lógico.
+    pub fn set_port_connector(
+        &self,
+        lab: &str,
+        node: &str,
+        port: &str,
+        connector: Option<ConnectorKind>,
+    ) -> Result<Value, String> {
+        self.post_ok(
+            &format!(
+                "/api/labs/{}/nodes/{}/ports/{}/connector",
+                enc(lab),
+                enc(node),
+                enc(port)
+            ),
+            json!({ "connector": connector }),
+        )
+    }
+
     /// Restaura el disco qcow2 de una VM detenida subiendo un archivo local
     /// (`PUT /api/labs/{id}/vms/{name}/disk`).
     pub fn upload_disk_file(&self, lab: &str, vm: &str, source: &Path) -> Result<Value, String> {
@@ -821,7 +890,10 @@ impl ApiClient {
                         .unwrap_or_else(|| format!("HTTP {status}"));
                     Attempt::Failed(msg)
                 }
-                Err(ureq::Error::Transport(err)) => Attempt::Failed(format!("{what}: {err}")),
+                Err(ureq::Error::Transport(err)) => Attempt::Failed(format!(
+                    "{what}: no se pudo contactar con el backend en {}: {err}",
+                    self.base
+                )),
             }
         };
         let token = self.ensure_token()?;

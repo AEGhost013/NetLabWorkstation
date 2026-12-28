@@ -17,21 +17,35 @@ netlab-workstation gui --connect-only --port 8787
   puerto libre salvo que se use `--connect-only`, que falla con un error claro.
 - Si no, y no se indica `--connect-only`, arranca `LabManager`/`Auth` y un servidor Axum
   embebido con `server::run_until`, espera a que responda y abre la ventana. Al cerrarla
-  apaga el servidor ordenadamente y llama a `shutdown_all`.
+  apaga el servidor ordenadamente y llama a `shutdown_all`; si el backend no llega a
+  estar listo o el puerto está ocupado, también se apaga y se limpia sin dejar procesos
+  ni laboratorios restaurados a medias, mostrando un error en español.
 - La sesión se renueva al recibir 401 releyendo el archivo de token y reintentando una
   vez (rotación por inactividad).
+- **Pantalla de carga**: la ventana se abre de inmediato con el tema/acento leído de
+  `settings.json` y un hilo de arranque propio (`boot.rs`) ejecuta los pasos reales:
+  preflight del entorno, conexión a un `serve` existente o inicio del backend embebido,
+  autenticación del token y carga inicial de laboratorios. Cada paso muestra su estado
+  y detalle; al terminar hay un fundido breve hacia la interfaz. Si un paso falla o
+  expira (preflight obligatorio, backend que no responde, token inválido, etc.) la
+  misma pantalla muestra el motivo y los botones **Reintentar**, **Ver diagnóstico
+  preflight** y **Cerrar**, sin dejar el spinner indefinido.
 
 ### Estructura
 
 - `api.rs`: reexportación fina de `crate::client`; helpers tipados bloqueantes para
   labs, VMs, snapshots, red, nodos/cables, router, layout, plugins, ajustes, preflight,
   export/import y `ws_url`.
+- `boot.rs`: tipos de la pantalla de carga (`BootUi`, pasos y eventos) y el hilo de
+  arranque que mantiene el backend embebido hasta el cierre ordenado.
 - `app/`:
   - `mod.rs`: reexporta los tipos y helpers de estado, formato y tema.
   - `state.rs`: `NativeApp`, `View` (Inicio, documentos, Recursos y destinos temporales),
-    pestañas de ribbon/cajón, visibilidad de paneles, `Msg`, formularios, confirmaciones,
-    sesión de terminal del cajón, ventanas abiertas de consola serial/VNC y preferencias
-    de ventana; canal `mpsc` para resultados de tareas en hilos.
+    pestañas de ribbon/cajón (incluida **Presupuesto**), visibilidad de paneles, `Msg`,
+    formularios (incluidos el editor del plano realista, la ruta de cable y la
+    exportación del presupuesto), confirmaciones, sesión de terminal del cajón,
+    ventanas abiertas de consola serial/VNC y preferencias de ventana; canal `mpsc`
+    para resultados de tareas en hilos.
   - `tasks.rs`: lanzamiento de tareas en segundo plano y polling del estado cada 2 s,
     labs cada 5 s, jobs de plugins cada 1,2 s en la vista Plugins, refresco de
     listado/árbol de la biblioteca de recursos y acciones masivas sobre VMs con las
@@ -40,6 +54,19 @@ netlab-workstation gui --connect-only --port 8787
     confirmaciones y ejecución de acciones destructivas.
   - `format.rs`: etiquetas de estado/tipo/backend, tamaños, rutas, horas y recorte de
     etiquetas largas.
+  - `terminology.rs`: tarjetas del selector de tipo de laboratorio
+    (`high_level`, `low_level`, `realistic`), etiquetas y capacidades por tipo
+    (`LabCapabilities`: equipos comerciales, primitivas Linux y herramientas
+    realistas de plano 2D/cables/costos) usadas por bienvenida,
+    explorador, inspector, ribón, lienzo y diálogos.
+  - `help.rs`: ayuda contextual y modo «¿Qué es esto?». Mantiene en memoria temporal
+    de egui el aviso de hover, el estado del modo y el popup pendiente; registra
+    descripciones breves y explicaciones detalladas para botones/paneles, intercepta
+    clics en modo ayuda (incluido el lienzo) y construye el botón `(i)` de las fichas
+    de cable.
+  - `manual.rs`: manual de usuario integrado en el binario con `include_str!` de
+    `README.md` y los documentos de `docs/`, índice lateral filtrable y visor Markdown
+    ligero (títulos, listas, tablas, citas, separadores, código y formato inline).
   - `files.rs`: botones «Examinar…» con las ventanas nativas del sistema (`rfd`,
     backend XDG Portal) para cargar archivos existentes o elegir destino de guardado,
     con filtros por extensión y punto de partida derivado de la ruta escrita.
@@ -67,7 +94,19 @@ netlab-workstation gui --connect-only --port 8787
     temporales Ajustes/Plugins muestran solo su pestaña y «Volver al espacio de trabajo»).
   - `welcome.rs`, `explorer.rs`, `inspector.rs`, `bottom_drawer.rs` y `status_bar.rs`:
     módulos de presentación de cada zona de la shell; Inicio consume la lista real y el
-    preflight, y el Workspace solo inventaría el laboratorio seleccionado.
+    preflight, y el Workspace solo inventaría el laboratorio seleccionado. Las tarjetas
+    de Inicio y la barra de estado muestran una insignia con el tipo del laboratorio y
+    adaptan el inventario y los títulos («Equipos»/«Puertos»/«Enlaces» en alto nivel;
+    «Recursos Linux»/«Interfaces»/«Veth y enlaces» y VMs QEMU, bridges, netns en bajo
+    nivel). El resumen del inspector (sin nodo seleccionado) muestra el nombre y la
+    insignia del modo y cambia según la pestaña central activa: en Topología/Inicio
+    ofrece tres mini-bloques (VMs, bridges e interfaces) con listas planas de ancho
+    completo para equipos (LED de estado, icono, nombre y tipo/subtipo) y enlaces
+    (icono, `Nodo:puerto <-> Nodo:puerto` y estado `UP`/`OFF` o aviso vacío); en
+    Máquinas muestra VMs activas, vCPUs totales y RAM asignada con tarjetas por VM
+    (estado, RAM, vCPU y disco qcow2); en Red resume bridges activos, interfaces UP y
+    tráfico total, con RX/TX por interfaz. La selección directa de un nodo o cable
+    mantiene el inspector del elemento.
 - `topology.rs`: lienzo lógico interactivo con `egui::Painter` (nodos, puertos, cables,
   zoom con rueda, paneo con botón central), arrastre de nodos con persistencia vía
   `POST /layout` (`view: "logical"`), clic en dos puertos para cablear y cables curvos
@@ -84,7 +123,12 @@ netlab-workstation gui --connect-only --port 8787
   esas mismas acciones con confirmación. El verde `#22c55e` se reserva a VMs/nodos en
   ejecución y enlaces activos; sin color personalizado los tipos usan acentos neutros y
   las VMs detenidas se atenúan con `OFF`; el lienzo y el explorador izquierdo reflejan
-  el icono y el color elegidos.
+  el icono y el color elegidos. La terminología del lienzo, leyenda, menús y vacíos se
+  adapta al tipo de laboratorio; en alto nivel «Bajo el capó» queda como inspección
+  técnica secundaria en Diagnóstico y el cajón. En un laboratorio realista,
+  `view_topology` delega en el plano 2D de `views/realistic.rs`; el inspector del
+  cable muestra su ficha y alertas, y el inspector de nodo incluye un selector de
+  conector físico por puerto (`set_port_connector`).
 - `views/`: un archivo por vista — `hood.rs` (vista «Bajo el capó»: bridges, VMs, taps,
   veth/VLAN, disposición automática o `hood_positions` con arrastre, zoom/paneo, guardado
   `POST /layout` `view: "hood"`, inspector con acciones de VM, NIC, master L2, backup de
@@ -101,17 +145,25 @@ netlab-workstation gui --connect-only --port 8787
   tarjetas, panel de detalles/acciones y ribbon contextual con navegación, filtrado y
   acciones), `settings.rs` (preflight y datos de ajustes) y `views/mod.rs`
   (helper de estado de carga compartido).
-- `dialogs/`: `lab.rs` (alta de laboratorio), `vm.rs` (VM, instantáneas, ISO y
-  carpetas compartidas virtio-9p; el alta de VM y el diálogo «Carpetas compartidas…»
+- `dialogs/`: `lab.rs` (alta de laboratorio con selector en tarjetas de los tres tipos,
+  explicando diferencias y terminología antes de crear), `vm.rs` (VM, instantáneas, ISO y
+  carpetas compartidas virtio-9p; los formularios validan en tiempo real con
+  `crate::validate` y muestran el motivo concreto (nombres de lab/VM/nodo/instantánea);
+  los toasts de error permanecen más tiempo que los informativos; el alta de VM y el diálogo «Carpetas compartidas…»
   comparten un editor con nombre, ruta del host o desplegable de la biblioteca,
   casilla «Solo lectura» y el comando `mount -t 9p` listo para copiar; los
   campos de ISO e imagen qcow2, la edición de ISO y la subida/descarga de discos en
   `views/machines.rs` usan el selector nativo «Examinar…» o de carpetas),
-  `node.rs` (nodo lógico y router netns), `network.rs` (uplink y primitivas L2),
+  `node.rs` (nodo lógico y router netns; en bajo nivel los tipos y subtipos se
+  presentan como VM QEMU, bridge Linux, router netns y uplink, sin capa comercial),
+  `network.rs` (uplink y primitivas L2),
   `topology.rs` (instantáneas de topología: guardar y restaurar como lab nuevo),
   `resources.rs` (nueva carpeta, renombrar, mover/copiar, subir con selector nativo de
   archivo, descargar con selector nativo de guardado, exportar lab, importar topología,
   asignar ISO/instalar disco en VM y abrir en gestor del sistema),
+  `realistic.rs` (catálogo comparativo de cables, editor de escala/sala/paredes/EMI/
+  costos del plano, editor de medio/ruta/holgura de un cable y exportación del
+  presupuesto CSV/JSON/Markdown a la biblioteca),
   `confirm.rs` (`egui::Modal` de confirmación de acciones destructivas), helpers comunes
   en `mod.rs` (`Escape` uniforme y pie de acciones primario/secundario) y `forms.rs`
   (builders puros de `VmSpec`/`NodeCreateRequest` con tests unitarios).
@@ -162,8 +214,8 @@ netlab-workstation gui --connect-only --port 8787
     veth/VLAN); loopback no ofrece acciones destructivas.
   - **Recursos**: tarjetas y nodos del árbol (abrir carpeta, descargar, acciones de
     ISO/disco/topología, abrir en el gestor, renombrar con `F2`, mover/copiar y eliminar
-    con confirmación); las carpetas base `isos/`, `discos/` y `topologias/` quedan
-    protegidas y el menú solo informa de ello.
+    con confirmación); las carpetas base `isos/`, `discos/`, `topologias/` y
+    `presupuestos/` quedan protegidas y el menú solo informa de ello.
 - **Atajos globales** (`SHORTCUTS` en `app/shell.rs`, única fuente para el manejador y
   el diálogo «Atajos de teclado»): `Ctrl+H` Inicio, `Ctrl+N` nuevo laboratorio,
   `Ctrl+B`/`Ctrl+I`/`Ctrl+J` explorador/inspector/cajón, `Ctrl+F1` ribbon, `Ctrl+,`
@@ -171,7 +223,8 @@ netlab-workstation gui --connect-only --port 8787
   `Ctrl+RePág`/`Ctrl+AvPág` documento anterior/siguiente, `Ctrl+1..5` documento directo,
   `F5`/`Shift+F5` iniciar/detener todas las VMs, `Ctrl++`/`Ctrl+-`/`Ctrl+0` zoom del
   lienzo activo, `Supr` eliminar la selección con confirmación, `F2` renombrar recurso,
-  `Ctrl+Mayús+T` siguiente tema y `Esc` cancelar cableado, cerrar un menú/diálogo o
+  `Ctrl+Mayús+T` siguiente tema, `Shift+F1` activar/desactivar el modo «¿Qué es esto?»
+  y `Esc` cancelar cableado, salir del modo ayuda, cerrar un menú/diálogo o
   deseleccionar. Los atajos no se disparan mientras se escribe en un campo, terminal o
   hay un diálogo/menú abierto.
 
@@ -204,9 +257,10 @@ netlab-workstation gui --connect-only --port 8787
 
 #### Explorador de recursos (`views/resources.rs` y `dialogs/resources.rs`)
 
-- Biblioteca única `<home>/recursos` con tres carpetas base protegidas:
-  `isos/`, `discos/` y `topologias/`. Todas las peticiones pasan por
-  `client.rs`; ninguna vista hace HTTP ni E/S bloqueante.
+- Biblioteca única `<home>/recursos` con cuatro carpetas base protegidas:
+  `isos/`, `discos/`, `topologias/` y `presupuestos/`. Todas las peticiones pasan por
+  `client.rs`; ninguna vista hace HTTP ni E/S bloqueante. Los archivos `.csv`, `.md` y
+  los `.json` dentro de `presupuestos/` se muestran como `Budget` («Presupuesto»).
 - Mientras la vista activa es **Recursos** (igual que en **Ajustes** y **Plugins**),
   la shell oculta los paneles laterales del laboratorio (explorador izquierdo e
   inspector derecho) para que el árbol de carpetas quede pegado al borde izquierdo y
@@ -264,14 +318,42 @@ netlab-workstation gui --connect-only --port 8787
   **Restablecer en cascada**. Las geometrías se ajustan al área de la app (modo flotante)
   o al monitor (modo nativo), se guardan por ventana y se aplican al reabrir; los cambios
   durante arrastre/redimensionado se persisten de forma atómica (tmp + rename) con espera
-  limitada y se vuelcan al cerrar ventanas o la aplicación. Un archivo ausente o dañado
-  vuelve a los valores por defecto sin romper el arranque.
+  limitada y se vuelcan al cerrar ventanas o la aplicación. La última geometría usada
+  tiene prioridad sobre una disposición guardada antigua, y recuperar el foco de una
+  ventana de consola mantiene el foco de teclado en su terminal. Un archivo ausente o
+  dañado vuelve a los valores por defecto sin romper el arranque.
 - **Aislamiento del cajón**: el cajón inferior (pestaña Terminal) solo muestra los shells
   del laboratorio, del host (con confirmación explícita) y de routers netns; ya no
   incrusta serial ni VNC. Al cambiar de laboratorio, retirar el lab actual o cerrar la
   app se cierran todas las ventanas y se envía `Close` a sus sesiones WebSocket.
 - Las plantillas, el ajuste al espacio, la persistencia y las claves de ventana tienen
   tests unitarios en `window_layout.rs` y `windows.rs`.
+
+#### Ayuda contextual, manual integrado y fichas de cables
+
+- **Ayuda contextual**: `NativeApp::status_hint` se limpia al inicio de cada frame y
+  recoge el aviso breve del control bajo el cursor; la barra de estado lo muestra junto
+  al icono `INFO`. Ribbon, cabecera, menús, explorador, inspector, controles del lienzo
+  (topología lógica y plano realista) y botones de catálogo registran su descripción.
+  La insignia del tipo de laboratorio en la barra de estado separa icono y etiqueta
+  usando un glifo Phosphor válido (sin el glifo roto `▯`).
+- **Modo «¿Qué es esto?» (`Shift+F1` o Ayuda → ¿Qué es esto?)**: cambia el cursor a
+  `Help`, muestra en la barra de estado el aviso «Modo ¿Qué es esto?: haz clic en un
+  botón o panel para ver su descripción (Esc para salir)», intercepta el siguiente clic
+  sobre un control o el lienzo sin ejecutar su acción, abre una `egui::Window` movible
+  con la explicación detallada y desactiva el modo. `Esc` sale del modo; los menús
+  contextuales y los botones deshabilitados no se interceptan.
+- **Manual de usuario** (Ayuda → Manual de usuario): ventana movible y redimensionable
+  con índice lateral filtrable y visor Markdown limpio; los documentos (`README.md`,
+  `docs/README.md`, `docs/01`–`12`, `plan-reorganizacion.md` y `roadmap.md`) se
+  incrustan en el binario con `include_str!`, sin dependencia adicional ni acceso a
+  disco en tiempo de ejecución.
+- **Fichas técnicas de cables**: botón `(i)` (`egui_phosphor::regular::INFO`) junto a
+  cada medio en el catálogo comparativo, en el selector de medio/ruta, en el inspector
+  del cable realista y en el inspector de cables de los laboratorios de alto/bajo nivel.
+  Abre una ventana con datos de velocidad, alcance, EMI y conector, y dos bloques
+  separados: **En el simulador** (`CableSpec::simulator`) y **En la vida real**
+  (`CableSpec::real_world`).
 
 #### Alcance y limitaciones
 

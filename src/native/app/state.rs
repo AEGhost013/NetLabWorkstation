@@ -1,7 +1,9 @@
 //! Estado local, tipos de mensajes y formularios del frontend nativo.
 
+use super::help::HelpPopup;
 use super::theme::ThemeDefinition;
 use crate::native::api::*;
+use crate::native::boot::{BootCommand, BootEvent, BootUi};
 use crate::native::window_layout::{WindowGeometry, WindowKind, WindowPrefs};
 use crate::protocol::*;
 use crate::resources::{ResourceListing, ResourceNode};
@@ -9,9 +11,9 @@ use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::native) enum View {
@@ -169,21 +171,25 @@ pub(in crate::native) enum DrawerTab {
     Terminal,
     Audit,
     Hood,
+    Budget,
 }
 
 impl DrawerTab {
-    pub(in crate::native) const ALL: [Self; 3] = [Self::Terminal, Self::Audit, Self::Hood];
+    pub(in crate::native) const ALL: [Self; 4] =
+        [Self::Terminal, Self::Audit, Self::Hood, Self::Budget];
 
     pub(in crate::native) fn label(self) -> &'static str {
         match self {
             Self::Terminal => "Terminal",
             Self::Audit => "Auditoría",
             Self::Hood => "Bajo el capó",
+            Self::Budget => "Presupuesto",
         }
     }
 }
 
 pub(in crate::native) enum Msg {
+    Boot(BootEvent),
     Labs(Result<Vec<LabSummary>, String>),
     LabCardSummary {
         lab_id: String,
@@ -387,6 +393,25 @@ pub(in crate::native) struct UplinkForm {
     pub(in crate::native) host_if: String,
 }
 
+/// Editor de la instalación física (medio, holgura y puntos de ruta) de un
+/// cable del laboratorio realista.
+#[derive(Clone)]
+pub(in crate::native) struct CableRouteForm {
+    pub(in crate::native) cable_id: String,
+    pub(in crate::native) cable_name: String,
+    pub(in crate::native) medium: CableMedium,
+    pub(in crate::native) slack_m: f64,
+    pub(in crate::native) waypoints: Vec<PlanPoint>,
+}
+
+/// Diálogo de exportación del presupuesto a la biblioteca de recursos.
+#[derive(Clone)]
+pub(in crate::native) struct BudgetExportDialog {
+    pub(in crate::native) path: String,
+    pub(in crate::native) format: String,
+    pub(in crate::native) overwrite: bool,
+}
+
 pub(in crate::native) enum ConfirmAction {
     DeleteLab {
         id: String,
@@ -507,6 +532,8 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) home: PathBuf,
     pub(in crate::native) tx: Sender<Msg>,
     pub(in crate::native) rx: Receiver<Msg>,
+    pub(in crate::native) boot: BootUi,
+    pub(in crate::native) boot_cmd: tokio::sync::mpsc::UnboundedSender<BootCommand>,
     pub(in crate::native) labs: Vec<LabSummary>,
     pub(in crate::native) lab_card_summaries: HashMap<String, (usize, usize)>,
     pub(in crate::native) lab_card_errors: HashMap<String, String>,
@@ -523,6 +550,19 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) ribbon_collapsed: bool,
     pub(in crate::native) show_shortcuts: bool,
     pub(in crate::native) show_about: bool,
+    // ayuda contextual, manual integrado y fichas de cables
+    pub(in crate::native) status_hint: Option<String>,
+    pub(in crate::native) help_mode: bool,
+    pub(in crate::native) help_popup: Option<HelpPopup>,
+    pub(in crate::native) show_manual: bool,
+    pub(in crate::native) manual_doc: usize,
+    pub(in crate::native) manual_filter: String,
+    pub(in crate::native) cable_info: Option<CableMedium>,
+    // laboratorio realista: catálogo, editor del plano, rutas y presupuesto
+    pub(in crate::native) show_cable_catalog: bool,
+    pub(in crate::native) realistic_plan_editor: Option<RealisticPlan>,
+    pub(in crate::native) cable_route_form: Option<CableRouteForm>,
+    pub(in crate::native) budget_export: Option<BudgetExportDialog>,
     pub(in crate::native) selected_node: Option<String>,
     pub(in crate::native) selected_cable: Option<String>,
     pub(in crate::native) topology_context: Option<TopologyContextTarget>,
@@ -533,10 +573,14 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) labs_inflight: bool,
     pub(in crate::native) state_inflight: bool,
     pub(in crate::native) jobs_inflight: bool,
+    pub(in crate::native) settings_inflight: bool,
+    pub(in crate::native) isos_inflight: bool,
+    pub(in crate::native) plugins_inflight: bool,
     pub(in crate::native) last_labs_poll: Instant,
     pub(in crate::native) last_state_poll: Instant,
     pub(in crate::native) last_jobs_poll: Instant,
     pub(in crate::native) last_plugins_poll: Instant,
+    pub(in crate::native) last_settings_poll: Instant,
     // topología
     pub(in crate::native) topo_zoom: f32,
     pub(in crate::native) topo_pan: egui::Vec2,
@@ -608,6 +652,7 @@ pub(in crate::native) struct NativeApp {
     // diálogos
     pub(in crate::native) show_new_lab: bool,
     pub(in crate::native) new_lab_name: String,
+    pub(in crate::native) new_lab_type: LabType,
     pub(in crate::native) show_vm_form: bool,
     pub(in crate::native) vm_form: VmForm,
     pub(in crate::native) vm_form_error: Option<String>,
@@ -642,16 +687,21 @@ impl NativeApp {
         cc: &eframe::CreationContext<'_>,
         client: ApiClient,
         home: PathBuf,
+        tx: Sender<Msg>,
+        rx: Receiver<Msg>,
+        boot_cmd: tokio::sync::mpsc::UnboundedSender<BootCommand>,
     ) -> Self {
         super::theme::install_fonts(&cc.egui_ctx);
         let (custom_themes, custom_theme_errors) = super::theme::load_custom_themes(&home);
-        let (tx, rx) = channel();
+        let local_settings = crate::settings::load(&home);
         let window_prefs = WindowPrefs::load(&home);
-        let mut app = Self {
+        Self {
             client,
             home,
             tx,
             rx,
+            boot: BootUi::new(),
+            boot_cmd,
             labs: Vec::new(),
             lab_card_summaries: HashMap::new(),
             lab_card_errors: HashMap::new(),
@@ -668,6 +718,17 @@ impl NativeApp {
             ribbon_collapsed: false,
             show_shortcuts: false,
             show_about: false,
+            status_hint: None,
+            help_mode: false,
+            help_popup: None,
+            show_manual: false,
+            manual_doc: 0,
+            manual_filter: String::new(),
+            cable_info: None,
+            show_cable_catalog: false,
+            realistic_plan_editor: None,
+            cable_route_form: None,
+            budget_export: None,
             selected_node: None,
             selected_cable: None,
             topology_context: None,
@@ -678,10 +739,16 @@ impl NativeApp {
             labs_inflight: false,
             state_inflight: false,
             jobs_inflight: false,
+            settings_inflight: false,
+            isos_inflight: false,
+            plugins_inflight: false,
             last_labs_poll: Instant::now(),
             last_state_poll: Instant::now(),
             last_jobs_poll: Instant::now(),
-            last_plugins_poll: Instant::now(),
+            last_plugins_poll: Instant::now()
+                .checked_sub(Duration::from_secs(10))
+                .unwrap_or_else(Instant::now),
+            last_settings_poll: Instant::now(),
             topo_zoom: 1.0,
             topo_pan: egui::Vec2::ZERO,
             drag_node: None,
@@ -692,8 +759,8 @@ impl NativeApp {
             hood_drag: None,
             hood_drag_moved: false,
             hood_selected: None,
-            theme_id: crate::settings::DEFAULT_THEME.to_string(),
-            theme_accent: crate::settings::DEFAULT_ACCENT.to_string(),
+            theme_id: local_settings.theme,
+            theme_accent: local_settings.accent,
             custom_themes,
             custom_theme_errors,
             applied_theme_key: None,
@@ -744,6 +811,7 @@ impl NativeApp {
             last_window_prefs_save: Instant::now(),
             show_new_lab: false,
             new_lab_name: String::new(),
+            new_lab_type: LabType::HighLevel,
             show_vm_form: false,
             vm_form: VmForm::new("lab0"),
             vm_form_error: None,
@@ -775,11 +843,7 @@ impl NativeApp {
             shared_edit_vm: None,
             shared_edit_folders: Vec::new(),
             confirm: None,
-        };
-        app.refresh_labs();
-        app.refresh_preflight();
-        app.refresh_settings();
-        app
+        }
     }
 }
 
@@ -842,7 +906,7 @@ mod tests {
         );
         assert_eq!(
             DrawerTab::ALL.map(DrawerTab::label),
-            ["Terminal", "Auditoría", "Bajo el capó"]
+            ["Terminal", "Auditoría", "Bajo el capó", "Presupuesto"]
         );
     }
 

@@ -67,10 +67,10 @@ Todas las que operan sobre un laboratorio reciben `lab_id`.
 |---|---|---|
 | `netlab_list_labs` | — | Lista labs con id, nombre y `alive` |
 | `netlab_get_lab` | `lab_id` | Estado completo (interfaces, bridges, VMs, auditoría) |
-| `netlab_create_lab` | `name` | Crea lab con netns y bridge `lab0` |
+| `netlab_create_lab` | `name`, `lab_type?` | Crea lab con netns y bridge `lab0`; `lab_type` = `high_level` (defecto), `low_level` o `realistic` |
 | `netlab_delete_lab` | `lab_id` | **Destructiva**: detiene y elimina lab, VMs, taps y supervisores |
 | `netlab_export_lab` | `lab_id` | Exporta `LabConfig` como JSON |
-| `netlab_import_lab` | `config`, `name?` | Crea lab nuevo desde `LabConfig` |
+| `netlab_import_lab` | `config`, `name?`, `lab_type?` | Crea lab nuevo desde `LabConfig` |
 
 ### Red L2
 

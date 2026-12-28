@@ -482,8 +482,7 @@ impl NativeApp {
                 true,
                 "Crear un laboratorio nuevo (Ctrl+N)",
             ) {
-                self.new_lab_name.clear();
-                self.show_new_lab = true;
+                self.open_new_lab_dialog();
             }
             if ribbon_button(
                 ui,
@@ -505,68 +504,86 @@ impl NativeApp {
                 self.open_resource_export_dialog();
             }
         });
+        let lab_type = self
+            .lab_state
+            .as_ref()
+            .map(|lab| lab.lab_type)
+            .unwrap_or_default();
+        let capabilities = lab_capabilities(lab_type);
         Self::ribbon_separator(ui);
-        Self::ribbon_group(ui, "Dispositivos y enlaces", |ui| {
-            ui.add_enabled_ui(self.lab_ready(), |ui| {
-                if ribbon_button(
-                    ui,
-                    egui_phosphor::regular::DESKTOP,
-                    "Nueva VM",
-                    true,
-                    "Crear una máquina virtual",
-                ) {
-                    self.open_vm_form();
-                }
-                if ribbon_button(
-                    ui,
-                    egui_phosphor::regular::SHARE_NETWORK,
-                    "Nuevo nodo",
-                    true,
-                    "Añadir un equipo, router, switch o Internet",
-                ) {
-                    self.open_node_form();
-                }
-                ui.vertical(|ui| {
-                    if ribbon_small(
+        Self::ribbon_group(
+            ui,
+            if capabilities.commercial_equipment {
+                "Equipos y enlaces"
+            } else {
+                "Primitivas y VMs"
+            },
+            |ui| {
+                ui.add_enabled_ui(self.lab_ready(), |ui| {
+                    if ribbon_button(
                         ui,
-                        egui_phosphor::regular::BRIDGE,
-                        "Bridge",
+                        egui_phosphor::regular::DESKTOP,
+                        "Nueva VM",
                         true,
-                        "Crear un bridge L2",
+                        "Crear una máquina virtual",
                     ) {
-                        self.bridge_name.clear();
-                        self.show_new_bridge = true;
+                        self.open_vm_form();
                     }
-                    if ribbon_small(
+                    if ribbon_button(
                         ui,
-                        egui_phosphor::regular::LINK_SIMPLE_HORIZONTAL,
-                        "veth",
+                        egui_phosphor::regular::SHARE_NETWORK,
+                        new_node_action(lab_type),
                         true,
-                        "Crear un enlace veth",
+                        if capabilities.commercial_equipment {
+                            "Añadir un equipo, router, switch o Internet"
+                        } else {
+                            "Añadir una VM QEMU, un bridge Linux o un router netns"
+                        },
                     ) {
-                        self.link_name.clear();
-                        self.link_peer.clear();
-                        self.show_new_link = true;
+                        self.open_node_form();
                     }
-                    if ribbon_small(
-                        ui,
-                        egui_phosphor::regular::TAG,
-                        "VLAN",
-                        true,
-                        "Crear una VLAN 802.1Q",
-                    ) {
-                        self.vlan_parent = self
-                            .lab_state
-                            .as_ref()
-                            .and_then(|lab| lab.interfaces.first())
-                            .map(|iface| iface.name.clone())
-                            .unwrap_or_default();
-                        self.vlan_id = 10;
-                        self.show_new_vlan = true;
-                    }
+                    ui.vertical(|ui| {
+                        if ribbon_small(
+                            ui,
+                            egui_phosphor::regular::BRIDGE,
+                            "Bridge",
+                            true,
+                            "Crear un bridge L2",
+                        ) {
+                            self.bridge_name.clear();
+                            self.show_new_bridge = true;
+                        }
+                        if ribbon_small(
+                            ui,
+                            egui_phosphor::regular::LINK_SIMPLE_HORIZONTAL,
+                            "veth",
+                            true,
+                            "Crear un enlace veth",
+                        ) {
+                            self.link_name.clear();
+                            self.link_peer.clear();
+                            self.show_new_link = true;
+                        }
+                        if ribbon_small(
+                            ui,
+                            egui_phosphor::regular::TAG,
+                            "VLAN",
+                            true,
+                            "Crear una VLAN 802.1Q",
+                        ) {
+                            self.vlan_parent = self
+                                .lab_state
+                                .as_ref()
+                                .and_then(|lab| lab.interfaces.first())
+                                .map(|iface| iface.name.clone())
+                                .unwrap_or_default();
+                            self.vlan_id = 10;
+                            self.show_new_vlan = true;
+                        }
+                    });
                 });
-            });
-        });
+            },
+        );
         Self::ribbon_separator(ui);
         Self::ribbon_group(ui, "Biblioteca", |ui| {
             if ribbon_button(
@@ -664,125 +681,161 @@ impl NativeApp {
     }
 
     fn ribbon_topology(&mut self, ui: &mut egui::Ui) {
-        Self::ribbon_group(ui, "Dispositivos y enlaces", |ui| {
-            ui.add_enabled_ui(self.lab_ready(), |ui| {
-                if ribbon_button(
-                    ui,
-                    egui_phosphor::regular::SHARE_NETWORK,
-                    "Nuevo nodo",
-                    true,
-                    "Añadir un nodo lógico a la topología",
-                ) {
-                    self.open_node_form();
-                }
-                if ribbon_button(
-                    ui,
-                    egui_phosphor::regular::BRIDGE,
-                    "Nuevo bridge",
-                    true,
-                    "Crear un bridge L2",
-                ) {
-                    self.bridge_name.clear();
-                    self.show_new_bridge = true;
-                }
-                if ribbon_button(
-                    ui,
-                    egui_phosphor::regular::LINK_SIMPLE_HORIZONTAL,
-                    "Nuevo veth",
-                    true,
-                    "Crear un enlace veth",
-                ) {
-                    self.link_name.clear();
-                    self.link_peer.clear();
-                    self.show_new_link = true;
-                }
-                if ribbon_button(
-                    ui,
-                    egui_phosphor::regular::TAG,
-                    "Nueva VLAN",
-                    true,
-                    "Crear una VLAN 802.1Q",
-                ) {
-                    self.vlan_parent = self
-                        .lab_state
-                        .as_ref()
-                        .and_then(|lab| lab.interfaces.first())
-                        .map(|iface| iface.name.clone())
-                        .unwrap_or_default();
-                    self.vlan_id = 10;
-                    self.show_new_vlan = true;
-                }
-            });
-        });
-        Self::ribbon_separator(ui);
-        Self::ribbon_group(ui, "Cableado y cámara", |ui| {
-            ui.add_enabled_ui(self.lab_ready(), |ui| {
-                if ribbon_button(
-                    ui,
-                    egui_phosphor::regular::LINK,
-                    "Conectar puerto",
-                    true,
-                    "Selecciona dos puertos en el lienzo para cablearlos",
-                ) {
-                    self.view = View::Topology;
-                    self.port_pick = None;
-                }
-                if ribbon_button(
-                    ui,
-                    egui_phosphor::regular::CROSSHAIR,
-                    "Centrar cámara",
-                    true,
-                    "Restablecer zoom y encuadre de la topología",
-                ) {
-                    self.topo_zoom = 1.0;
-                    self.topo_pan = egui::Vec2::ZERO;
-                    self.view = View::Topology;
-                }
-                ui.vertical(|ui| {
-                    if ribbon_small(
+        let lab_type = self
+            .lab_state
+            .as_ref()
+            .map(|lab| lab.lab_type)
+            .unwrap_or_default();
+        let capabilities = lab_capabilities(lab_type);
+        Self::ribbon_group(
+            ui,
+            if capabilities.commercial_equipment {
+                "Equipos y enlaces"
+            } else {
+                "Primitivas y enlaces"
+            },
+            |ui| {
+                ui.add_enabled_ui(self.lab_ready(), |ui| {
+                    if ribbon_button(
                         ui,
-                        egui_phosphor::regular::MAGNIFYING_GLASS_PLUS,
-                        "Acercar",
+                        egui_phosphor::regular::SHARE_NETWORK,
+                        new_node_action(lab_type),
                         true,
-                        "Aumentar el zoom de la topología",
+                        if capabilities.commercial_equipment {
+                            "Añadir un equipo, router, switch o Internet a la topología"
+                        } else {
+                            "Añadir una VM QEMU, un bridge Linux o un router netns"
+                        },
                     ) {
-                        self.topo_zoom = (self.topo_zoom * 1.12).clamp(0.3, 3.0);
+                        self.open_node_form();
                     }
-                    if ribbon_small(
+                    if ribbon_button(
                         ui,
-                        egui_phosphor::regular::MAGNIFYING_GLASS_MINUS,
-                        "Alejar",
+                        egui_phosphor::regular::BRIDGE,
+                        "Nuevo bridge",
                         true,
-                        "Reducir el zoom de la topología",
+                        "Crear un bridge L2",
                     ) {
-                        self.topo_zoom = (self.topo_zoom / 1.12).clamp(0.3, 3.0);
+                        self.bridge_name.clear();
+                        self.show_new_bridge = true;
+                    }
+                    if ribbon_button(
+                        ui,
+                        egui_phosphor::regular::LINK_SIMPLE_HORIZONTAL,
+                        "Nuevo veth",
+                        true,
+                        "Crear un enlace veth",
+                    ) {
+                        self.link_name.clear();
+                        self.link_peer.clear();
+                        self.show_new_link = true;
+                    }
+                    if ribbon_button(
+                        ui,
+                        egui_phosphor::regular::TAG,
+                        "Nueva VLAN",
+                        true,
+                        "Crear una VLAN 802.1Q",
+                    ) {
+                        self.vlan_parent = self
+                            .lab_state
+                            .as_ref()
+                            .and_then(|lab| lab.interfaces.first())
+                            .map(|iface| iface.name.clone())
+                            .unwrap_or_default();
+                        self.vlan_id = 10;
+                        self.show_new_vlan = true;
+                    }
+                });
+            },
+        );
+        Self::ribbon_separator(ui);
+        Self::ribbon_group(
+            ui,
+            if capabilities.commercial_equipment {
+                "Cableado y cámara"
+            } else {
+                "Enlaces y cámara"
+            },
+            |ui| {
+                ui.add_enabled_ui(self.lab_ready(), |ui| {
+                    if ribbon_button(
+                        ui,
+                        egui_phosphor::regular::LINK,
+                        if capabilities.commercial_equipment {
+                            "Conectar puerto"
+                        } else {
+                            "Conectar interfaz"
+                        },
+                        true,
+                        if capabilities.commercial_equipment {
+                            "Selecciona dos puertos en el lienzo para cablearlos"
+                        } else {
+                            "Selecciona dos interfaces en el lienzo para conectarlas"
+                        },
+                    ) {
+                        self.view = View::Topology;
+                        self.port_pick = None;
+                    }
+                    if ribbon_button(
+                        ui,
+                        egui_phosphor::regular::CROSSHAIR,
+                        "Centrar cámara",
+                        true,
+                        "Restablecer zoom y encuadre de la topología",
+                    ) {
+                        self.topo_zoom = 1.0;
+                        self.topo_pan = egui::Vec2::ZERO;
+                        self.view = View::Topology;
+                    }
+                    ui.vertical(|ui| {
+                        if ribbon_small(
+                            ui,
+                            egui_phosphor::regular::MAGNIFYING_GLASS_PLUS,
+                            "Acercar",
+                            true,
+                            "Aumentar el zoom de la topología",
+                        ) {
+                            self.topo_zoom = (self.topo_zoom * 1.12).clamp(0.3, 3.0);
+                        }
+                        if ribbon_small(
+                            ui,
+                            egui_phosphor::regular::MAGNIFYING_GLASS_MINUS,
+                            "Alejar",
+                            true,
+                            "Reducir el zoom de la topología",
+                        ) {
+                            self.topo_zoom = (self.topo_zoom / 1.12).clamp(0.3, 3.0);
+                        }
+                    });
+                });
+            },
+        );
+        if capabilities.raw_primitives {
+            Self::ribbon_separator(ui);
+            Self::ribbon_group(ui, "Inspección", |ui| {
+                let hood = self.bottom_drawer_visible && self.drawer_tab == DrawerTab::Hood;
+                ui.add_enabled_ui(self.lab_ready(), |ui| {
+                    if ribbon_toggle(
+                        ui,
+                        egui_phosphor::regular::BUG,
+                        "Bajo el capó",
+                        hood,
+                        true,
+                        "Ver bridges, taps, veth y VLAN reales del laboratorio",
+                    ) {
+                        if hood {
+                            self.bottom_drawer_visible = false;
+                        } else {
+                            self.drawer_tab = DrawerTab::Hood;
+                            self.bottom_drawer_visible = true;
+                            self.selected_node = None;
+                            self.selected_cable = None;
+                        }
                     }
                 });
             });
-        });
-        Self::ribbon_separator(ui);
-        Self::ribbon_group(ui, "Inspección", |ui| {
-            let hood = self.bottom_drawer_visible && self.drawer_tab == DrawerTab::Hood;
-            ui.add_enabled_ui(self.lab_ready(), |ui| {
-                if ribbon_toggle(
-                    ui,
-                    egui_phosphor::regular::BUG,
-                    "Bajo el capó",
-                    hood,
-                    true,
-                    "Ver bridges, taps, veth y VLAN reales del laboratorio",
-                ) {
-                    if hood {
-                        self.bottom_drawer_visible = false;
-                    } else {
-                        self.drawer_tab = DrawerTab::Hood;
-                        self.bottom_drawer_visible = true;
-                        self.selected_node = None;
-                        self.selected_cable = None;
-                    }
-                }
-            });
-        });
+        }
     }
 
     fn ribbon_simulation(&mut self, ui: &mut egui::Ui) {
@@ -887,7 +940,7 @@ impl NativeApp {
                     egui_phosphor::regular::BUG,
                     "Bajo el capó",
                     true,
-                    "Ver bridges, taps, veth y VLAN reales del laboratorio",
+                    "Inspección técnica secundaria: bridges, taps, veth y VLAN reales del laboratorio",
                 ) {
                     self.drawer_tab = DrawerTab::Hood;
                     self.bottom_drawer_visible = true;
@@ -1178,7 +1231,13 @@ fn ribbon_small(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool, toolt
     } else {
         response.on_disabled_hover_text(format!("{tooltip} · Requiere un laboratorio abierto"))
     };
-    response.clicked()
+    help::note(ui, &response, tooltip);
+    if enabled {
+        let details = help::detail_for(label, tooltip);
+        response.clicked() && !help::register(ui, &response, label, tooltip, &details)
+    } else {
+        false
+    }
 }
 
 fn ribbon_tab_button(ui: &mut egui::Ui, label: &str, active: bool) -> bool {

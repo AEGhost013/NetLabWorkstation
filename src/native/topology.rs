@@ -100,7 +100,7 @@ fn point_cubic_distance(point: Pos2, curve: [Pos2; 4]) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
-fn node_is_up(node: &LogicalNode, lab: &LabState) -> bool {
+pub(in crate::native) fn node_is_up(node: &LogicalNode, lab: &LabState) -> bool {
     node.backend == NodeBackend::Vm
         && lab
             .vms
@@ -108,7 +108,7 @@ fn node_is_up(node: &LogicalNode, lab: &LabState) -> bool {
             .any(|vm| vm.name == node.ref_name && vm.state == "running")
 }
 
-fn cable_is_up(cable: &LogicalCable, lab: &LabState) -> bool {
+pub(in crate::native) fn cable_is_up(cable: &LogicalCable, lab: &LabState) -> bool {
     let endpoints_up = [&cable.a.node, &cable.b.node].into_iter().all(|node_id| {
         lab.logical
             .nodes
@@ -189,24 +189,58 @@ impl NativeApp {
             return;
         };
 
+        if lab.lab_type == LabType::Realistic {
+            self.view_realistic_plan(ui, &lab);
+            return;
+        }
+        let lab_type = lab.lab_type;
+        let capabilities = lab_capabilities(lab_type);
         ui.horizontal(|ui| {
-            ui.heading("Topología lógica");
+            ui.heading(topology_heading(lab_type));
             ui.separator();
-            if ui.button("−").on_hover_text("Alejar (Ctrl+-)").clicked() {
+            let zoom_out = ui.button("−").on_hover_text("Alejar (Ctrl+-)");
+            help::note(ui, &zoom_out, "Alejar (Ctrl+-)");
+            if help::clicked(
+                ui,
+                &zoom_out,
+                "Alejar",
+                "Alejar (Ctrl+-)",
+                "Reduce el zoom del lienzo para ver más parte de la topología.",
+            ) {
                 self.topo_zoom = (self.topo_zoom * 0.85).max(0.4);
             }
-            if ui.button("+").on_hover_text("Acercar (Ctrl++)").clicked() {
+            let zoom_in = ui.button("+").on_hover_text("Acercar (Ctrl++)");
+            help::note(ui, &zoom_in, "Acercar (Ctrl++)");
+            if help::clicked(
+                ui,
+                &zoom_in,
+                "Acercar",
+                "Acercar (Ctrl++)",
+                "Aumenta el zoom del lienzo para inspeccionar nodos y cables con más detalle.",
+            ) {
                 self.topo_zoom = (self.topo_zoom * 1.15).min(2.4);
             }
-            if ui
-                .button("Centrar")
-                .on_hover_text("Centrar vista (Ctrl+0)")
-                .clicked()
-            {
+            let center = ui.button("Centrar").on_hover_text("Centrar vista (Ctrl+0)");
+            help::note(ui, &center, "Centrar vista (Ctrl+0)");
+            if help::clicked(
+                ui,
+                &center,
+                "Centrar vista",
+                "Centrar vista (Ctrl+0)",
+                "Restablece el zoom al 100 % y el desplazamiento al origen del lienzo.",
+            ) {
                 self.topo_zoom = 1.0;
                 self.topo_pan = Vec2::ZERO;
             }
-            if ui.button("Restablecer disposición").clicked() {
+            let reset = ui.button("Restablecer disposición");
+            help::note(ui, &reset, "Recolocar los nodos en la disposición inicial");
+            if help::clicked(
+                ui,
+                &reset,
+                "Restablecer disposición",
+                "Recolocar los nodos en la disposición inicial",
+                "Mueve todos los nodos a una cuadrícula ordenada y guarda la nueva disposición en el laboratorio.",
+            ) {
                 let mut positions: HashMap<String, Position> = HashMap::new();
                 if let Some(state) = &mut self.lab_state {
                     for (i, node) in state.logical.nodes.iter_mut().enumerate() {
@@ -232,12 +266,18 @@ impl NativeApp {
                 }
             }
             ui.label(
-                egui::RichText::new(
-                    "Arrastra nodos · clic en dos puertos para cablear · rueda para zoom",
-                )
-                .color(palette().muted)
-                .small(),
+                egui::RichText::new(canvas_hint(lab_type))
+                    .color(palette().muted)
+                    .small(),
             );
+            if capabilities.realistic_tools {
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(realistic_tools_notice())
+                        .small()
+                        .color(palette().warn),
+                );
+            }
         });
         if let Some(pick) = self.port_pick.clone() {
             let node_name = lab
@@ -248,14 +288,27 @@ impl NativeApp {
                 .map(|n| n.name.clone())
                 .unwrap_or_else(|| pick.node.clone());
             ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(format!(
+                let pick_hint = if capabilities.commercial_equipment {
+                    format!(
                         "Cableando desde {node_name}:{} — elige un puerto destino",
                         pick.port
-                    ))
-                    .color(palette().warn),
-                );
-                if ui.small_button("Cancelar").clicked() {
+                    )
+                } else {
+                    format!(
+                        "Conectando desde {node_name}:{} — elige una interfaz destino",
+                        pick.port
+                    )
+                };
+                ui.label(egui::RichText::new(pick_hint).color(palette().warn));
+                let cancel = ui.small_button("Cancelar");
+                help::note(ui, &cancel, "Cancelar el cableado en curso");
+                if help::clicked(
+                    ui,
+                    &cancel,
+                    "Cancelar cableado",
+                    "Cancelar el cableado en curso",
+                    "Cancela la selección del primer puerto y sale del modo de conexión.",
+                ) {
                     self.port_pick = None;
                 }
             });
@@ -269,6 +322,20 @@ impl NativeApp {
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         if !ui.is_rect_visible(rect) {
             return;
+        }
+        help::note(
+            ui,
+            &response,
+            "Lienzo de topología: arrastra nodos, usa la rueda para zoom y haz clic en dos puertos para cablear",
+        );
+        let help_canvas_click = help::is_mode(ui.ctx()) && response.clicked();
+        if help_canvas_click {
+            help::trigger(
+                ui.ctx(),
+                "Lienzo de topología",
+                "Área interactiva donde se dibujan nodos, puertos y cables del laboratorio",
+                "Arrastra un nodo para moverlo, usa la rueda del ratón o los botones de zoom para acercar/alejar, mantén pulsado el botón central para desplazar el lienzo y haz clic en dos puertos para conectarlos. El clic derecho abre el menú contextual del nodo, cable o fondo.",
+            );
         }
 
         // Zoom con rueda manteniendo fijo el punto bajo el cursor.
@@ -305,7 +372,7 @@ impl NativeApp {
 
         // Clic primario sobre el lienzo (el `Response` ya respeta ventanas,
         // menús y capas superiores): puertos, cables o nodos.
-        if response.clicked() {
+        if !help_canvas_click && response.clicked() {
             if let Some(ptr) = response.interact_pointer_pos() {
                 let mut hit_port: Option<CableEndpoint> = None;
                 for node in &lab.logical.nodes {
@@ -656,11 +723,7 @@ impl NativeApp {
             painter.text(
                 Pos2::new(g.rect.center().x, g.rect.min.y + 43.0 * zoom),
                 egui::Align2::CENTER_CENTER,
-                format!(
-                    "{} · {}",
-                    kind_label(node.kind),
-                    backend_label(node.backend)
-                ),
+                node_subtitle(lab_type, node.kind, node.backend),
                 FontId::proportional((10.5 * zoom).clamp(8.0, 14.0)),
                 palette().muted,
             );
@@ -721,17 +784,28 @@ impl NativeApp {
         }
 
         if lab.logical.nodes.is_empty() {
+            let (empty_title, empty_hint) = match lab_type {
+                LabType::HighLevel => ("Sin equipos", "Crea un equipo para empezar a cablear."),
+                LabType::LowLevel => (
+                    "Sin VMs, bridges ni netns",
+                    "Añade una VM QEMU, un bridge Linux o un netns.",
+                ),
+                LabType::Realistic => (
+                    "Sin equipos",
+                    "Crea equipos para empezar a planificar el cableado.",
+                ),
+            };
             painter.text(
                 rect.center() - Vec2::new(0.0, 12.0),
                 egui::Align2::CENTER_CENTER,
-                "Sin nodos lógicos",
+                empty_title,
                 FontId::proportional(20.0),
                 palette().empty_text,
             );
             painter.text(
                 rect.center() + Vec2::new(0.0, 16.0),
                 egui::Align2::CENTER_CENTER,
-                "Crea un nodo para empezar a cablear.",
+                empty_hint,
                 FontId::proportional(13.0),
                 palette().muted,
             );
@@ -739,25 +813,26 @@ impl NativeApp {
 
         // Leyenda.
         let legend_pos = rect.left_bottom() + Vec2::new(12.0, -20.0);
+        let legend_text = legend_labels(lab_type);
         let legend = [
             (
                 node_icon(NodeKind::Equipment),
-                "Equipo",
+                legend_text[0],
                 node_color(NodeKind::Equipment),
             ),
             (
                 node_icon(NodeKind::Switch),
-                "Switch/Bridge",
+                legend_text[1],
                 node_color(NodeKind::Switch),
             ),
             (
                 node_icon(NodeKind::Router),
-                "Router",
+                legend_text[2],
                 node_color(NodeKind::Router),
             ),
             (
                 node_icon(NodeKind::Internet),
-                "Internet",
+                legend_text[3],
                 node_color(NodeKind::Internet),
             ),
         ];
@@ -783,7 +858,8 @@ impl NativeApp {
             .unwrap_or(TopologyContextTarget::Canvas);
         match target {
             TopologyContextTarget::Canvas => {
-                if menu_item(ui, egui_phosphor::regular::PLUS, "Nuevo nodo…", None, true) {
+                let new_label = format!("{}…", new_node_action(lab.lab_type));
+                if menu_item(ui, egui_phosphor::regular::PLUS, &new_label, None, true) {
                     self.open_node_form();
                     ui.close();
                 }
@@ -891,7 +967,11 @@ impl NativeApp {
                 if danger_menu_item(
                     ui,
                     egui_phosphor::regular::TRASH,
-                    "Eliminar nodo…",
+                    if lab.lab_type == LabType::LowLevel {
+                        "Eliminar recurso…"
+                    } else {
+                        "Eliminar nodo…"
+                    },
                     Some("Supr"),
                     true,
                 ) {
@@ -945,7 +1025,7 @@ impl NativeApp {
                         .map(|n| n.name.clone())
                         .unwrap_or_else(|| id.to_string())
                 };
-                ui.strong("Cable lógico");
+                ui.strong(cable_heading(lab.lab_type));
                 ui.label(format!(
                     "{} {} {}",
                     egui_phosphor::regular::LINK_SIMPLE_HORIZONTAL,
@@ -958,7 +1038,18 @@ impl NativeApp {
                     cable.a.port,
                     cable.b.port
                 ));
-                ui.label(format!("Tipo: {}", cable.kind));
+                ui.horizontal(|ui| {
+                    ui.label(format!("Tipo: {}", cable.kind));
+                    if lab.lab_type != LabType::Realistic {
+                        let medium = match lab.lab_type {
+                            LabType::LowLevel => CableMedium::UtpCat5e,
+                            _ => CableMedium::UtpCat6,
+                        };
+                        if help::cable_info_button(ui, medium) {
+                            self.cable_info = Some(medium);
+                        }
+                    }
+                });
                 if let Some(aux) = &cable.aux_bridge {
                     ui.label(format!("Bridge auxiliar: {aux}"));
                 }
@@ -968,8 +1059,20 @@ impl NativeApp {
                 if let Some(iface) = &cable.if_b {
                     ui.label(format!("Interfaz B: {iface}"));
                 }
+                if lab.lab_type == LabType::Realistic {
+                    let cable_clone = cable.clone();
+                    self.realistic_cable_inspector(ui, lab, &cable_clone);
+                }
                 ui.add_space(6.0);
-                if ui.button("Desconectar cable").clicked() {
+                let disconnect = ui.button("Desconectar cable");
+                help::note(ui, &disconnect, "Desconectar y eliminar este cable");
+                if help::clicked(
+                    ui,
+                    &disconnect,
+                    "Desconectar cable",
+                    "Desconectar y eliminar este cable",
+                    "Pide confirmación antes de eliminar el enlace y liberar sus puertos.",
+                ) {
                     if let Some(lab_id) = self.current_lab.clone() {
                         self.confirm_action(ConfirmAction::DisconnectCable {
                             lab: lab_id,
@@ -983,11 +1086,7 @@ impl NativeApp {
         if let Some(node_id) = self.selected_node.clone() {
             if let Some(node) = lab.logical.nodes.iter().find(|n| n.id == node_id) {
                 self.node_inspector_header(ui, node);
-                ui.label(format!(
-                    "{} · {}",
-                    kind_label(node.kind),
-                    backend_label(node.backend)
-                ));
+                ui.label(node_subtitle(lab.lab_type, node.kind, node.backend));
                 if !node.subtype.is_empty() {
                     ui.label(format!("Subtipo: {}", node.subtype));
                 }
@@ -998,7 +1097,11 @@ impl NativeApp {
                 }
                 self.node_inspector_appearance(ui, node);
                 ui.separator();
-                ui.strong(format!("Puertos ({})", node.ports.len()));
+                ui.strong(format!(
+                    "{} ({})",
+                    ports_label(lab.lab_type),
+                    node.ports.len()
+                ));
                 let cables = lab.logical.cables.clone();
                 for port in &node.ports {
                     let connected = cables.iter().find(|c| {
@@ -1008,14 +1111,30 @@ impl NativeApp {
                     egui::Frame::group(ui.style()).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.strong(&port.name);
-                            if ui.small_button("Cablear").clicked() {
+                            let wire = ui.small_button("Cablear");
+                            help::note(ui, &wire, "Iniciar el cableado desde este puerto");
+                            if help::clicked(
+                                ui,
+                                &wire,
+                                "Cablear",
+                                "Iniciar el cableado desde este puerto",
+                                "Marca este puerto como origen; a continuación elige otro puerto del lienzo o del inspector para conectar el cable.",
+                            ) {
                                 self.port_pick = Some(CableEndpoint {
                                     node: node.id.clone(),
                                     port: port.id.clone(),
                                 });
                             }
                             if let Some(cable) = connected {
-                                if ui.small_button("Quitar cable").clicked() {
+                                let unwire = ui.small_button("Quitar cable");
+                                help::note(ui, &unwire, "Desconectar este puerto");
+                                if help::clicked(
+                                    ui,
+                                    &unwire,
+                                    "Quitar cable",
+                                    "Desconectar este puerto",
+                                    "Pide confirmación antes de eliminar el cable conectado a este puerto.",
+                                ) {
                                     if let Some(lab_id) = self.current_lab.clone() {
                                         self.confirm_action(ConfirmAction::DisconnectCable {
                                             lab: lab_id,
@@ -1035,6 +1154,49 @@ impl NativeApp {
                                 }
                             }
                         });
+                        if lab.lab_type == LabType::Realistic {
+                            let current = port.connector;
+                            egui::ComboBox::from_id_salt(("port-connector", &node.id, &port.id))
+                                .selected_text(
+                                    current
+                                        .map(|c| c.label().to_string())
+                                        .unwrap_or_else(|| "Conector sin declarar".into()),
+                                )
+                                .show_ui(ui, |ui| {
+                                    let mut chosen = current;
+                                    let mut changed = false;
+                                    if ui
+                                        .selectable_label(chosen.is_none(), "Sin declarar")
+                                        .clicked()
+                                    {
+                                        chosen = None;
+                                        changed = true;
+                                    }
+                                    for kind in ConnectorKind::ALL {
+                                        if ui
+                                            .selectable_label(chosen == Some(kind), kind.label())
+                                            .clicked()
+                                        {
+                                            chosen = Some(kind);
+                                            changed = true;
+                                        }
+                                    }
+                                    if changed && chosen != current {
+                                        if let Some(lab_id) = self.current_lab.clone() {
+                                            let node_id = node.id.clone();
+                                            let port_id = port.id.clone();
+                                            self.spawn_action("Conector del puerto", move |c| {
+                                                c.set_port_connector(
+                                                    &lab_id, &node_id, &port_id, chosen,
+                                                )?;
+                                                Ok(format!(
+                                                    "Conector de {node_id}:{port_id} actualizado"
+                                                ))
+                                            });
+                                        }
+                                    }
+                                });
+                        }
                         if let Some(ifname) = &port.ifname {
                             ui.label(
                                 egui::RichText::new(format!("Interfaz: {ifname}"))
@@ -1156,7 +1318,12 @@ impl NativeApp {
                     NodeBackend::Bridge => {}
                 }
                 ui.separator();
-                if ui.button("Eliminar nodo").clicked() {
+                let delete_label = if lab.lab_type == LabType::LowLevel {
+                    "Eliminar recurso"
+                } else {
+                    "Eliminar nodo"
+                };
+                if ui.button(delete_label).clicked() {
                     if let Some(lab_id) = self.current_lab.clone() {
                         self.confirm_action(ConfirmAction::DeleteNode {
                             lab: lab_id,
@@ -1175,7 +1342,7 @@ impl NativeApp {
             .color(palette().muted),
         );
         ui.separator();
-        ui.strong("Nodos del laboratorio");
+        ui.strong(format!("{} del laboratorio", nodes_title(lab.lab_type)));
         for node in &lab.logical.nodes {
             if ui.button(&node.name).clicked() {
                 self.selected_node = Some(node.id.clone());
@@ -1185,7 +1352,11 @@ impl NativeApp {
         }
         if !lab.logical.cables.is_empty() {
             ui.separator();
-            ui.strong("Cables");
+            ui.strong(if lab.lab_type == LabType::LowLevel {
+                "Veth y enlaces"
+            } else {
+                "Cables"
+            });
             for cable in &lab.logical.cables {
                 let label = format!(
                     "{} {} {} {} {}",

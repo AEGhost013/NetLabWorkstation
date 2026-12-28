@@ -43,8 +43,45 @@ impl NativeApp {
         self.refresh_state();
     }
 
+    /// Procesa eventos del hilo de arranque: progreso, preflight, listo o fallo.
+    pub(in crate::native) fn handle_boot_event(&mut self, event: crate::native::boot::BootEvent) {
+        use crate::native::boot::{BootEvent, BootStepStatus};
+        match event {
+            BootEvent::Step {
+                index,
+                status,
+                detail,
+            } => self.boot.set_step(index, status, detail),
+            BootEvent::Preflight(Ok(res)) => self.preflight = Some(res),
+            BootEvent::Preflight(Err(err)) => {
+                self.toast(format!("Preflight: {err}"), true);
+            }
+            BootEvent::Ready(ready) => {
+                self.client = ready.client;
+                self.labs = ready.labs;
+                self.boot
+                    .set_step(3, BootStepStatus::Done, "Interfaz lista");
+                self.boot.booted = true;
+                self.boot.failed_step = None;
+                self.boot.error = None;
+                self.boot.ready_at = Some(Instant::now());
+                self.api_connected = true;
+                self.connection_error = None;
+                self.last_labs_poll = Instant::now();
+                self.refresh_welcome_summaries();
+                self.refresh_settings();
+            }
+            BootEvent::Failed { step, message } => {
+                self.boot.fail(step, message.clone());
+                self.api_connected = false;
+                self.connection_error = Some(message);
+            }
+        }
+    }
+
     pub(in crate::native) fn handle_msg(&mut self, msg: Msg) {
         match msg {
+            Msg::Boot(event) => self.handle_boot_event(event),
             Msg::Labs(Ok(labs)) => {
                 self.labs_inflight = false;
                 self.connection_error = None;
@@ -152,7 +189,7 @@ impl NativeApp {
                     if matches!(self.view, View::Settings | View::Resources) || self.show_topo_snaps
                     {
                         self.refresh_topo_snaps();
-                        self.spawn_task(|c| Msg::Isos(c.isos()));
+                        self.refresh_isos();
                     }
                     if self.view == View::Resources {
                         self.refresh_resources();
@@ -177,6 +214,7 @@ impl NativeApp {
                 }
             },
             Msg::Settings(Ok(s)) => {
+                self.settings_inflight = false;
                 self.iso_dir_edit = s.iso_dir.clone().unwrap_or_default();
                 if !self.appearance_touched {
                     self.theme_id = s.theme.clone();
@@ -184,11 +222,20 @@ impl NativeApp {
                 }
                 self.settings = Some(s);
             }
-            Msg::Settings(Err(err)) => self.toast(format!("Ajustes: {err}"), true),
+            Msg::Settings(Err(err)) => {
+                self.settings_inflight = false;
+                self.toast(format!("Ajustes: {err}"), true);
+            }
             Msg::Appearance(Ok(_)) => {}
             Msg::Appearance(Err(err)) => self.toast(format!("Apariencia: {err}"), true),
-            Msg::Isos(Ok(list)) => self.isos = Some(list),
-            Msg::Isos(Err(err)) => self.toast(format!("ISOs: {err}"), true),
+            Msg::Isos(Ok(list)) => {
+                self.isos_inflight = false;
+                self.isos = Some(list);
+            }
+            Msg::Isos(Err(err)) => {
+                self.isos_inflight = false;
+                self.toast(format!("ISOs: {err}"), true);
+            }
             Msg::Preflight(Ok(res)) => self.preflight = Some(res),
             Msg::Preflight(Err(err)) => self.toast(format!("Preflight: {err}"), true),
             Msg::TopoSnaps(Ok(list)) => self.topo_snaps = list,
@@ -196,6 +243,7 @@ impl NativeApp {
                 self.toast(format!("Instantáneas de topología: {err}"), true)
             }
             Msg::Plugins(Ok(res)) => {
+                self.plugins_inflight = false;
                 for plugin in &res.plugins {
                     self.plugin_targets
                         .entry(plugin.id.clone())
@@ -203,7 +251,10 @@ impl NativeApp {
                 }
                 self.plugins = Some(res);
             }
-            Msg::Plugins(Err(err)) => self.toast(format!("Plugins: {err}"), true),
+            Msg::Plugins(Err(err)) => {
+                self.plugins_inflight = false;
+                self.toast(format!("Plugins: {err}"), true);
+            }
             Msg::Jobs(Ok(jobs)) => {
                 self.jobs_inflight = false;
                 self.last_jobs_poll = Instant::now();
@@ -260,7 +311,10 @@ impl NativeApp {
     pub(in crate::native) fn ensure_view_data(&mut self) {
         match self.view {
             View::Plugins => {
-                if self.plugins.is_none() {
+                if self.plugins.is_none()
+                    && !self.plugins_inflight
+                    && self.last_plugins_poll.elapsed() > Duration::from_secs(5)
+                {
                     self.refresh_plugins();
                 }
                 if self.current_lab.is_some()
@@ -269,7 +323,11 @@ impl NativeApp {
                     self.refresh_jobs();
                 }
             }
-            View::Resources | View::Settings if self.settings.is_none() => {
+            View::Resources | View::Settings
+                if self.settings.is_none()
+                    && !self.settings_inflight
+                    && self.last_settings_poll.elapsed() > Duration::from_secs(5) =>
+            {
                 self.refresh_settings();
                 self.refresh_topo_snaps();
             }

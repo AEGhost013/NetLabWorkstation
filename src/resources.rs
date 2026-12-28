@@ -1,7 +1,7 @@
 //! Biblioteca local de recursos del usuario (`<home>/recursos`).
 //!
 //! Organiza ISOs, discos qcow2 y topologías exportadas en subcarpetas
-//! (`isos/`, `discos/` y `topologias/`) y ofrece operaciones de explorador
+//! (`isos/`, `discos/`, `topologias/` y `presupuestos/`) y ofrece operaciones de explorador
 //! (listar, árbol de carpetas, crear, renombrar, mover, copiar, eliminar y
 //! escribir JSON) confinadas a esa raíz.
 //!
@@ -12,7 +12,7 @@
 //!   componentes vacíos, sin nombres ocultos ni caracteres de control.
 //! - Se rechazan enlaces simbólicos y se comprueba que la ruta resuelta quede
 //!   dentro de la raíz canónica.
-//! - Las carpetas de categoría de primer nivel (`isos`, `discos`, `topologias`)
+//! - Las carpetas de categoría de primer nivel (`isos`, `discos`, `topologias`, `presupuestos`)
 //!   no se pueden renombrar, mover ni eliminar; las operaciones de escritura
 //!   fallan si el destino ya existe salvo que se pida sobrescribir.
 //!
@@ -29,9 +29,9 @@ use std::time::UNIX_EPOCH;
 /// Nombre de la carpeta raíz de la biblioteca dentro de `<home>`.
 pub const LIBRARY_DIR: &str = "recursos";
 /// Carpetas de primer nivel creadas y protegidas al iniciar la biblioteca.
-pub const CATEGORIES: [&str; 3] = ["isos", "discos", "topologias"];
+pub const CATEGORIES: [&str; 4] = ["isos", "discos", "topologias", "presupuestos"];
 /// Extensiones admitidas al subir o nombrar archivos en la biblioteca.
-const RESOURCE_EXTS: [&str; 4] = ["iso", "img", "qcow2", "json"];
+const RESOURCE_EXTS: [&str; 6] = ["iso", "img", "qcow2", "json", "csv", "md"];
 /// Profundidad máxima del árbol de carpetas de la barra lateral.
 const TREE_MAX_DEPTH: usize = 6;
 /// Número máximo de carpetas en el árbol (evita respuestas enormes).
@@ -52,6 +52,7 @@ pub enum ResourceKind {
     Qcow2,
     Img,
     Topology,
+    Budget,
     Other,
 }
 
@@ -197,7 +198,7 @@ impl ResourceLibrary {
                     continue;
                 };
                 entries.push(ResourceEntry {
-                    kind: classify_name(&name),
+                    kind: classify_path(&entry_rel, &name),
                     name,
                     path: entry_rel,
                     size: meta.len(),
@@ -418,6 +419,50 @@ impl ResourceLibrary {
         Ok(())
     }
 
+    /// Escribe un texto UTF-8 (`.csv` o `.md`) en `rel` de forma atómica.
+    ///
+    /// Aplica las mismas protecciones de ruta, extensión, enlaces simbólicos
+    /// y sobrescritura que [`Self::write_json`]. Los presupuestos y demás
+    /// documentos de texto se guardan dentro de la biblioteca sin tocar el
+    /// sistema de archivos fuera de ella.
+    pub fn write_text(&self, rel: &str, content: &str, overwrite: bool) -> Result<ResourceEntry> {
+        let rel = normalize_rel(rel)?;
+        if rel.is_empty() {
+            bail!("indica la ruta del archivo de texto");
+        }
+        let name = entry_name(&rel);
+        validate_file_name(&name)?;
+        let lower = name.to_ascii_lowercase();
+        if !(lower.ends_with(".csv") || lower.ends_with(".md")) {
+            bail!("el archivo de texto debe tener extensión .csv o .md");
+        }
+        let parent_rel = parent_rel(&rel).unwrap_or_default();
+        let parent = self.existing_checked(&parent_rel)?;
+        require_dir(&parent)?;
+        let target = parent.join(&name);
+        if let Ok(meta) = fs::symlink_metadata(&target) {
+            if meta.file_type().is_symlink() {
+                bail!("no se admiten enlaces simbólicos en la biblioteca");
+            }
+            if meta.is_dir() {
+                bail!("ya existe una carpeta llamada «{name}»");
+            }
+            if !overwrite {
+                bail!("ya existe «{name}» en {}", display_rel(&parent_rel));
+            }
+        }
+        let tmp = parent.join(format!(".{name}.write"));
+        if let Err(err) = fs::write(&tmp, content.as_bytes()) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err).with_context(|| format!("escribiendo temporal para {name}"));
+        }
+        if let Err(err) = fs::rename(&tmp, &target) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err).with_context(|| format!("guardando {name}"));
+        }
+        entry_from_path(&target, &rel, &name)
+    }
+
     /// Resuelve un archivo existente de la biblioteca para descargarlo o
     /// usarlo como recurso. Rechaza directorios y enlaces simbólicos.
     pub fn resolve_file(&self, rel: &str) -> Result<PathBuf> {
@@ -595,7 +640,7 @@ pub fn validate_entry_name(raw: &str) -> Result<String> {
 }
 
 /// Valida un nombre de archivo admitido en la biblioteca (extensión `.iso`,
-/// `.img`, `.qcow2` o `.json`).
+/// `.img`, `.qcow2`, `.json`, `.csv` o `.md`).
 pub fn validate_file_name(raw: &str) -> Result<String> {
     let name = validate_entry_name(raw)?;
     let ext = Path::new(&name)
@@ -604,13 +649,14 @@ pub fn validate_file_name(raw: &str) -> Result<String> {
         .unwrap_or("")
         .to_ascii_lowercase();
     if !RESOURCE_EXTS.iter().any(|allowed| *allowed == ext) {
-        bail!("extensión no admitida (usa .iso, .img, .qcow2 o .json)");
+        bail!("extensión no admitida (usa .iso, .img, .qcow2, .json, .csv o .md)");
     }
     Ok(name)
 }
 
 /// Carpeta de categoría que corresponde a un archivo según su extensión:
-/// `.iso`/`.img` → `isos`, `.qcow2` → `discos`, `.json` → `topologias`.
+/// `.iso`/`.img` → `isos`, `.qcow2` → `discos`, `.json` → `topologias` y
+/// `.csv`/`.md` → `presupuestos`.
 /// Devuelve `None` para extensiones desconocidas.
 pub fn category_for_file(name: &str) -> Option<&'static str> {
     match Path::new(name)
@@ -623,6 +669,7 @@ pub fn category_for_file(name: &str) -> Option<&'static str> {
         "iso" | "img" => Some("isos"),
         "qcow2" => Some("discos"),
         "json" => Some("topologias"),
+        "csv" | "md" => Some("presupuestos"),
         _ => None,
     }
 }
@@ -643,6 +690,18 @@ pub fn upload_dest_rel(dir_rel: &str, name: &str) -> Result<String> {
     }
 }
 
+/// Clasifica un archivo por extensión y carpeta: los JSON dentro de
+/// `presupuestos/` son presupuestos y no topologías.
+pub fn classify_path(rel: &str, name: &str) -> ResourceKind {
+    let parent = parent_rel(rel).unwrap_or_default();
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".json") && (parent == "presupuestos" || parent.starts_with("presupuestos/"))
+    {
+        return ResourceKind::Budget;
+    }
+    classify_name(name)
+}
+
 /// Clasifica un archivo por su extensión.
 pub fn classify_name(name: &str) -> ResourceKind {
     match Path::new(name)
@@ -656,6 +715,7 @@ pub fn classify_name(name: &str) -> ResourceKind {
         "qcow2" => ResourceKind::Qcow2,
         "img" => ResourceKind::Img,
         "json" => ResourceKind::Topology,
+        "csv" | "md" => ResourceKind::Budget,
         _ => ResourceKind::Other,
     }
 }
@@ -720,7 +780,7 @@ fn entry_from_path(path: &Path, rel: &str, name: &str) -> Result<ResourceEntry> 
     let kind = if meta.is_dir() {
         ResourceKind::Dir
     } else {
-        classify_name(name)
+        classify_path(rel, name)
     };
     Ok(ResourceEntry {
         name: name.to_string(),
@@ -798,7 +858,7 @@ mod tests {
             assert!(lib.isos_dir().ends_with(Path::new("recursos/isos")));
         }
         assert_eq!(lib.list("").unwrap().current, "");
-        assert_eq!(lib.list("").unwrap().entries.len(), 3);
+        assert_eq!(lib.list("").unwrap().entries.len(), 4);
         let names: Vec<String> = lib
             .list("")
             .unwrap()
@@ -806,7 +866,7 @@ mod tests {
             .into_iter()
             .map(|e| e.name)
             .collect();
-        assert_eq!(names, vec!["discos", "isos", "topologias"]);
+        assert_eq!(names, vec!["discos", "isos", "presupuestos", "topologias"]);
         let _ = fs::remove_dir_all(home);
     }
 
@@ -841,6 +901,14 @@ mod tests {
         assert_eq!(classify_name("alpine.qcow2"), ResourceKind::Qcow2);
         assert_eq!(classify_name("alpine.ISO"), ResourceKind::Iso);
         assert_eq!(classify_name("notas.txt"), ResourceKind::Other);
+        assert_eq!(
+            classify_path("presupuestos/red.json", "red.json"),
+            ResourceKind::Budget
+        );
+        assert_eq!(
+            classify_path("topologias/lab.json", "lab.json"),
+            ResourceKind::Topology
+        );
     }
 
     #[test]
@@ -849,6 +917,8 @@ mod tests {
         assert_eq!(category_for_file("alpine.img"), Some("isos"));
         assert_eq!(category_for_file("base.qcow2"), Some("discos"));
         assert_eq!(category_for_file("lab.json"), Some("topologias"));
+        assert_eq!(category_for_file("presupuesto.csv"), Some("presupuestos"));
+        assert_eq!(category_for_file("presupuesto.md"), Some("presupuestos"));
         assert_eq!(category_for_file("notas.txt"), None);
 
         // Raíz, otra categoría o carpeta ajena se redirigen a la categoría.
@@ -909,7 +979,7 @@ mod tests {
         let tree = lib.tree();
         assert_eq!(
             tree.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
-            vec!["discos", "isos", "topologias"]
+            vec!["discos", "isos", "presupuestos", "topologias"]
         );
         let isos = tree.iter().find(|n| n.name == "isos").unwrap();
         assert_eq!(isos.children.len(), 1);
@@ -983,6 +1053,36 @@ mod tests {
         assert!(lib.resolve_file("topologias/red.json").is_ok());
         assert!(lib.resolve_file("topologias").is_err());
         assert!(lib.resolve_file("../fuera.json").is_err());
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn escribe_presupuestos_csv_y_md_en_su_categoria() {
+        let (home, lib) = library("texto");
+        let entry = lib
+            .write_text("presupuestos/red.csv", "Tipo;Total\nUTP;10,00\n", false)
+            .unwrap();
+        assert_eq!(entry.kind, ResourceKind::Budget);
+        assert!(lib
+            .write_text("presupuestos/red.csv", "otro", false)
+            .is_err());
+        let entry = lib
+            .write_text("presupuestos/red.csv", "Tipo;Total\nUTP;12,00\n", true)
+            .unwrap();
+        assert_eq!(entry.kind, ResourceKind::Budget);
+        let md = lib
+            .write_text("presupuestos/red.md", "# Presupuesto", true)
+            .unwrap();
+        assert_eq!(md.kind, ResourceKind::Budget);
+        assert!(lib.write_text("presupuestos/red.txt", "x", true).is_err());
+        assert!(lib
+            .write_text("presupuestos/../fuera.csv", "x", true)
+            .is_err());
+        assert!(lib.write_text("presupuestos/red.json", "{}", true).is_err());
+        assert_eq!(
+            fs::read_to_string(home.join("recursos/presupuestos/red.md")).unwrap(),
+            "# Presupuesto"
+        );
         let _ = fs::remove_dir_all(home);
     }
 

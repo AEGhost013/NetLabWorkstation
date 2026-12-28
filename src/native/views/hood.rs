@@ -1312,6 +1312,7 @@ mod tests {
     fn lab_fixture() -> LabState {
         LabState {
             lab_id: "lab1".into(),
+            lab_type: LabType::HighLevel,
             interfaces: vec![
                 iface("lo", "loopback", None),
                 iface("lab0", "bridge", None),

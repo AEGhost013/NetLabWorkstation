@@ -13,7 +13,7 @@
 use crate::protocol::*;
 use crate::resources::ResourceLibrary;
 use crate::settings::{self, IsoListing, Settings};
-use crate::validate::{valid_id, valid_vm_name, validate_snapshot_name};
+use crate::validate::{valid_id, valid_vm_name, validate_lab_name, validate_snapshot_name};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -52,6 +52,7 @@ pub struct LabRuntime {
 /// Laboratorio activo: metadatos, socket RPC y proceso supervisor.
 struct LabEntry {
     name: String,
+    lab_type: LabType,
     dir: PathBuf,
     socket: PathBuf,
     child: Child,
@@ -71,6 +72,8 @@ struct LabRecord {
     id: String,
     name: String,
     #[serde(default)]
+    lab_type: LabType,
+    #[serde(default)]
     created_at: u64,
     #[serde(default)]
     saved_at: u64,
@@ -85,6 +88,8 @@ pub struct TopologySnapshot {
     pub saved_at: u64,
     pub lab_id: String,
     pub lab_name: String,
+    #[serde(default)]
+    pub lab_type: LabType,
     pub config: LabConfig,
 }
 
@@ -247,6 +252,7 @@ impl LabManager {
             .map(|(id, entry)| LabSummary {
                 id: id.clone(),
                 name: entry.name.clone(),
+                lab_type: entry.lab_type,
                 alive: entry.child.try_wait().ok().flatten().is_none(),
                 created_at: entry.created_at,
             })
@@ -260,27 +266,36 @@ impl LabManager {
         self.labs.lock().await.get(lab_id).map(|e| e.name.clone())
     }
 
+    /// Tipo del laboratorio guardado en memoria, si existe.
+    pub async fn lab_type(&self, lab_id: &str) -> Option<LabType> {
+        self.labs.lock().await.get(lab_id).map(|e| e.lab_type)
+    }
+
     /// Crea un laboratorio nuevo: valida el nombre, prepara su directorio y
     /// arranca un supervisor dentro de `unshare -Urnm`, esperando a que
     /// responda al `Ping` inicial.
-    pub async fn create(&self, name: &str) -> Result<LabSummary> {
+    /// Crea un laboratorio del tipo indicado (por defecto `high_level`).
+    pub async fn create_with_type(&self, name: &str, lab_type: LabType) -> Result<LabSummary> {
+        validate_lab_name(name)?;
         let name = name.trim();
-        if name.is_empty() || name.len() > 48 {
-            bail!("el nombre del laboratorio debe tener entre 1 y 48 caracteres");
-        }
-        if name.chars().any(|c| c.is_control()) {
-            bail!("nombre de laboratorio inválido");
-        }
         let id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
         let dir = self.home.join("labs").join(&id);
         std::fs::create_dir_all(dir.join("vms"))?;
         let socket = dir.join("control.sock");
         let log_path = dir.join("supervisor.log");
-        let child = spawn_supervisor(&id, &dir, &socket, &log_path).await?;
+        let child = match spawn_supervisor(&id, &dir, &socket, &log_path).await {
+            Ok(child) => child,
+            Err(err) => {
+                // No dejes una carpeta de laboratorio vacía si no llegó a arrancar.
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(err);
+            }
+        };
 
         let summary = LabSummary {
             id: id.clone(),
             name: name.to_string(),
+            lab_type,
             alive: true,
             created_at: now_secs(),
         };
@@ -288,6 +303,7 @@ impl LabManager {
             id.clone(),
             LabEntry {
                 name: name.to_string(),
+                lab_type,
                 dir,
                 socket,
                 child,
@@ -327,7 +343,12 @@ impl LabManager {
         let value = self
             .request(lab_id, Request::State, Duration::from_secs(10))
             .await?;
-        serde_json::from_value(value).context("estado del laboratorio inválido")
+        let mut state: LabState =
+            serde_json::from_value(value).context("estado del laboratorio inválido")?;
+        if let Some(lab_type) = self.lab_type(lab_id).await {
+            state.lab_type = lab_type;
+        }
+        Ok(state)
     }
 
     /// Apaga el supervisor, limpia el uplink si lo hubiera y borra el
@@ -430,6 +451,7 @@ impl LabManager {
             .lab_name(lab_id)
             .await
             .ok_or_else(|| anyhow!("laboratorio no encontrado"))?;
+        let lab_type = self.lab_type(lab_id).await.unwrap_or_default();
         let config = self
             .request(lab_id, Request::Config, Duration::from_secs(10))
             .await?;
@@ -438,18 +460,21 @@ impl LabManager {
             "version": 2,
             "exported_at": now_secs(),
             "name": name,
+            "lab_type": lab_type.key(),
             "config": config,
         }))
     }
 
     /// Crea un laboratorio nuevo reproduciendo una topología exportada.
     /// Devuelve el resumen y avisos de elementos que no se pudieron recrear.
-    pub async fn create_from_config(
+    /// Crea un laboratorio del tipo indicado reproduciendo una topología exportada.
+    pub async fn create_from_config_with_type(
         &self,
         name: &str,
         config: &LabConfig,
+        lab_type: LabType,
     ) -> Result<(LabSummary, Vec<String>)> {
-        let summary = self.create(name).await?;
+        let summary = self.create_with_type(name, lab_type).await?;
         let Some(socket) = self
             .labs
             .lock()
@@ -483,7 +508,7 @@ impl LabManager {
 
     async fn try_autosave_lab(&self, lab_id: &str) -> Result<()> {
         let _guard = self.persist.lock().await;
-        let (name, dir, created_at, socket) = {
+        let (name, lab_type, dir, created_at, socket) = {
             let mut labs = self.labs.lock().await;
             let entry = labs
                 .get_mut(lab_id)
@@ -493,6 +518,7 @@ impl LabManager {
             }
             (
                 entry.name.clone(),
+                entry.lab_type,
                 entry.dir.clone(),
                 entry.created_at,
                 entry.socket.clone(),
@@ -506,6 +532,7 @@ impl LabManager {
             version: LAB_RECORD_VERSION,
             id: lab_id.to_string(),
             name,
+            lab_type,
             created_at,
             saved_at: now_secs(),
             config,
@@ -593,6 +620,7 @@ impl LabManager {
             record.id.clone(),
             LabEntry {
                 name: name.to_string(),
+                lab_type: record.lab_type,
                 dir: dir.to_path_buf(),
                 socket: socket.clone(),
                 child,
@@ -650,11 +678,13 @@ impl LabManager {
             .await?;
         let config: LabConfig =
             serde_json::from_value(value).context("configuración del laboratorio inválida")?;
+        let lab_type = self.lab_type(lab_id).await.unwrap_or_default();
         let snap = TopologySnapshot {
             name: name.to_string(),
             saved_at: now_secs(),
             lab_id: lab_id.to_string(),
             lab_name,
+            lab_type,
             config,
         };
         let dir = self.topology_dir(lab_id);
@@ -701,7 +731,8 @@ impl LabManager {
         let snap: TopologySnapshot =
             serde_json::from_slice(&bytes).context("instantánea de topología inválida")?;
         let new_name = format!("{} (restaurado)", snap.lab_name);
-        self.create_from_config(&new_name, &snap.config).await
+        self.create_from_config_with_type(&new_name, &snap.config, snap.lab_type)
+            .await
     }
 
     /* ---------------- uplink autorizado ---------------- */
@@ -879,11 +910,16 @@ async fn spawn_supervisor(id: &str, dir: &Path, socket: &Path, log_path: &Path) 
         .stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log));
 
+    let parent_pid = std::process::id() as i32;
     unsafe {
         use std::os::unix::process::CommandExt;
-        cmd.pre_exec(|| {
-            // Si el backend muere, el supervisor (y con él QEMU) muere.
+        cmd.pre_exec(move || {
+            // Si el backend muere, el supervisor (y con él QEMU) muere. Si el
+            // padre ya desapareció antes del `prctl`, no dejes un huérfano vivo.
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            if libc::getppid() != parent_pid {
+                libc::_exit(1);
+            }
             Ok(())
         });
     }
@@ -898,17 +934,51 @@ async fn spawn_supervisor(id: &str, dir: &Path, socket: &Path, log_path: &Path) 
             Ok(_) => return Ok(child),
             Err(err) => {
                 if let Some(status) = child.try_wait()? {
+                    let _ = std::fs::remove_file(socket);
                     let tail = read_tail(log_path, 2000);
-                    bail!("el supervisor terminó al arrancar ({status}): {tail}");
+                    bail!("{}", supervisor_start_error(&status.to_string(), &tail));
                 }
                 if Instant::now() > deadline {
                     let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = std::fs::remove_file(socket);
                     let tail = read_tail(log_path, 2000);
-                    bail!("el supervisor no respondió: {err}. Log: {tail}");
+                    bail!(
+                        "el supervisor no respondió a tiempo ({err}). {}",
+                        if tail.is_empty() {
+                            "Revisa el log del laboratorio.".to_string()
+                        } else {
+                            format!("Log: {tail}")
+                        }
+                    );
                 }
                 tokio::time::sleep(Duration::from_millis(120)).await;
             }
         }
+    }
+}
+
+/// Traduce el fallo de arranque del supervisor a una explicación accionable
+/// en español, conservando el final del log para diagnóstico.
+fn supervisor_start_error(status: &str, tail: &str) -> String {
+    let lower = tail.to_lowercase();
+    let hint = if lower.contains("operation not permitted")
+        || lower.contains("unshare failed")
+        || lower.contains("user namespaces")
+    {
+        "el kernel no permite crear user/network namespaces para este usuario; \
+         comprueba `unshare -Urnm true` y los límites de user namespaces"
+    } else if lower.contains("permission denied") {
+        "permiso denegado al crear el netns o sus interfaces; revisa `/dev/net/tun` y los permisos"
+    } else if lower.contains("not found") || lower.contains("no such file") {
+        "falta un binario necesario (`unshare` o `ip`); instala util-linux e iproute2"
+    } else {
+        "revisa el log del laboratorio para más detalle"
+    };
+    if tail.trim().is_empty() {
+        format!("el supervisor terminó al arrancar ({status}): {hint}")
+    } else {
+        format!("el supervisor terminó al arrancar ({status}): {hint}. Log: {tail}")
     }
 }
 
@@ -944,6 +1014,8 @@ fn changes_topology(req: &Request) -> bool {
             | Request::ConnectCable { .. }
             | Request::DisconnectCable { .. }
             | Request::SetPositions { .. }
+            | Request::SetRealisticPlan { .. }
+            | Request::SetPortConnector { .. }
             | Request::ConfigureRouter { .. }
             | Request::SetMaster { .. }
             | Request::SetUplinkInfo { .. }
@@ -1223,6 +1295,7 @@ mod tests {
             version: LAB_RECORD_VERSION,
             id: "abc123".into(),
             name: "Lab".into(),
+            lab_type: LabType::LowLevel,
             created_at: 42,
             saved_at: 43,
             config: LabConfig {
@@ -1234,10 +1307,28 @@ mod tests {
         let back: LabRecord = serde_json::from_str(&text).unwrap();
         assert_eq!(back.id, "abc123");
         assert_eq!(back.version, LAB_RECORD_VERSION);
+        assert_eq!(back.lab_type, LabType::LowLevel);
         assert_eq!(back.config.bridges, vec!["sw1".to_string()]);
+        // Los lab.json antiguos sin `lab_type` se abren como alto nivel.
+        let legacy: LabRecord =
+            serde_json::from_str(r#"{"version":2,"id":"old","name":"Antiguo","config":{}}"#)
+                .unwrap();
+        assert_eq!(legacy.lab_type, LabType::HighLevel);
         // Campos opcionales ausentes de versiones futuras/antiguas no rompen.
         let minimal: LabRecord = serde_json::from_str(r#"{"id":"x","name":"Y"}"#).unwrap();
         assert_eq!(minimal.version, LAB_RECORD_VERSION);
         assert!(minimal.config.vms.is_empty());
+    }
+
+    #[test]
+    fn error_de_arranque_explica_namespaces_y_conserva_log() {
+        let msg = supervisor_start_error(
+            "exit status: 1",
+            "unshare: unshare failed: Operation not permitted",
+        );
+        assert!(msg.contains("namespaces"));
+        assert!(msg.contains("Operation not permitted"));
+        let msg = supervisor_start_error("exit status: 127", "");
+        assert!(msg.contains("revisa el log"));
     }
 }

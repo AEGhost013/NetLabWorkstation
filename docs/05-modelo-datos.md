@@ -134,15 +134,41 @@ tipo de nodo); se persisten en `lab.json` y en las exportaciones.
   "nodes": [ /* LogicalNode[] */ ],
   "cables": [ /* LogicalCable[] */ ],
   "hood_positions": { "iface-o-id": { "x": 0, "y": 0 } },
-  "uplink": { /* UplinkInfo | null */ }
+  "uplink": { /* UplinkInfo | null */ },
+  "realistic": {
+    "scale_m_per_cell": 1.0,
+    "room_width_m": 20.0,
+    "room_height_m": 12.0,
+    "walls": [ /* PlanWall[] */ ],
+    "interference": [ /* InterferenceZone[] */ ],
+    "equipment": { "node-id": { "x": 1.0, "y": 1.0 } },
+    "cables": { "cable-id": { "medium": "utp_cat6", "waypoints": [], "slack_m": 0.0 } },
+    "equipment_costs": { "node-id": 450.0 }
+  }
 }
 ```
+
+- `LogicalPort.connector` (opcional, por defecto ausente/null): conector físico
+  declarado (`rj45`, `sfp`, `sfp_plus`, `serial`). `null` significa «sin declarar»
+  y no genera alertas de compatibilidad.
+- `LogicalConfig.realistic` (`RealisticPlan`) y todos sus campos usan
+  `serde(default)` con valores por defecto (escala 1 m/celda, sala 20×12 m,
+  sin paredes/rutas/costos), de modo que `lab.json` v2 anteriores, exportaciones
+  e instantáneas se leen sin migración. El plano se guarda con
+  `POST /api/labs/{id}/realistic/plan` (y `SetRealisticPlan` en el supervisor);
+  los conectores con `POST .../ports/{port}/connector` (`SetPortConnector`).
+- `PlanWallKind`: `wall`, `partition`, `door`, `cable_tray`; solo pared y
+  tabique bloquean cables. `CableMedium`: `utp_cat5e`, `utp_cat6`, `utp_cat6a`,
+  `fiber_multimode`, `fiber_singlemode`, `dac_twinax`, `serial_console`.
+  `ConnectorKind`: `rj45`, `sfp`, `sfp_plus`, `serial`; `EmiResistance`:
+  `low`, `medium`, `high`.
 
 ### Estado del laboratorio — `LabState`
 
 ```json
 {
   "lab_id": "abc123",
+  "lab_type": "high_level | low_level | realistic",
   "interfaces": [ /* Iface[] */ ],
   "bridges": [ /* BridgeInfo[] */ ],
   "vms": [ /* VmInfo[] */ ],
@@ -162,7 +188,9 @@ tipo de nodo); se persisten en `lab.json` y en las exportaciones.
   `cloud_init`, `cloud_init_profile`, `disk_image`, `offline`, `vnc`, `role`,
   `subtype`.
 - `AuditEvent`: `{ ts, action, ok, detail }`.
-- `LabSummary`: `{ id, name, alive, created_at }`.
+- `LabSummary`: `{ id, name, lab_type, alive, created_at }`.
+- `LabType`: `high_level` (por defecto), `low_level` o `realistic`. Los JSON
+  antiguos sin `lab_type` se interpretan como `high_level`.
 
 ## Persistencia de laboratorios (`lab.json`)
 
@@ -170,8 +198,8 @@ tipo de nodo); se persisten en `lab.json` y en las exportaciones.
 - Permisos: `0600`; escritura atómica (`lab.json.tmp` + rename).
 - Versión actual: **2** (`LAB_RECORD_VERSION`). Incluye `logical`.
 - Se guarda tras cada cambio de topología (bridges, veth, VLAN, VMs, NICs,
-  ISO, cloud-init, nodos lógicos, puertos, cables, configuración de routers y
-  posiciones de ambas vistas).
+  ISO, cloud-init, nodos lógicos, puertos, cables, conectores declarados,
+  configuración de routers, posiciones de ambas vistas y plano realista).
 - Incluye la configuración de cloud-init (y la contraseña, si la hay); por eso
   el archivo es 0600 y no se exporta fuera del estado local.
 - Versiones antiguas:
@@ -188,13 +216,17 @@ Estructura aproximada:
   "version": 2,
   "id": "abc123",
   "name": "Práctica VLAN",
+  "lab_type": "high_level",
   "created_at": 1700000000,
   "config": {
     "bridges": ["lab0"],
     "veths": [],
     "vlans": [],
     "vms": [ /* VmSpec con discos existentes */ ],
-    "logical": { "nodes": [], "cables": [], "hood_positions": {}, "uplink": null }
+    "logical": { "nodes": [], "cables": [], "hood_positions": {}, "uplink": null,
+                 "realistic": { "scale_m_per_cell": 1.0, "room_width_m": 20.0,
+                                "room_height_m": 12.0, "walls": [], "interference": [],
+                                "equipment": {}, "cables": {}, "equipment_costs": {} } }
   }
 }
 ```
@@ -202,7 +234,8 @@ Estructura aproximada:
 ## Instantáneas de topología
 
 - Ruta: `<home>/topology-snapshots/<lab_id>/<name>.json`.
-- Guardan `LabConfig` completo (topología L2 + lógica).
+- Guardan `LabConfig` completo (topología L2 + lógica) y el `lab_type` del
+  laboratorio de origen (opcional; los archivos antiguos usan `high_level`).
 - Restaurar crea un **laboratorio nuevo** recreando bridges, veth, VLAN, VMs
   (con discos nuevos, ISO y cloud-init reaplicados cuando procede).
 - Resumen: `TopologySnapshotSummary` (nombre y metadatos para la UI).
@@ -230,7 +263,7 @@ Dentro de `<home>/labs/<id>/`:
 
 Biblioteca local única y confinada a `<home>/recursos` (constante
 `LIBRARY_DIR`). Al abrirla se crean si faltan las carpetas de categoría
-protegidas `isos/`, `discos/` y `topologias/`.
+protegidas `isos/`, `discos/`, `topologias/` y `presupuestos/`.
 
 ### Tipos
 
@@ -251,7 +284,7 @@ protegidas `isos/`, `discos/` y `topologias/`.
   válido, máximo 16 MiB; resto hasta el límite de subida de ISOs/disco).
 - Se rechazan enlaces simbólicos y se comprueba que la ruta resuelta quede
   dentro de la raíz canónica.
-- Las carpetas de primer nivel (`isos`, `discos`, `topologias`) no se pueden
+- Las carpetas de primer nivel (`isos`, `discos`, `topologias`, `presupuestos`) no se pueden
   renombrar, mover ni eliminar.
 - Las operaciones de escritura fallan si el destino ya existe salvo petición
   explícita de sobrescritura (escritura temporal + rename atómico).

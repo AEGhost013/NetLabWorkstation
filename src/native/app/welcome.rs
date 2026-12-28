@@ -68,8 +68,7 @@ impl NativeApp {
             .on_hover_text("Crear un laboratorio aislado nuevo (Ctrl+N)")
             .clicked()
             {
-                self.new_lab_name.clear();
-                self.show_new_lab = true;
+                self.open_new_lab_dialog();
             }
             if ui
                 .button(format!(
@@ -136,6 +135,7 @@ impl NativeApp {
                 query.is_empty()
                     || lab.name.to_lowercase().contains(&query)
                     || lab.id.to_lowercase().contains(&query)
+                    || lab_type_label(lab.lab_type).to_lowercase().contains(&query)
             })
             .cloned()
             .collect();
@@ -179,8 +179,7 @@ impl NativeApp {
                             )
                             .clicked()
                             {
-                                self.new_lab_name.clear();
-                                self.show_new_lab = true;
+                                self.open_new_lab_dialog();
                             }
                         }
                     });
@@ -218,7 +217,18 @@ impl NativeApp {
                         .color(color),
                     );
                     ui.vertical(|ui| {
-                        ui.strong(&lab.name);
+                        ui.horizontal(|ui| {
+                            ui.strong(&lab.name);
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} {}",
+                                    lab_type_icon(lab.lab_type),
+                                    lab_type_label(lab.lab_type)
+                                ))
+                                .small()
+                                .color(palette().muted),
+                            );
+                        });
                         ui.label(
                             egui::RichText::new(format!(
                                 "Creado {} · {}{}",

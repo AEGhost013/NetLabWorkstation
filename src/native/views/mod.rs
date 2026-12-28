@@ -7,6 +7,7 @@ mod hood;
 mod machines;
 mod network;
 mod plugins;
+mod realistic;
 mod resources;
 mod settings;
 mod terminal;

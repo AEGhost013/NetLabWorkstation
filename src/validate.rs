@@ -23,6 +23,19 @@ pub fn validate_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Valida el nombre visible de un laboratorio (1–48 caracteres, sin
+/// caracteres de control). Se aplica tras recortar espacios exteriores.
+pub fn validate_lab_name(name: &str) -> Result<()> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 48 {
+        bail!("el nombre del laboratorio debe tener entre 1 y 48 caracteres");
+    }
+    if name.chars().any(|c| c.is_control()) {
+        bail!("el nombre del laboratorio contiene caracteres no permitidos");
+    }
+    Ok(())
+}
+
 /// `true` si `value` es seguro como componente de ruta (1–32 caracteres
 /// alfanuméricos o `-`, `_`, `.`, sin `..`, punto inicial ni `-` inicial).
 pub fn safe_component(value: &str) -> bool {
@@ -208,6 +221,16 @@ mod tests {
             assert!(validate_node_icon(icon).is_ok());
         }
         assert!(validate_node_icon("cohete").is_err());
+    }
+
+    #[test]
+    fn valida_nombre_de_laboratorio() {
+        assert!(validate_lab_name("Prácticas de enrutamiento").is_ok());
+        assert!(validate_lab_name("  lab  ").is_ok());
+        assert!(validate_lab_name("").is_err());
+        assert!(validate_lab_name("   ").is_err());
+        assert!(validate_lab_name(&"a".repeat(49)).is_err());
+        assert!(validate_lab_name("lab\nmalo").is_err());
     }
 
     #[test]

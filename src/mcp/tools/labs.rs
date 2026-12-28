@@ -19,9 +19,14 @@ pub(super) fn schemas() -> Vec<Value> {
         }),
         json!({
             "name": "netlab_create_lab",
-            "description": "Crea un laboratorio nuevo con su propio netns y el bridge lab0.",
+            "description": "Crea un laboratorio nuevo con su propio netns y el bridge lab0. El tipo (high_level, low_level o realistic) es opcional y por defecto high_level.",
             "inputSchema": schema(json!({
-                "name": { "type": "string", "description": "Nombre visible del laboratorio" }
+                "name": { "type": "string", "description": "Nombre visible del laboratorio" },
+                "lab_type": {
+                    "type": "string",
+                    "enum": ["high_level", "low_level", "realistic"],
+                    "description": "Tipo de laboratorio: high_level (equipos), low_level (primitivas Linux) o realistic (plano y costos)"
+                }
             }), &["name"])
         }),
         json!({
@@ -55,11 +60,16 @@ pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, To
         }
         "netlab_create_lab" => {
             let lab_name = req_str(args, "name")?;
-            api.call(
-                "POST",
-                "/api/labs".into(),
-                Some(json!({ "name": lab_name })),
-            )
+            let mut body = json!({ "name": lab_name });
+            if let Some(lab_type) = args.get("lab_type").and_then(Value::as_str) {
+                let parsed = crate::protocol::LabType::parse(lab_type).ok_or_else(|| {
+                    ToolError::Failed(
+                        "lab_type inválido; usa high_level, low_level o realistic".into(),
+                    )
+                })?;
+                body["lab_type"] = json!(parsed.key());
+            }
+            api.call("POST", "/api/labs".into(), Some(body))
         }
         "netlab_delete_lab" => {
             let lab = req_str(args, "lab_id")?;

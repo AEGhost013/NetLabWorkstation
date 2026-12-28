@@ -12,14 +12,29 @@ pub(super) fn non_empty(value: &str) -> Option<String> {
     }
 }
 
-pub(super) fn subtype_options(kind: &str, backend: &str) -> Vec<(&'static str, &'static str)> {
+/// Opciones de subtipo adaptadas al tipo de laboratorio: en bajo nivel no se
+/// habla de PC/servidor comerciales sino de VMs genéricas.
+pub(super) fn subtype_options_for(
+    lab_type: LabType,
+    kind: &str,
+    backend: &str,
+) -> Vec<(&'static str, &'static str)> {
     if kind == "equipment" {
-        return vec![
-            ("pc", "PC Linux"),
-            ("server", "Servidor"),
-            ("cloud", "Cloud-init (Debian/Ubuntu)"),
-            ("alpine", "Alpine Cloud (Tiny Cloud sin red)"),
-        ];
+        return if lab_type.uses_commercial_equipment() {
+            vec![
+                ("pc", "PC Linux"),
+                ("server", "Servidor"),
+                ("cloud", "Cloud-init (Debian/Ubuntu)"),
+                ("alpine", "Alpine Cloud (Tiny Cloud sin red)"),
+            ]
+        } else {
+            vec![
+                ("pc", "VM Linux genérica"),
+                ("server", "VM servidor"),
+                ("cloud", "VM cloud-init (Debian/Ubuntu)"),
+                ("alpine", "VM Alpine Cloud (sin red)"),
+            ]
+        };
     }
     if backend == "vm" {
         return vec![("vm", "VM")];
@@ -56,9 +71,7 @@ pub(super) fn parse_backend(backend: &str) -> NodeBackend {
 
 pub(super) fn build_vm_spec(form: &VmForm) -> Result<VmSpec, String> {
     let name = form.name.trim().to_string();
-    if name.is_empty() {
-        return Err("Indica un nombre para la VM".into());
-    }
+    crate::validate::validate_vm_name(&name).map_err(|e| format!("Nombre de VM: {e}"))?;
     let nics: Vec<NicSpec> = if form.offline {
         Vec::new()
     } else {
@@ -165,9 +178,7 @@ pub(super) fn build_vm_spec(form: &VmForm) -> Result<VmSpec, String> {
 
 pub(super) fn build_node_request(form: &NodeForm) -> Result<NodeCreateRequest, String> {
     let name = form.name.trim().to_string();
-    if name.is_empty() {
-        return Err("Indica un nombre para el nodo".into());
-    }
+    crate::validate::validate_logical_name(&name).map_err(|e| format!("Nombre de nodo: {e}"))?;
     let kind = parse_kind(&form.kind);
     let backend = parse_backend(&form.backend);
     let vm = if backend == NodeBackend::Vm {
@@ -322,6 +333,9 @@ mod tests {
         f.name = "  ".into();
         assert!(build_vm_spec(&f).unwrap_err().contains("nombre"));
         let mut f = vm_form();
+        f.name = "vm con espacios".into();
+        assert!(build_vm_spec(&f).unwrap_err().contains("Nombre de VM"));
+        let mut f = vm_form();
         f.nics.clear();
         assert!(build_vm_spec(&f).unwrap_err().contains("NIC"));
     }
@@ -337,6 +351,16 @@ mod tests {
         f.disk_image = "/isos/alpine.qcow2".into();
         let spec = build_vm_spec(&f).expect("spec válido");
         assert!(spec.cloud_init.is_some());
+    }
+
+    #[test]
+    fn subtipos_cambian_terminologia_en_bajo_nivel() {
+        let high = subtype_options_for(LabType::HighLevel, "equipment", "vm");
+        let low = subtype_options_for(LabType::LowLevel, "equipment", "vm");
+        assert_eq!(high[0].0, low[0].0);
+        assert_eq!(high[0].1, "PC Linux");
+        assert_eq!(low[0].1, "VM Linux genérica");
+        assert!(low.iter().all(|(_, label)| label.contains("VM")));
     }
 
     #[test]
@@ -363,5 +387,10 @@ mod tests {
         let req = build_node_request(&form).expect("nodo internet válido");
         assert_eq!(req.kind, NodeKind::Internet);
         assert_eq!(req.backend, NodeBackend::Uplink);
+
+        form.name = "nombre con espacios".into();
+        assert!(build_node_request(&form)
+            .unwrap_err()
+            .contains("Nombre de nodo"));
     }
 }

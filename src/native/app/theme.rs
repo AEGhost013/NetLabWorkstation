@@ -952,7 +952,10 @@ pub(in crate::native) fn window_control_button(
         egui::FontId::proportional(13.0),
         icon_color,
     );
-    response.on_hover_text(tooltip).clicked()
+    let response = response.on_hover_text(tooltip);
+    super::help::note(ui, &response, tooltip);
+    let details = super::help::detail_for(tooltip, tooltip);
+    response.clicked() && !super::help::register(ui, &response, tooltip, tooltip, &details)
 }
 
 /// Botón grande del ribbon: icono arriba, etiqueta debajo y tooltip.
@@ -1049,8 +1052,10 @@ fn ribbon_button_impl(
     } else {
         format!("{tooltip} · Requiere un laboratorio abierto")
     };
-    let response = response.on_hover_text(tip);
-    enabled && response.clicked()
+    let response = response.on_hover_text(&tip);
+    let details = super::help::detail_for(label, &tip);
+    let intercepted = super::help::register(ui, &response, label, &tip, &details);
+    enabled && response.clicked() && !intercepted
 }
 
 /// Fila de menú contextual/desplegable con icono, etiqueta y atajo opcional.
@@ -1065,7 +1070,14 @@ pub(in crate::native) fn menu_item(
     if let Some(shortcut) = shortcut {
         button = button.shortcut_text(shortcut);
     }
-    ui.add_enabled(enabled, button).clicked()
+    let response = ui.add_enabled(enabled, button);
+    super::help::note(ui, &response, label);
+    if enabled {
+        let details = super::help::detail_for(label, label);
+        response.clicked() && !super::help::register(ui, &response, label, label, &details)
+    } else {
+        false
+    }
 }
 
 /// Variante destructiva de [`menu_item`], con texto en color de peligro.
@@ -1081,7 +1093,14 @@ pub(in crate::native) fn danger_menu_item(
     if let Some(shortcut) = shortcut {
         button = button.shortcut_text(shortcut);
     }
-    ui.add_enabled(enabled, button).clicked()
+    let response = ui.add_enabled(enabled, button);
+    super::help::note(ui, &response, label);
+    if enabled {
+        let details = super::help::detail_for(label, label);
+        response.clicked() && !super::help::register(ui, &response, label, label, &details)
+    } else {
+        false
+    }
 }
 
 /// Botón primario reutilizable para acciones principales de vistas y diálogos.

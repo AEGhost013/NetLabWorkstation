@@ -27,6 +27,7 @@ pub(in crate::native) enum ShortcutAction {
     Cancel,
     Rename,
     CycleTheme,
+    WhatIsThis,
 }
 
 /// Definición única de un atajo: teclas visibles, descripción y enlaces
@@ -53,6 +54,12 @@ const CTRL_SHIFT: egui::Modifiers = egui::Modifiers {
 /// Orden de prioridad: los atajos con más modificadores van antes que sus
 /// variantes simples (p. ej. `Shift+F5` antes de `F5`).
 pub(in crate::native) const SHORTCUTS: &[ShortcutSpec] = &[
+    ShortcutSpec {
+        action: ShortcutAction::WhatIsThis,
+        keys: "Shift+F1",
+        label: "Modo ¿Qué es esto?",
+        bindings: &[sc(egui::Modifiers::SHIFT, egui::Key::F1)],
+    },
     ShortcutSpec {
         action: ShortcutAction::Home,
         keys: "Ctrl+H",
@@ -311,6 +318,8 @@ impl NativeApp {
             || self.show_new_link
             || self.show_new_vlan
             || self.show_topo_snaps
+            || self.node_appearance.is_some()
+            || self.node_rename.is_some()
             || self.snapshot_vm.is_some()
             || self.iso_edit_vm.is_some()
             || self.shared_edit_vm.is_some()
@@ -359,8 +368,7 @@ impl NativeApp {
         match action {
             ShortcutAction::Home => self.view = View::Welcome,
             ShortcutAction::NewLab => {
-                self.new_lab_name.clear();
-                self.show_new_lab = true;
+                self.open_new_lab_dialog();
             }
             ShortcutAction::ToggleExplorer => self.explorer_visible = !self.explorer_visible,
             ShortcutAction::ToggleInspector => self.inspector_visible = !self.inspector_visible,
@@ -404,6 +412,11 @@ impl NativeApp {
             ShortcutAction::Rename => self.rename_selected_resource(),
             ShortcutAction::Cancel => self.cancel_selection_or_help(),
             ShortcutAction::CycleTheme => self.cycle_theme(ctx),
+            ShortcutAction::WhatIsThis => {
+                self.help_mode = !self.help_mode;
+                self.help_popup = None;
+                help::sync_mode(ctx, self.help_mode);
+            }
         }
     }
 
@@ -432,6 +445,13 @@ impl NativeApp {
     }
 
     fn cancel_selection_or_help(&mut self) {
+        if self.help_mode {
+            self.help_mode = false;
+            return;
+        }
+        if self.help_popup.take().is_some() {
+            return;
+        }
         if self.show_shortcuts {
             self.show_shortcuts = false;
             return;
@@ -584,6 +604,8 @@ impl NativeApp {
     }
 
     fn show_help_windows(&mut self, ctx: &egui::Context) {
+        help::show_popup_window(ctx, &mut self.help_popup);
+        self.show_manual_window(ctx);
         if self.show_shortcuts {
             egui::Window::new("Atajos de teclado")
                 .movable(true)

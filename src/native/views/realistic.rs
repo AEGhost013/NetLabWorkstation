@@ -1,0 +1,810 @@
+//! Plano físico 2D, validación en vivo y presupuesto del laboratorio realista.
+//!
+//! La vista dibuja la sala a escala (metros → píxeles con la escala del
+//! plano), permite arrastrar equipos, seleccionar cables y muestra alertas de
+//! distancia, paredes, interferencias y conectores. El presupuesto se calcula
+//! con funciones puras de [`crate::realistic`] y se exporta a la biblioteca de
+//! recursos mediante el cliente HTTP compartido.
+
+use crate::native::app::*;
+use crate::protocol::*;
+use crate::realistic::*;
+use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use std::collections::HashMap;
+
+/// Posición de un equipo en metros: la guardada en el plano o una disposición
+/// provisional dentro de la sala para equipos aún no colocados.
+fn node_plan_pos(plan: &RealisticPlan, node: &LogicalNode, index: usize) -> PlanPoint {
+    if let Some(point) = plan.equipment.get(&node.id) {
+        return *point;
+    }
+    let cols = (plan.room_width_m / 3.0).floor().max(1.0) as usize;
+    let col = index % cols;
+    let row = index / cols;
+    PlanPoint {
+        x: (1.5 + col as f64 * 3.0).min((plan.room_width_m - 0.5).max(0.5)),
+        y: (1.5 + row as f64 * 2.5).min((plan.room_height_m - 0.5).max(0.5)),
+    }
+}
+
+fn meters_to_screen(rect: Rect, pan: Vec2, px_per_m: f32, p: PlanPoint) -> Pos2 {
+    Pos2::new(
+        rect.min.x + pan.x + p.x as f32 * px_per_m,
+        rect.min.y + pan.y + p.y as f32 * px_per_m,
+    )
+}
+
+fn screen_to_meters(rect: Rect, pan: Vec2, px_per_m: f32, screen: Pos2) -> PlanPoint {
+    PlanPoint {
+        x: ((screen.x - rect.min.x - pan.x) / px_per_m) as f64,
+        y: ((screen.y - rect.min.y - pan.y) / px_per_m) as f64,
+    }
+}
+
+fn clamp_to_room(plan: &RealisticPlan, mut p: PlanPoint) -> PlanPoint {
+    p.x = p.x.clamp(0.0, plan.room_width_m);
+    p.y = p.y.clamp(0.0, plan.room_height_m);
+    p
+}
+
+fn point_polyline_distance(ptr: Pos2, points: &[Pos2]) -> f32 {
+    points
+        .windows(2)
+        .map(|seg| {
+            let a = seg[0];
+            let b = seg[1];
+            let ab = b - a;
+            let len2 = ab.length_sq();
+            if len2 <= f32::EPSILON {
+                (ptr - a).length()
+            } else {
+                let t = ((ptr - a).dot(ab) / len2).clamp(0.0, 1.0);
+                (ptr - (a + ab * t)).length()
+            }
+        })
+        .fold(f32::INFINITY, f32::min)
+}
+
+fn wall_color(kind: PlanWallKind) -> Color32 {
+    match kind {
+        PlanWallKind::Wall => palette().text,
+        PlanWallKind::Partition => palette().muted,
+        PlanWallKind::Door => palette().running,
+        PlanWallKind::CableTray => palette().warn,
+    }
+}
+
+impl NativeApp {
+    /// Vista principal del laboratorio realista: plano 2D con sala, paredes,
+    /// interferencias, equipos, rutas de cables y alertas de validación.
+    pub(in crate::native) fn view_realistic_plan(&mut self, ui: &mut egui::Ui, lab: &LabState) {
+        let mut plan = lab.logical.realistic.clone();
+        let alerts = validate_realistic(&lab.logical);
+        let mut header_edit_plan = false;
+        let mut header_catalog = false;
+
+        ui.horizontal(|ui| {
+            ui.heading("Plano 2D realista");
+            ui.separator();
+            let zoom_out = ui.button("−").on_hover_text("Alejar (Ctrl+-)");
+            help::note(ui, &zoom_out, "Alejar (Ctrl+-)");
+            if help::clicked(
+                ui,
+                &zoom_out,
+                "Alejar",
+                "Alejar (Ctrl+-)",
+                "Reduce el zoom del lienzo para ver más parte de la topología.",
+            ) {
+                self.topo_zoom = (self.topo_zoom * 0.85).max(0.4);
+            }
+            let zoom_in = ui.button("+").on_hover_text("Acercar (Ctrl++)");
+            help::note(ui, &zoom_in, "Acercar (Ctrl++)");
+            if help::clicked(
+                ui,
+                &zoom_in,
+                "Acercar",
+                "Acercar (Ctrl++)",
+                "Aumenta el zoom del lienzo para inspeccionar nodos y cables con más detalle.",
+            ) {
+                self.topo_zoom = (self.topo_zoom * 1.15).min(2.4);
+            }
+            let center = ui.button("Centrar").on_hover_text("Centrar vista (Ctrl+0)");
+            help::note(ui, &center, "Centrar vista (Ctrl+0)");
+            if help::clicked(
+                ui,
+                &center,
+                "Centrar vista",
+                "Centrar vista (Ctrl+0)",
+                "Restablece el zoom al 100 % y el desplazamiento al origen del lienzo.",
+            ) {
+                self.topo_zoom = 1.0;
+                self.topo_pan = Vec2::ZERO;
+            }
+            let edit_plan = ui.button("Editar plano…");
+            help::note(ui, &edit_plan, "Editar escala, sala, paredes, interferencias y costes");
+            if help::clicked(
+                ui,
+                &edit_plan,
+                "Editar plano…",
+                "Editar escala, sala, paredes, interferencias y costes",
+                "Abre el editor del plano 2D realista: escala, dimensiones, paredes, puertas, bandejas, zonas EMI y coste de cada equipo.",
+            ) {
+                header_edit_plan = true;
+            }
+            let catalog = ui.button("Catálogo de cables");
+            help::note(ui, &catalog, "Abrir el catálogo comparativo de cables y medios");
+            if help::clicked(
+                ui,
+                &catalog,
+                "Catálogo de cables",
+                "Abrir el catálogo comparativo de cables y medios",
+                "Muestra velocidad, alcance, EMI, conectores y costes de todos los medios disponibles, con su ficha técnica.",
+            ) {
+                header_catalog = true;
+            }
+            ui.label(
+                egui::RichText::new(format!(
+                    "1 celda = {} m · Sala {} × {} m",
+                    format_meters(plan.scale_m_per_cell),
+                    plan.room_width_m,
+                    plan.room_height_m
+                ))
+                .small()
+                .color(palette().muted),
+            );
+        });
+        if header_edit_plan {
+            self.realistic_plan_editor = Some(lab.logical.realistic.clone());
+        }
+        if header_catalog {
+            self.show_cable_catalog = true;
+        }
+        if !alerts.is_empty() {
+            egui::CollapsingHeader::new(format!("Alertas de validación ({})", alerts.len()))
+                .default_open(true)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(84.0)
+                        .id_salt("realistic-alerts")
+                        .show(ui, |ui| {
+                            for alert in &alerts {
+                                let color = if alert.severity == AlertSeverity::Error {
+                                    palette().err
+                                } else {
+                                    palette().warn
+                                };
+                                let icon = if alert.severity == AlertSeverity::Error {
+                                    egui_phosphor::regular::X_CIRCLE
+                                } else {
+                                    egui_phosphor::regular::WARNING
+                                };
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{icon} {} — {}: {}",
+                                        alert.cable_label,
+                                        alert.severity.label(),
+                                        alert.message
+                                    ))
+                                    .small()
+                                    .color(color),
+                                );
+                            }
+                        });
+                });
+        }
+        if let Some(pick) = self.port_pick.clone() {
+            let node_name = lab
+                .logical
+                .nodes
+                .iter()
+                .find(|n| n.id == pick.node)
+                .map(|n| n.name.clone())
+                .unwrap_or_else(|| pick.node.clone());
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Cableando desde {node_name}:{} — elige un puerto destino",
+                        pick.port
+                    ))
+                    .color(palette().warn),
+                );
+                let cancel = ui.small_button("Cancelar");
+                help::note(ui, &cancel, "Cancelar el cableado en curso");
+                if help::clicked(
+                    ui,
+                    &cancel,
+                    "Cancelar cableado",
+                    "Cancelar el cableado en curso",
+                    "Cancela la selección del primer puerto y sale del modo de conexión.",
+                ) {
+                    self.port_pick = None;
+                }
+            });
+        }
+        ui.separator();
+
+        let size = egui::vec2(
+            ui.available_width().max(200.0),
+            ui.available_height().max(200.0),
+        );
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        help::note(
+            ui,
+            &response,
+            "Plano 2D: arrastra equipos, rueda para zoom y clic en un cable para inspeccionarlo",
+        );
+        let help_canvas_click = help::is_mode(ui.ctx()) && response.clicked();
+        if help_canvas_click {
+            help::trigger(
+                ui.ctx(),
+                "Plano 2D realista",
+                "Sala a escala con equipos, paredes, zonas de interferencia y rutas de cables",
+                "Arrastra equipos para colocarlos en metros, usa la rueda para acercar/alejar y el botón central para desplazar el plano. Haz clic en un cable o equipo para inspeccionarlo; las alertas de distancia, paredes, EMI y conectores se recalculan automáticamente.",
+            );
+        }
+
+        // Zoom con rueda manteniendo fijo el punto bajo el cursor.
+        if let Some(ptr) = response.hover_pos() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll.abs() > 0.1 {
+                let old_zoom = self.topo_zoom;
+                let new_zoom = (old_zoom * (1.0 + scroll * 0.0015)).clamp(0.4, 2.4);
+                if (new_zoom - old_zoom).abs() > f32::EPSILON {
+                    let old_ppm = 40.0 / plan.scale_m_per_cell.clamp(0.05, 20.0) as f32 * old_zoom;
+                    let m = screen_to_meters(rect, self.topo_pan, old_ppm, ptr);
+                    let new_ppm = 40.0 / plan.scale_m_per_cell.clamp(0.05, 20.0) as f32 * new_zoom;
+                    self.topo_zoom = new_zoom;
+                    self.topo_pan = Vec2::new(
+                        ptr.x - rect.min.x - m.x as f32 * new_ppm,
+                        ptr.y - rect.min.y - m.y as f32 * new_ppm,
+                    );
+                }
+            }
+        }
+        if response.dragged_by(egui::PointerButton::Middle) {
+            self.topo_pan += response.drag_delta();
+        }
+
+        let pan = self.topo_pan;
+        let zoom = self.topo_zoom;
+        let px_per_m = 40.0 / plan.scale_m_per_cell.clamp(0.05, 20.0) as f32 * zoom;
+
+        let mut positions: HashMap<String, PlanPoint> = HashMap::new();
+        for (i, node) in lab.logical.nodes.iter().enumerate() {
+            positions.insert(node.id.clone(), node_plan_pos(&plan, node, i));
+        }
+
+        // Rutas actuales de los cables para dibujar y hacer hit-testing.
+        let cable_routes: Vec<(String, Vec<PlanPoint>, Vec<Pos2>)> = lab
+            .logical
+            .cables
+            .iter()
+            .filter_map(|cable| {
+                let install = plan.cables.get(&cable.id).cloned().unwrap_or_default();
+                let route = cable_route(&plan, cable, &install)?;
+                let screen = route
+                    .iter()
+                    .map(|p| meters_to_screen(rect, pan, px_per_m, *p))
+                    .collect();
+                Some((cable.id.clone(), route, screen))
+            })
+            .collect();
+
+        let ptr_m = response
+            .interact_pointer_pos()
+            .map(|ptr| screen_to_meters(rect, pan, px_per_m, ptr));
+
+        // Arrastre en curso de un equipo.
+        if let Some((node_id, offset)) = self.drag_node.clone() {
+            if let Some(m) = ptr_m {
+                let next = clamp_to_room(
+                    &plan,
+                    PlanPoint {
+                        x: m.x - offset.x as f64,
+                        y: m.y - offset.y as f64,
+                    },
+                );
+                if let Some(old) = positions.get(&node_id) {
+                    if (old.x - next.x).abs() + (old.y - next.y).abs() > 0.02 {
+                        self.drag_moved = true;
+                    }
+                }
+                positions.insert(node_id.clone(), next);
+                plan.equipment.insert(node_id.clone(), next);
+                if let Some(state) = &mut self.lab_state {
+                    state.logical.realistic.equipment.insert(node_id, next);
+                }
+            }
+        }
+
+        // Clic primario: puertos no aplican; selecciona cable, equipo o vacía.
+        if !help_canvas_click && response.clicked() {
+            if let Some(ptr) = response.interact_pointer_pos() {
+                let mut hit_cable = None;
+                for (id, _, screen) in &cable_routes {
+                    if screen.len() >= 2 && point_polyline_distance(ptr, screen) <= 9.0 {
+                        hit_cable = Some(id.clone());
+                        break;
+                    }
+                }
+                if let Some(cable_id) = hit_cable {
+                    self.selected_cable = Some(cable_id);
+                    self.selected_node = None;
+                    self.hood_selected = None;
+                } else {
+                    let mut hit_node = None;
+                    for node in lab.logical.nodes.iter().rev() {
+                        if let Some(p) = positions.get(&node.id) {
+                            let center = meters_to_screen(rect, pan, px_per_m, *p);
+                            let node_rect = Rect::from_center_size(
+                                center,
+                                Vec2::new(116.0 * zoom, 48.0 * zoom),
+                            );
+                            if node_rect.expand(6.0).contains(ptr) {
+                                hit_node = Some(node.id.clone());
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(node_id) = hit_node {
+                        self.selected_node = Some(node_id);
+                        self.selected_cable = None;
+                        self.hood_selected = None;
+                    } else {
+                        self.selected_node = None;
+                        self.selected_cable = None;
+                        self.hood_selected = None;
+                    }
+                }
+            }
+        }
+
+        // Inicio de arrastre de equipo.
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            if let (Some(ptr), Some(m)) = (response.interact_pointer_pos(), ptr_m) {
+                let mut hit = None;
+                for node in lab.logical.nodes.iter().rev() {
+                    if let Some(p) = positions.get(&node.id) {
+                        let center = meters_to_screen(rect, pan, px_per_m, *p);
+                        let node_rect =
+                            Rect::from_center_size(center, Vec2::new(116.0 * zoom, 48.0 * zoom));
+                        if node_rect.expand(6.0).contains(ptr) {
+                            hit = Some((node.id.clone(), *p));
+                            break;
+                        }
+                    }
+                }
+                if let Some((node_id, p)) = hit {
+                    self.selected_node = Some(node_id.clone());
+                    self.selected_cable = None;
+                    self.hood_selected = None;
+                    self.drag_node =
+                        Some((node_id, Vec2::new((m.x - p.x) as f32, (m.y - p.y) as f32)));
+                    self.drag_moved = false;
+                }
+            }
+        }
+
+        if response.drag_stopped_by(egui::PointerButton::Primary) {
+            if let Some((node_id, _)) = self.drag_node.take() {
+                if self.drag_moved {
+                    if let Some(state) = &mut self.lab_state {
+                        if let Some(p) = positions.get(&node_id) {
+                            state
+                                .logical
+                                .realistic
+                                .equipment
+                                .insert(node_id.clone(), *p);
+                        }
+                    }
+                    let save_plan = self
+                        .lab_state
+                        .as_ref()
+                        .map(|state| state.logical.realistic.clone());
+                    if let (Some(lab_id), Some(save_plan)) = (self.current_lab.clone(), save_plan) {
+                        self.spawn_action("Mover equipo", move |c| {
+                            c.set_realistic_plan(&lab_id, &save_plan)?;
+                            Ok(String::new())
+                        });
+                    }
+                }
+                self.drag_moved = false;
+            }
+        }
+
+        // Fondo, cuadrícula y sala.
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, palette().canvas_deep);
+        let cell_px = 40.0 * zoom;
+        if cell_px > 8.0 {
+            let grid_color = palette().grid_line;
+            let mut x = rect.min.x + pan.x.rem_euclid(cell_px);
+            while x < rect.max.x {
+                painter.line_segment(
+                    [Pos2::new(x, rect.min.y), Pos2::new(x, rect.max.y)],
+                    Stroke::new(1.0, grid_color),
+                );
+                x += cell_px;
+            }
+            let mut y = rect.min.y + pan.y.rem_euclid(cell_px);
+            while y < rect.max.y {
+                painter.line_segment(
+                    [Pos2::new(rect.min.x, y), Pos2::new(rect.max.x, y)],
+                    Stroke::new(1.0, grid_color),
+                );
+                y += cell_px;
+            }
+        }
+        let room_a = meters_to_screen(rect, pan, px_per_m, PlanPoint { x: 0.0, y: 0.0 });
+        let room_b = meters_to_screen(
+            rect,
+            pan,
+            px_per_m,
+            PlanPoint {
+                x: plan.room_width_m,
+                y: plan.room_height_m,
+            },
+        );
+        let room_rect = Rect::from_two_pos(room_a, room_b);
+        painter.rect_filled(room_rect, 0.0, palette().canvas_fill);
+        painter.rect_stroke(
+            room_rect,
+            0.0,
+            Stroke::new(2.0, palette().border),
+            egui::StrokeKind::Inside,
+        );
+
+        // Zonas de interferencia.
+        for zone in &plan.interference {
+            let center = meters_to_screen(rect, pan, px_per_m, zone.center);
+            let radius = (zone.radius_m as f32 * px_per_m).max(1.0);
+            painter.circle_filled(
+                center,
+                radius,
+                Color32::from_rgba_unmultiplied(240, 140, 40, 26),
+            );
+            painter.circle_stroke(center, radius, Stroke::new(1.5, palette().warn));
+            painter.text(
+                Pos2::new(center.x, center.y - radius - 8.0),
+                egui::Align2::CENTER_CENTER,
+                if zone.label.trim().is_empty() {
+                    "Interferencias"
+                } else {
+                    zone.label.as_str()
+                },
+                FontId::proportional(10.0),
+                palette().warn,
+            );
+        }
+
+        // Paredes, tabiques, puertas y bandejas.
+        for wall in &plan.walls {
+            let a = meters_to_screen(rect, pan, px_per_m, wall.a);
+            let b = meters_to_screen(rect, pan, px_per_m, wall.b);
+            let color = wall_color(wall.kind);
+            let width = match wall.kind {
+                PlanWallKind::Wall => 4.0,
+                PlanWallKind::Partition => 2.5,
+                PlanWallKind::Door | PlanWallKind::CableTray => 3.0,
+            };
+            painter.line_segment([a, b], Stroke::new(width, color));
+            let mid = Pos2::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+            let label = if wall.label.trim().is_empty() {
+                wall.kind.label().to_string()
+            } else {
+                format!("{} ({})", wall.label, wall.kind.label())
+            };
+            painter.text(
+                mid - Vec2::new(0.0, 9.0),
+                egui::Align2::CENTER_CENTER,
+                label,
+                FontId::proportional(9.5),
+                color,
+            );
+        }
+
+        // Cables.
+        for (id, _, screen) in &cable_routes {
+            let selected = self.selected_cable.as_deref() == Some(id.as_str());
+            let cable_alerts: Vec<&CableAlert> =
+                alerts.iter().filter(|a| &a.cable_id == id).collect();
+            let has_error = cable_alerts
+                .iter()
+                .any(|a| a.severity == AlertSeverity::Error);
+            let has_warning = !cable_alerts.is_empty();
+            let color = if selected {
+                palette().warn
+            } else if has_error {
+                palette().err
+            } else if has_warning {
+                palette().warn
+            } else {
+                palette().running
+            };
+            for seg in screen.windows(2) {
+                painter.line_segment(
+                    [seg[0], seg[1]],
+                    Stroke::new(if selected { 3.5 } else { 2.2 }, color),
+                );
+            }
+            for (idx, p) in screen.iter().enumerate() {
+                if idx == 0 || idx + 1 == screen.len() {
+                    painter.circle_filled(*p, 3.5, color);
+                } else {
+                    painter.circle_stroke(*p, 4.0, Stroke::new(2.0, color));
+                }
+            }
+        }
+
+        // Equipos.
+        for node in &lab.logical.nodes {
+            let Some(p) = positions.get(&node.id) else {
+                continue;
+            };
+            let center = meters_to_screen(rect, pan, px_per_m, *p);
+            let node_rect = Rect::from_center_size(center, Vec2::new(116.0 * zoom, 48.0 * zoom));
+            let selected = self.selected_node.as_deref() == Some(node.id.as_str());
+            let visual = NodeVisual::from_node(node);
+            let accent = visual.resolved_color(node.kind);
+            let corner = egui::CornerRadius::same((8.0 * zoom).clamp(3.0, 12.0) as u8);
+            painter.rect_filled(node_rect, corner, palette().topology_node_fill);
+            painter.rect_stroke(
+                node_rect,
+                corner,
+                Stroke::new(
+                    if selected { 2.5 } else { 1.2 },
+                    if selected { palette().warn } else { accent },
+                ),
+                egui::StrokeKind::Inside,
+            );
+            let pos_text = format!("{:.1}, {:.1} m", p.x, p.y);
+            painter.text(
+                Pos2::new(node_rect.center().x, node_rect.min.y + 15.0 * zoom),
+                egui::Align2::CENTER_CENTER,
+                format!("{} {}", visual.glyph(node.kind), node.name),
+                FontId::proportional((12.0 * zoom).clamp(8.0, 18.0)),
+                palette().topology_node_text,
+            );
+            painter.text(
+                Pos2::new(node_rect.center().x, node_rect.min.y + 33.0 * zoom),
+                egui::Align2::CENTER_CENTER,
+                pos_text,
+                FontId::proportional((9.5 * zoom).clamp(7.0, 12.0)),
+                palette().muted,
+            );
+        }
+
+        if lab.logical.nodes.is_empty() {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Sin equipos: añade equipos con «Nuevo equipo» y arrástralos por el plano.",
+                FontId::proportional(14.0),
+                palette().empty_text,
+            );
+        }
+    }
+
+    /// Ficha del cable seleccionado en el inspector: medio, longitud, ficha
+    /// técnica, alertas y acceso al editor de ruta y al catálogo comparativo.
+    pub(in crate::native) fn realistic_cable_inspector(
+        &mut self,
+        ui: &mut egui::Ui,
+        lab: &LabState,
+        cable: &LogicalCable,
+    ) {
+        let plan = &lab.logical.realistic;
+        let install = plan.cables.get(&cable.id).cloned().unwrap_or_default();
+        let spec = cable_spec(install.medium);
+        let length =
+            cable_route(plan, cable, &install).map(|route| route_length_m(&route, install.slack_m));
+        ui.separator();
+        ui.strong("Instalación física");
+        ui.horizontal(|ui| {
+            ui.label(format!("Medio: {}", spec.label));
+            if help::cable_info_button(ui, install.medium) {
+                self.cable_info = Some(install.medium);
+            }
+        });
+        match length {
+            Some(len) => {
+                let over = len > spec.max_distance_m + 1e-9;
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Longitud calculada: {} (máx. {})",
+                        format_meters(len),
+                        format_meters(spec.max_distance_m)
+                    ))
+                    .color(if over { palette().err } else { palette().text }),
+                );
+            }
+            None => {
+                ui.label(
+                    egui::RichText::new("Sin posición de ambos equipos en el plano")
+                        .color(palette().warn),
+                );
+            }
+        }
+        ui.label(
+            egui::RichText::new(format!(
+                "Holgura vertical/rack: {} · {} punto(s) de ruta",
+                format_meters(install.slack_m),
+                install.waypoints.len()
+            ))
+            .small()
+            .color(palette().muted),
+        );
+        ui.label(
+            egui::RichText::new(format!(
+                "Velocidad máx.: {} · EMI: {} · Conector: {}",
+                spec.max_speed_label,
+                spec.emi_resistance.label(),
+                spec.connector_label
+            ))
+            .small()
+            .color(palette().muted),
+        );
+        let cable_alerts: Vec<CableAlert> = validate_realistic(&lab.logical)
+            .into_iter()
+            .filter(|a| a.cable_id == cable.id)
+            .collect();
+        for alert in &cable_alerts {
+            let color = if alert.severity == AlertSeverity::Error {
+                palette().err
+            } else {
+                palette().warn
+            };
+            ui.label(
+                egui::RichText::new(format!("{}: {}", alert.severity.label(), alert.message))
+                    .small()
+                    .color(color),
+            );
+        }
+        ui.horizontal_wrapped(|ui| {
+            let edit = ui.button("Editar medio y ruta…");
+            help::note(ui, &edit, "Cambiar el medio, la holgura y los puntos de ruta del cable");
+            if help::clicked(
+                ui,
+                &edit,
+                "Editar medio y ruta…",
+                "Cambiar el medio, la holgura y los puntos de ruta del cable",
+                "Abre el formulario del cable para elegir otro medio, ajustar la holgura vertical/rack y definir puntos intermedios que rodeen paredes.",
+            ) {
+                let name = format!(
+                    "{}:{} ↔ {}:{}",
+                    cable.a.node, cable.a.port, cable.b.node, cable.b.port
+                );
+                self.cable_route_form = Some(CableRouteForm {
+                    cable_id: cable.id.clone(),
+                    cable_name: name,
+                    medium: install.medium,
+                    slack_m: install.slack_m,
+                    waypoints: install.waypoints.clone(),
+                });
+            }
+            let catalog = ui.button("Catálogo de cables");
+            help::note(ui, &catalog, "Abrir el catálogo comparativo de cables y medios");
+            if help::clicked(
+                ui,
+                &catalog,
+                "Catálogo de cables",
+                "Abrir el catálogo comparativo de cables y medios",
+                "Muestra velocidad, alcance, EMI, conectores y costes de todos los medios disponibles, con su ficha técnica.",
+            ) {
+                self.show_cable_catalog = true;
+            }
+        });
+    }
+
+    /// Panel del cajón inferior con el presupuesto (BOM) y acciones de
+    /// exportación a la biblioteca de recursos.
+    pub(in crate::native) fn realistic_budget_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(lab) = self.lab_state.clone() else {
+            return;
+        };
+        if lab.lab_type != LabType::Realistic {
+            ui.label(
+                egui::RichText::new("El presupuesto solo aplica a laboratorios realistas.")
+                    .color(palette().muted),
+            );
+            return;
+        }
+        let bom = calculate_bom(&lab.logical);
+        let alerts = validate_realistic(&lab.logical);
+        ui.horizontal(|ui| {
+            ui.heading("Presupuesto estimado");
+            ui.separator();
+            ui.strong(format!("Total: {}", format_eur(bom.total_eur)));
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} cable(s) · {} conector(es) · {} equipo(s)",
+                    bom.cable_count,
+                    bom.connector_count,
+                    bom.equipment.len()
+                ))
+                .small()
+                .color(palette().muted),
+            );
+            if !alerts.is_empty() {
+                ui.label(
+                    egui::RichText::new(format!("{} alerta(s) de validación", alerts.len()))
+                        .small()
+                        .color(palette().warn),
+                );
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Exportar presupuesto…").clicked() {
+                    let lab_id = self.current_lab.clone().unwrap_or_default();
+                    let safe_id: String = lab_id
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                        .collect();
+                    self.budget_export = Some(BudgetExportDialog {
+                        path: format!("presupuestos/presupuesto-{safe_id}.csv"),
+                        format: "csv".into(),
+                        overwrite: false,
+                    });
+                }
+            });
+        });
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .id_salt("realistic-budget-scroll")
+            .show(ui, |ui| {
+                if bom.lines.is_empty() {
+                    ui.label(
+                        egui::RichText::new(
+                            "Sin cables todavía. Conecta puertos y define su medio en el inspector del cable.",
+                        )
+                        .color(palette().muted),
+                    );
+                } else {
+                    egui::Grid::new("realistic-bom-lines")
+                        .striped(true)
+                        .num_columns(7)
+                        .show(ui, |ui| {
+                            ui.strong("Medio");
+                            ui.strong("Metros");
+                            ui.strong("Cables");
+                            ui.strong("Conectores");
+                            ui.strong("Coste cable");
+                            ui.strong("Coste conectores");
+                            ui.strong("Total");
+                            ui.end_row();
+                            for line in &bom.lines {
+                                ui.label(&line.label);
+                                ui.label(format_meters(line.meters));
+                                ui.label(line.cable_count.to_string());
+                                ui.label(line.connector_count.to_string());
+                                ui.label(format_eur(line.cable_cost_eur));
+                                ui.label(format_eur(line.connector_cost_eur));
+                                ui.strong(format_eur(line.total_eur));
+                                ui.end_row();
+                            }
+                        });
+                }
+                ui.add_space(SPACE_XS);
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("Costos de equipos (editables en «Editar plano…»)");
+                    ui.label(format!(
+                        "Cables: {} · Conectores: {} · Equipos: {}",
+                        format_eur(bom.cable_total_eur),
+                        format_eur(bom.connector_total_eur),
+                        format_eur(bom.equipment_total_eur)
+                    ));
+                });
+                if bom.equipment.is_empty() {
+                    ui.label(egui::RichText::new("Sin equipos.").color(palette().muted));
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        for item in &bom.equipment {
+                            ui.label(format!("{}: {}", item.name, format_eur(item.cost_eur)));
+                        }
+                    });
+                }
+            });
+    }
+}

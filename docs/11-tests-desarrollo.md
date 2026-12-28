@@ -34,6 +34,11 @@ Están en `#[cfg(test)]` dentro de los módulos. Cubren, entre otros:
 - **plugins** (`plugins.rs`): límites de salida sin partir UTF-8, ids/comandos
   válidos, carga de manifiestos (incluidos `entry` con `..` y JSON inválido),
   requisitos;
+- **laboratorio realista y recursos** (`realistic.rs`, `resources.rs`): catálogo de
+  cables, validación del plano (escala/sala/paredes/EMI/costos), geometría de rutas y
+  longitud con holgura, cruces de pared, alertas de distancia/EMI/conector, BOM y
+  exportadores CSV/JSON/Markdown; clasificación y escritura de presupuestos en la
+  biblioteca;
 - **cloud-init y supervisor** (`supervisor/`): seed `alpine-tiny`, normalización
   de perfiles y contraseña obligatoria, MAC/nombres, parseo HMP, firma qcow2,
   puertos/nombres deterministas y ARP;
@@ -59,6 +64,8 @@ Cada archivo de dominio es una crate de pruebas independiente que declara
 | `tests/uplink.rs` | Fallo limpio del uplink sin autorización/regla sudoers |
 | `tests/plugins.rs` | Sistema de plugins (manifiestos, objetivo inválido, cancelación, timeout) y plugin Wireshark (diagnóstico, objetivo VM, captura de 1 s y copia privada de `dumpcap`) |
 | `tests/mcp.rs` | Servidor MCP por stdio contra la API real |
+| `tests/resources.rs` | Biblioteca de recursos: navegación, gestión, subida/descarga, export/import de topologías y protección de categorías (`isos`, `discos`, `topologias`, `presupuestos`) |
+| `tests/realistic.rs` | Laboratorio realista: plano 2D validado, conectores de puerto, BOM exportado en CSV/JSON/Markdown a `presupuestos/`, export del lab y autoguardado/restauración |
 
 Los tests de integración arrancan el **binario real**
 (`CARGO_BIN_EXE_netlab-workstation`) con:

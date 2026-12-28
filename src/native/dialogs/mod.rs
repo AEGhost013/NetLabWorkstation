@@ -7,6 +7,7 @@ mod forms;
 mod lab;
 mod network;
 mod node;
+mod realistic;
 mod resources;
 mod topology;
 mod vm;
@@ -60,6 +61,7 @@ impl NativeApp {
         self.dialog_iso(ctx);
         self.dialog_shared_folders(ctx);
         self.dialog_resources(ctx);
+        self.dialog_realistic(ctx);
         self.dialog_confirm(ctx);
     }
 }

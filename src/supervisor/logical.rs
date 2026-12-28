@@ -477,6 +477,8 @@ impl Sup {
         for cid in cables {
             self.disconnect_cable(&cid)?;
         }
+        self.logical.realistic.equipment.remove(id);
+        self.logical.realistic.equipment_costs.remove(id);
         match node.backend {
             NodeBackend::Vm => {
                 self.del_vm(&node.ref_name, false)?;
@@ -576,6 +578,38 @@ impl Sup {
             other => bail!("vista de posiciones inválida: {other}"),
         }
         Ok(json!({ "ok": true }))
+    }
+
+    /// Reemplaza el plano físico del laboratorio realista tras validarlo.
+    ///
+    /// No toca red, VMs ni cables: solo persiste escala, paredes, rutas,
+    /// conectores y costos en la configuración lógica.
+    pub(super) fn set_realistic_plan(&mut self, plan: RealisticPlan) -> Result<Value> {
+        crate::realistic::validate_plan(&plan).map_err(|message| anyhow!(message))?;
+        self.logical.realistic = plan;
+        Ok(serde_json::to_value(&self.logical.realistic)?)
+    }
+
+    /// Asigna o limpia el conector físico declarado de un puerto lógico.
+    pub(super) fn set_port_connector(
+        &mut self,
+        node_id: &str,
+        port_id: &str,
+        connector: Option<ConnectorKind>,
+    ) -> Result<Value> {
+        let node = self
+            .logical
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == node_id)
+            .ok_or_else(|| anyhow!("nodo lógico no encontrado: {node_id}"))?;
+        let port = node
+            .ports
+            .iter_mut()
+            .find(|port| port.id == port_id)
+            .ok_or_else(|| anyhow!("el puerto {port_id} no existe en {}", node.name))?;
+        port.connector = connector;
+        Ok(json!({ "node": node_id, "port": port_id, "connector": connector }))
     }
 
     /// Crea un cable lógico entre dos puertos y materializa las primitivas.
@@ -973,6 +1007,7 @@ impl Sup {
             self.set_port_ifname(&ep.node, &ep.port, None);
         }
         self.logical.cables.retain(|c| c.id != id);
+        self.logical.realistic.cables.remove(id);
         Ok(json!({ "id": id, "deleted": true }))
     }
 
@@ -1168,6 +1203,8 @@ impl Sup {
     /// Restaura la topología lógica desde `lab.json` o la sintetiza a partir
     /// de la topología L2 cuando el laboratorio guardado no la tenía.
     pub(super) fn restore_logical(&mut self, cfg: LogicalConfig) -> Result<Value> {
+        // El plano realista se conserva aunque la topología lógica esté vacía.
+        self.logical.realistic = cfg.realistic.clone();
         if cfg.nodes.is_empty() && cfg.cables.is_empty() && cfg.uplink.is_none() {
             return self.synthesize_logical();
         }
