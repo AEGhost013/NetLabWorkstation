@@ -460,6 +460,9 @@ impl NativeApp {
             self.show_about = false;
             return;
         }
+        if self.drag_connect.take().is_some() {
+            return;
+        }
         if self.port_pick.take().is_some() {
             return;
         }

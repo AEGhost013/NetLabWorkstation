@@ -234,10 +234,12 @@ El detalle de vistas y estructura interna del frontend nativo está en
   `room_width_m`, `room_height_m`), con paredes/tabiques (bloquean cables), puertas,
   bandejas (con capacidad máxima configurable) y líneas eléctricas (`PowerLine`),
   zonas circulares de interferencia EMI, equipos arrastrables con snap a rejilla y
-  rutas con vértices arrastrables o generados con **Ruta automática** (A*). *Editar plano…*
-  ajusta escala, sala, elementos constructivos, zonas EMI, costes de equipos, mano de
-  obra, descuento e impuestos, con deshacer/rehacer (`Ctrl+Z`/`Ctrl+Y`) y confirmación
-  para forzar errores.
+  rutas con vértices arrastrables o generados con **Ruta automática** (A*). Haz doble
+  clic sobre el cable, a un máximo de 8 px de un segmento, para insertar un waypoint en
+  metros con snap; arrastra sus vértices para moldear el cable y elimínalos con clic
+  derecho. *Editar plano…* ajusta escala, sala, elementos constructivos, zonas EMI,
+  costes de equipos, mano de obra, descuento e impuestos, con deshacer/rehacer
+  (`Ctrl+Z`/`Ctrl+Y`) y confirmación para forzar errores.
 - **Longitud, validación en vivo y simulación real**: la longitud real suma los tramos
   de la polilínea entre equipos más la holgura vertical/de rack (`slack_m`). El plano
   avisa si se supera la distancia máxima del medio, si la ruta cruza una pared/tabique,

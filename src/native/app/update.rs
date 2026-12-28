@@ -32,6 +32,7 @@ impl NativeApp {
         self.topo_zoom = 1.0;
         self.topo_pan = egui::Vec2::ZERO;
         self.drag_node = None;
+        self.drag_connect = None;
         self.hood_drag = None;
         self.hood_selected = None;
         self.hood_zoom = 1.0;
