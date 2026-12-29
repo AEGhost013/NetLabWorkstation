@@ -394,6 +394,7 @@ pub fn default_connector_for_node(
 
 /// Huella y altura efectivas de un nodo en el plano: personalizadas si existen
 /// o las del perfil de su subtipo.
+#[allow(dead_code)] // lo consume el visor 3D nativo (bloque B)
 pub fn effective_equipment_size(
     plan: &RealisticPlan,
     node: &crate::protocol::LogicalNode,
@@ -2356,7 +2357,7 @@ mod tests {
         route.extend(utp.iter().copied());
         route.push(b);
         assert!(route_interference_zones(&plan, &route).is_empty());
-        assert!(utp.len() >= 1);
+        assert!(!utp.is_empty());
         // Fibra inmune: puede atravesar la zona EMI en línea recta.
         let fiber = auto_route_waypoints_for(&plan, a, b, Some(CableMedium::FiberMultimode));
         let mut fiber_route = vec![a];
