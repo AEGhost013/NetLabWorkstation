@@ -518,6 +518,14 @@ impl NativeApp {
             self.topo_zoom = zoom;
             if reset_pan {
                 self.topo_pan = egui::Vec2::ZERO;
+                if self.realistic_view_3d {
+                    self.realistic_camera_key = None;
+                    self.realistic_camera = crate::native::scene3d::Camera3D::from_preset(
+                        self.realistic_camera_preset,
+                        10.0,
+                        8.0,
+                    );
+                }
             }
         } else if self.hood_canvas_active() {
             self.hood_zoom = zoom;

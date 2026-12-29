@@ -7,11 +7,27 @@
 //! recursos mediante el cliente HTTP compartido.
 
 use crate::native::app::*;
-use crate::native::topology::{cable_is_up, draw_drag_connect_preview, port_offset_with_span};
+use crate::native::scene3d::*;
+use crate::native::topology::{
+    cable_is_up, draw_dashed_polyline, draw_drag_connect_preview, port_offset_with_span,
+};
 use crate::protocol::*;
 use crate::realistic::*;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use std::collections::HashMap;
+
+fn with_alpha(color: Color32, alpha: u8) -> Color32 {
+    let [r, g, b, _] = color.to_array();
+    Color32::from_rgba_unmultiplied(r, g, b, alpha)
+}
+
+fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let [ar, ag, ab, _] = a.to_array();
+    let [br, bg, bb, _] = b.to_array();
+    let mix = |x: u8, y: u8| (x as f32 * (1.0 - t) + y as f32 * t).round() as u8;
+    Color32::from_rgb(mix(ar, br), mix(ag, bg), mix(ab, bb))
+}
 
 const REALISTIC_NODE_W: f32 = 116.0;
 const REALISTIC_NODE_H: f32 = 48.0;
@@ -248,6 +264,21 @@ impl NativeApp {
         ui.horizontal(|ui| {
             ui.heading("Plano realista");
             ui.separator();
+            let is_3d = self.realistic_view_3d;
+            let toggle_2d = ui.selectable_label(!is_3d, "2D");
+            help::note(ui, &toggle_2d, "Ver y editar el plano 2D a escala");
+            if toggle_2d.clicked() && is_3d {
+                self.realistic_view_3d = false;
+                self.realistic_camera_key = None;
+            }
+            let toggle_3d = ui.selectable_label(is_3d, "3D");
+            help::note(ui, &toggle_3d, "Ver el plano en 3D con cámara orbital");
+            if toggle_3d.clicked() && !is_3d {
+                self.realistic_view_3d = true;
+                self.realistic_camera_preset = CameraPreset::Isometric;
+                self.realistic_camera_key = None;
+            }
+            ui.separator();
             let export_plan = ui.button("Exportar plano…");
             help::note(ui, &export_plan, "Exportar el plano aislado como SVG o JSON");
             if help::clicked(
@@ -281,6 +312,43 @@ impl NativeApp {
                 .color(palette().muted),
             );
         });
+        if self.realistic_view_3d {
+            let width_m = plan.room_width_m as f32;
+            let height_m = plan.room_height_m as f32;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Cámara 3D:").small().color(palette().muted));
+                for (preset, label, hint) in [
+                    (
+                        CameraPreset::Isometric,
+                        "Isométrica",
+                        "Vista isométrica desde el sureste",
+                    ),
+                    (CameraPreset::Top, "Superior", "Vista cenital del plano"),
+                    (CameraPreset::Front, "Frontal", "Vista frontal desde el sur"),
+                ] {
+                    let btn = ui.selectable_label(self.realistic_camera_preset == preset, label);
+                    help::note(ui, &btn, hint);
+                    if btn.clicked() {
+                        self.set_realistic_camera_preset(preset, width_m, height_m);
+                    }
+                }
+                let center = ui.button("Centrar");
+                help::note(ui, &center, "Centrar la sala y restablecer el zoom");
+                if center.clicked() {
+                    self.realistic_camera
+                        .center_on_room(width_m, height_m);
+                    self.topo_zoom = 1.0;
+                    self.topo_pan = Vec2::ZERO;
+                }
+                ui.label(
+                    egui::RichText::new(
+                        "Arrastra con el botón derecho para orbitar, botón central (o Mayús+derecho) para desplazar y rueda para zoom.",
+                    )
+                    .small()
+                    .color(palette().muted),
+                );
+            });
+        }
         if header_export_plan {
             let lab_id = self.current_lab.clone().unwrap_or_default();
             let safe_id: String = lab_id
@@ -367,6 +435,11 @@ impl NativeApp {
             });
         }
         ui.separator();
+
+        if self.realistic_view_3d {
+            self.view_realistic_plan_3d(ui, lab, &plan);
+            return;
+        }
 
         let size = egui::vec2(
             ui.available_width().max(200.0),
@@ -1184,6 +1257,507 @@ impl NativeApp {
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 "Sin equipos: añade equipos con «Nuevo equipo» y arrástralos por el plano.",
+                FontId::proportional(14.0),
+                palette().empty_text,
+            );
+        }
+    }
+
+    /// Fija un preset de cámara 3D y reinicia el encuadre para la sala actual.
+    fn set_realistic_camera_preset(&mut self, preset: CameraPreset, width_m: f32, height_m: f32) {
+        self.realistic_camera_preset = preset;
+        self.realistic_camera = Camera3D::from_preset(preset, width_m, height_m);
+        self.realistic_camera_key = None;
+        self.topo_zoom = 1.0;
+        self.topo_pan = Vec2::ZERO;
+    }
+
+    /// Visor 3D integrado del plano realista: cámara orbital con paneo/zoom,
+    /// picking de equipos y cables sincronizado con el inspector y dibujo
+    /// ordenado por profundidad (pintor).
+    fn view_realistic_plan_3d(&mut self, ui: &mut egui::Ui, lab: &LabState, plan: &RealisticPlan) {
+        let size = egui::vec2(
+            ui.available_width().max(200.0),
+            ui.available_height().max(200.0),
+        );
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        help::note(
+            ui,
+            &response,
+            "Vista 3D: botón derecho para orbitar, botón central o Mayús+derecho para desplazar, rueda para zoom y clic para seleccionar equipos o cables",
+        );
+        let help_canvas_click = help::is_mode(ui.ctx()) && response.clicked();
+        if help_canvas_click {
+            help::trigger(
+                ui.ctx(),
+                "Visor 3D del plano realista",
+                "Sala, paredes con huecos de puertas, equipos, bandejas, EMI y cables en tres dimensiones",
+                "Arrastra con el botón derecho para orbitar la cámara, con el botón central o Mayús+botón derecho para desplazar la vista y usa la rueda para acercar o alejar (zoom sincronizado con el plano 2D). Haz clic en un equipo o cable para seleccionarlo y editar su ficha en el inspector. Usa los botones Isométrica, Superior, Frontal y Centrar para recolocar la cámara.",
+            );
+        }
+
+        let scene = Scene3D::from_logical(&lab.logical);
+        let width_m = plan.room_width_m.max(0.5) as f32;
+        let height_m = plan.room_height_m.max(0.5) as f32;
+        let key = format!(
+            "{}:{width_m:.2}:{height_m:.2}",
+            self.current_lab.clone().unwrap_or_default()
+        );
+        if self.realistic_camera_key.as_deref() != Some(key.as_str()) {
+            self.realistic_camera =
+                Camera3D::from_preset(self.realistic_camera_preset, width_m, height_m);
+            self.realistic_camera_key = Some(key);
+        }
+
+        // Zoom con rueda compartido con el estado global del lienzo.
+        if let Some(_ptr) = response.hover_pos() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll.abs() > 0.1 {
+                let old_zoom = self.topo_zoom;
+                let new_zoom = (old_zoom * (1.0 + scroll * 0.0015)).clamp(0.25, 4.0);
+                if (new_zoom - old_zoom).abs() > f32::EPSILON {
+                    self.topo_zoom = new_zoom;
+                }
+            }
+        }
+
+        let fit = self
+            .realistic_camera
+            .fit_distance(scene.room_width_m, scene.room_height_m);
+        let mut camera = self.realistic_camera;
+        camera.distance = fit / self.topo_zoom.clamp(0.25, 4.0);
+
+        let shift = ui.input(|i| i.modifiers.shift);
+        let delta = response.drag_delta();
+        if response.dragged_by(egui::PointerButton::Middle)
+            || (shift && response.dragged_by(egui::PointerButton::Secondary))
+        {
+            camera.pan([delta.x, delta.y], rect.height());
+            self.realistic_camera = camera;
+        } else if response.dragged_by(egui::PointerButton::Secondary) {
+            camera.orbit([delta.x, delta.y]);
+            self.realistic_camera = camera;
+        }
+        camera.distance = fit / self.topo_zoom.clamp(0.25, 4.0);
+
+        // Picking con clic primario sincronizado con el inspector.
+        if !help_canvas_click && response.clicked() {
+            if let Some(ptr) = response.interact_pointer_pos() {
+                let ray = camera.ray_from_screen(ptr, rect);
+                match scene.pick(&ray) {
+                    Some(ScenePick::Equipment(id)) => {
+                        self.selected_node = Some(id);
+                        self.selected_cable = None;
+                        self.hood_selected = None;
+                        self.port_pick = None;
+                    }
+                    Some(ScenePick::Cable(id)) => {
+                        self.selected_cable = Some(id);
+                        self.selected_node = None;
+                        self.hood_selected = None;
+                        self.port_pick = None;
+                    }
+                    None => {
+                        self.selected_node = None;
+                        self.selected_cable = None;
+                        self.hood_selected = None;
+                    }
+                }
+            }
+        }
+
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, palette().canvas_deep);
+
+        let project = |p: Vec3| camera.project(p, rect);
+
+        // Suelo de la sala y rejilla métrica.
+        let corners = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(scene.room_width_m, 0.0, 0.0),
+            Vec3::new(scene.room_width_m, scene.room_height_m, 0.0),
+            Vec3::new(0.0, scene.room_height_m, 0.0),
+        ];
+        if let (Some(a), Some(b), Some(c), Some(d)) = (
+            project(corners[0]),
+            project(corners[1]),
+            project(corners[2]),
+            project(corners[3]),
+        ) {
+            painter.add(egui::Shape::convex_polygon(
+                vec![a.pos, b.pos, c.pos, d.pos],
+                with_alpha(palette().canvas_fill, 210),
+                Stroke::new(2.0, palette().border),
+            ));
+        }
+        let step = scene
+            .grid_step_m
+            .max(scene.room_width_m.max(scene.room_height_m) / 48.0);
+        if step > 0.01 {
+            let mut x = 0.0;
+            while x <= scene.room_width_m + 1e-4 {
+                if let (Some(a), Some(b)) = (
+                    project(Vec3::new(x, 0.0, 0.0)),
+                    project(Vec3::new(x, scene.room_height_m, 0.0)),
+                ) {
+                    painter.line_segment(
+                        [a.pos, b.pos],
+                        Stroke::new(1.0, with_alpha(palette().grid_line, 150)),
+                    );
+                }
+                x += step;
+            }
+            let mut y = 0.0;
+            while y <= scene.room_height_m + 1e-4 {
+                if let (Some(a), Some(b)) = (
+                    project(Vec3::new(0.0, y, 0.0)),
+                    project(Vec3::new(scene.room_width_m, y, 0.0)),
+                ) {
+                    painter.line_segment(
+                        [a.pos, b.pos],
+                        Stroke::new(1.0, with_alpha(palette().grid_line, 150)),
+                    );
+                }
+                y += step;
+            }
+        }
+
+        enum Prim3D {
+            Face {
+                depth: f32,
+                pts: Vec<Pos2>,
+                fill: Color32,
+                stroke: Stroke,
+            },
+            Line {
+                depth: f32,
+                a: Pos2,
+                b: Pos2,
+                stroke: Stroke,
+                dashed: bool,
+            },
+        }
+        let mut prims: Vec<Prim3D> = Vec::new();
+        let push_prism =
+            |prims: &mut Vec<Prim3D>, quads: &[[Vec3; 4]; 6], fill: Color32, stroke: Stroke| {
+                for face in quads {
+                    let mut pts = Vec::with_capacity(4);
+                    let mut depth = 0.0_f32;
+                    let mut visible = true;
+                    for point in face {
+                        match project(*point) {
+                            Some(p) => {
+                                pts.push(p.pos);
+                                depth += p.depth;
+                            }
+                            None => {
+                                visible = false;
+                                break;
+                            }
+                        }
+                    }
+                    if visible {
+                        prims.push(Prim3D::Face {
+                            depth: depth / 4.0,
+                            pts,
+                            fill,
+                            stroke,
+                        });
+                    }
+                }
+            };
+
+        // Zonas EMI translúcidas como cilindros bajos.
+        for zone in &scene.emi_zones {
+            let segments = 24;
+            let mut bottom = Vec::with_capacity(segments);
+            let mut top = Vec::with_capacity(segments);
+            let mut depth_sum = 0.0_f32;
+            let mut ok = true;
+            for i in 0..segments {
+                let angle = i as f32 / segments as f32 * std::f32::consts::TAU;
+                let x = zone.center.x + zone.radius_m * angle.cos();
+                let y = zone.center.y + zone.radius_m * angle.sin();
+                match (
+                    project(Vec3::new(x, y, 0.02)),
+                    project(Vec3::new(x, y, zone.height_m)),
+                ) {
+                    (Some(pb), Some(pt)) => {
+                        bottom.push(pb.pos);
+                        top.push(pt.pos);
+                        depth_sum += pb.depth + pt.depth;
+                    }
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                let depth = depth_sum / (segments as f32 * 2.0);
+                let sides: Vec<(Pos2, Pos2)> = (0..segments)
+                    .step_by(3)
+                    .map(|i| (bottom[i], top[i]))
+                    .collect();
+                let fill = with_alpha(palette().warn, 26);
+                let stroke = Stroke::new(1.0, with_alpha(palette().warn, 120));
+                prims.push(Prim3D::Face {
+                    depth: depth + zone.radius_m * 0.2,
+                    pts: bottom,
+                    fill,
+                    stroke,
+                });
+                prims.push(Prim3D::Face {
+                    depth,
+                    pts: top,
+                    fill: with_alpha(palette().warn, 20),
+                    stroke,
+                });
+                for (a, b) in sides {
+                    prims.push(Prim3D::Line {
+                        depth,
+                        a,
+                        b,
+                        stroke: Stroke::new(1.0, with_alpha(palette().warn, 90)),
+                        dashed: false,
+                    });
+                }
+            }
+        }
+
+        // Líneas eléctricas.
+        for line in &scene.power_lines {
+            if let (Some(a), Some(b)) = (project(line.a), project(line.b)) {
+                prims.push(Prim3D::Line {
+                    depth: (a.depth + b.depth) * 0.5,
+                    a: a.pos,
+                    b: b.pos,
+                    stroke: Stroke::new(2.4, palette().warn),
+                    dashed: true,
+                });
+            }
+        }
+
+        // Bandejas portacables.
+        for tray in &scene.trays {
+            if let Some(quads) = prism_quads(
+                tray.a,
+                tray.b,
+                tray.width_m,
+                tray.elevation_m - tray.thickness_m * 0.5,
+                tray.elevation_m + tray.thickness_m * 0.5,
+            ) {
+                push_prism(
+                    &mut prims,
+                    &quads,
+                    with_alpha(palette().muted, 120),
+                    Stroke::new(1.0, with_alpha(palette().text, 150)),
+                );
+            }
+        }
+
+        // Paredes y tabiques.
+        for wall in &scene.walls {
+            if let Some(quads) = prism_quads(wall.a, wall.b, wall.thickness_m, 0.0, wall.height_m) {
+                let fill = match wall.kind {
+                    WallKind3D::Wall => with_alpha(palette().border, 225),
+                    WallKind3D::Partition => with_alpha(palette().muted, 195),
+                };
+                push_prism(
+                    &mut prims,
+                    &quads,
+                    fill,
+                    Stroke::new(1.0, with_alpha(palette().text, 120)),
+                );
+            }
+        }
+
+        // Puertas: hueco libre hasta la altura de paso y dintel encima.
+        for door in &scene.doors {
+            if door.wall_height_m > door.opening_height_m + 0.02 {
+                if let Some(quads) = prism_quads(
+                    door.a,
+                    door.b,
+                    door.thickness_m,
+                    door.opening_height_m,
+                    door.wall_height_m,
+                ) {
+                    push_prism(
+                        &mut prims,
+                        &quads,
+                        with_alpha(palette().border, 220),
+                        Stroke::new(1.0, with_alpha(palette().text, 120)),
+                    );
+                }
+            }
+            // Marco inferior del hueco de paso.
+            if let (Some(a), Some(b)) = (
+                project(Vec3::new(door.a.x, door.a.y, 0.03)),
+                project(Vec3::new(door.b.x, door.b.y, 0.03)),
+            ) {
+                prims.push(Prim3D::Line {
+                    depth: (a.depth + b.depth) * 0.5,
+                    a: a.pos,
+                    b: b.pos,
+                    stroke: Stroke::new(2.0, palette().running),
+                    dashed: false,
+                });
+            }
+        }
+
+        // Equipos como volúmenes con color de estado y borde de selección.
+        for eq in &scene.equipment {
+            let node = lab.logical.nodes.iter().find(|n| n.id == eq.id);
+            let accent = node
+                .map(|n| NodeVisual::from_node(n).resolved_color(n.kind))
+                .unwrap_or_else(|| palette().border);
+            let selected = self.selected_node.as_deref() == Some(eq.id.as_str());
+            let base = blend(palette().topology_node_fill, accent, 0.35);
+            let status_color = match eq.status {
+                LinkState::Ok => palette().running,
+                LinkState::Degraded => palette().warn,
+                LinkState::Down => palette().err,
+            };
+            let stroke = if selected {
+                Stroke::new(2.6, palette().warn)
+            } else {
+                Stroke::new(1.4, status_color)
+            };
+            let quads = box_quads(eq.min, eq.max);
+            push_prism(&mut prims, &quads, with_alpha(base, 232), stroke);
+        }
+
+        // Cables con subidas verticales, color por medio y estado del enlace.
+        for cable in &scene.cables {
+            let selected = self.selected_cable.as_deref() == Some(cable.id.as_str());
+            let medium_color = self.cable_color(cable.medium);
+            let color = match cable.state {
+                LinkState::Ok => medium_color,
+                LinkState::Degraded => blend(medium_color, palette().warn, 0.45),
+                LinkState::Down => palette().err,
+            };
+            let dashed = cable.state == LinkState::Down;
+            for seg in cable.points.windows(2) {
+                let (Some(a), Some(b)) = (project(seg[0]), project(seg[1])) else {
+                    continue;
+                };
+                let depth = (a.depth + b.depth) * 0.5;
+                if selected {
+                    prims.push(Prim3D::Line {
+                        depth: depth - 0.001,
+                        a: a.pos,
+                        b: b.pos,
+                        stroke: Stroke::new(4.6, with_alpha(palette().warn, 150)),
+                        dashed: false,
+                    });
+                }
+                prims.push(Prim3D::Line {
+                    depth,
+                    a: a.pos,
+                    b: b.pos,
+                    stroke: Stroke::new(if selected { 2.6 } else { 2.1 }, color),
+                    dashed,
+                });
+            }
+        }
+
+        prims.sort_by(|a, b| {
+            let da = match a {
+                Prim3D::Face { depth, .. } | Prim3D::Line { depth, .. } => *depth,
+            };
+            let db = match b {
+                Prim3D::Face { depth, .. } | Prim3D::Line { depth, .. } => *depth,
+            };
+            db.total_cmp(&da)
+        });
+        for prim in prims {
+            match prim {
+                Prim3D::Face {
+                    pts, fill, stroke, ..
+                } => {
+                    if pts.len() >= 3 {
+                        painter.add(egui::Shape::convex_polygon(pts, fill, stroke));
+                    }
+                }
+                Prim3D::Line {
+                    a,
+                    b,
+                    stroke,
+                    dashed,
+                    ..
+                } => {
+                    if dashed {
+                        draw_dashed_polyline(&painter, &[a, b], stroke, 7.0, 5.0);
+                    } else {
+                        painter.line_segment([a, b], stroke);
+                    }
+                }
+            }
+        }
+
+        // Etiquetas de equipos con su estado y de zonas EMI.
+        for eq in &scene.equipment {
+            let top_center = Vec3::new(
+                (eq.min.x + eq.max.x) * 0.5,
+                (eq.min.y + eq.max.y) * 0.5,
+                eq.max.z,
+            );
+            if let Some(p) = project(top_center) {
+                let node = lab.logical.nodes.iter().find(|n| n.id == eq.id);
+                let (glyph, name) = match node {
+                    Some(n) => (NodeVisual::from_node(n).glyph(n.kind), n.name.clone()),
+                    None => ("", eq.label.clone()),
+                };
+                let selected = self.selected_node.as_deref() == Some(eq.id.as_str());
+                let color = if selected {
+                    palette().warn
+                } else {
+                    palette().topology_node_text
+                };
+                painter.text(
+                    p.pos - Vec2::new(0.0, 3.0),
+                    egui::Align2::CENTER_BOTTOM,
+                    format!("{glyph} {name}"),
+                    FontId::proportional(11.0),
+                    color,
+                );
+                let status_color = match eq.status {
+                    LinkState::Ok => palette().running,
+                    LinkState::Degraded => palette().warn,
+                    LinkState::Down => palette().err,
+                };
+                painter.text(
+                    p.pos + Vec2::new(0.0, 3.0),
+                    egui::Align2::CENTER_TOP,
+                    eq.status.label(),
+                    FontId::proportional(9.5),
+                    status_color,
+                );
+            }
+        }
+        for zone in &scene.emi_zones {
+            let label_pos = Vec3::new(zone.center.x, zone.center.y, zone.height_m + 0.25);
+            if let Some(p) = project(label_pos) {
+                if !zone.label.trim().is_empty() {
+                    painter.text(
+                        p.pos,
+                        egui::Align2::CENTER_CENTER,
+                        &zone.label,
+                        FontId::proportional(10.0),
+                        palette().warn,
+                    );
+                }
+            }
+        }
+
+        if lab.logical.nodes.is_empty() {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Sin equipos: vuelve a 2D para añadir y colocar equipos en el plano.",
                 FontId::proportional(14.0),
                 palette().empty_text,
             );

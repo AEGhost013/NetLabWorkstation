@@ -9,7 +9,7 @@
 - [x] C1. Evaluación física del enlace (`Ok`/`Degraded`/`Down`) en `src/realistic.rs` acoplada a geometría/validación y aplicación de `tc netem` con penalizaciones (retardo por longitud, pérdida/jitter por EMI, caída con errores bloqueantes), incluida `shaping_signature` completa y tests unitarios.
 - [x] C2. Observabilidad de simulación en el estado (`LabState`: enlaces y qdiscs `netem` observados), errores de `tc` no silenciados, `set_port_connector` con revalidación/reaplicación y test E2E real de `tc` en `tests/realistic.rs`.
 - [x] C3. Modelo retrocompatible de espesor/altura de pared, huella/altura y perfiles de equipo con conectores por defecto, y A* que prefiere puertas, evita EMI/línea eléctrica y suaviza codos.
-- [ ] B2. Visor/editor 3D integrado en la vista realista con conmutador `2D | 3D`, cámara orbital/pan/zoom, botones `Isométrica`/`Superior`/`Frontal`/`Centrar` y picking sincronizado con el inspector.
+- [x] B2. Visor/editor 3D integrado en la vista realista con conmutador `2D | 3D`, cámara orbital/pan/zoom, botones `Isométrica`/`Superior`/`Frontal`/`Centrar` y picking sincronizado con el inspector.
 - [ ] D. Documentación sincronizada (`AGENTS.md`, `README.md`, `docs/`) y verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `bash -n install.sh plugins/wireshark/run`).
 
 ---
