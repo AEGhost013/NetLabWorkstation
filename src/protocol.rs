@@ -1013,6 +1013,54 @@ impl LabType {
     }
 }
 
+/// Estado físico del enlace realista según su geometría, medio y conectores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkState {
+    #[default]
+    Ok,
+    Degraded,
+    Down,
+}
+
+impl LinkState {
+    /// Etiqueta legible en español.
+    pub fn label(self) -> &'static str {
+        match self {
+            LinkState::Ok => "Correcto",
+            LinkState::Degraded => "Degradado",
+            LinkState::Down => "Caído",
+        }
+    }
+}
+
+/// Observabilidad de la simulación `tc netem` de un extremo de cable.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkSimulation {
+    pub cable_id: String,
+    /// Interfaz donde se aplica o debería aplicarse el qdisc.
+    pub iface: String,
+    #[serde(default)]
+    pub state: LinkState,
+    #[serde(default)]
+    pub delay_ms: f64,
+    #[serde(default)]
+    pub jitter_ms: f64,
+    #[serde(default)]
+    pub loss_percent: f64,
+    #[serde(default)]
+    pub bandwidth_kbit: u64,
+    /// Línea `netem` observada en `tc qdisc show` (vacío si no hay qdisc).
+    #[serde(default)]
+    pub qdisc: String,
+    /// `true` si se observó un qdisc netem activo en la interfaz.
+    #[serde(default)]
+    pub observed: bool,
+    /// Último error de `tc` al aplicar/limpiar este extremo, si lo hubo.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 /// Foto completa del laboratorio: interfaces, bridges, VMs y auditoría.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LabState {
@@ -1024,6 +1072,9 @@ pub struct LabState {
     pub vms: Vec<VmInfo>,
     #[serde(default)]
     pub logical: LogicalConfig,
+    /// Estado observado de los qdiscs netem por enlace realista.
+    #[serde(default)]
+    pub simulations: Vec<LinkSimulation>,
     pub events: Vec<AuditEvent>,
     pub generated_at: u64,
 }

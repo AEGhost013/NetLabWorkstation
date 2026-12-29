@@ -5,7 +5,7 @@
 //! ni archivos.
 
 use crate::protocol::{
-    CableInstall, CableMedium, ConnectorKind, CustomCableSpec, EmiResistance, PlanPoint,
+    CableInstall, CableMedium, ConnectorKind, CustomCableSpec, EmiResistance, LinkState, PlanPoint,
     PlanWallKind, RealisticPlan,
 };
 
@@ -1235,6 +1235,199 @@ pub fn validate_realistic(logical: &crate::protocol::LogicalConfig) -> Vec<Cable
     alerts
 }
 
+/// Evaluación física de un enlace del laboratorio realista.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LinkEvaluation {
+    pub cable_id: String,
+    pub state: LinkState,
+    pub length_m: Option<f64>,
+    pub bandwidth_kbit: u64,
+    /// Retardo base del medio más el retardo por longitud del cable.
+    pub delay_ms: f64,
+    /// Jitter añadido por interferencias o líneas eléctricas.
+    pub jitter_ms: f64,
+    /// Pérdida base más penalizaciones; 100 % cuando el enlace está caído.
+    pub loss_percent: f64,
+    pub blocking_errors: Vec<String>,
+    pub degradations: Vec<String>,
+}
+
+/// Estima el retardo adicional de propagación/relación longitud-retardo.
+pub const LINK_DELAY_MS_PER_M: f64 = 0.005;
+
+/// Evalúa todos los enlaces del laboratorio con una sola pasada de alertas.
+pub fn evaluate_links(logical: &crate::protocol::LogicalConfig) -> Vec<LinkEvaluation> {
+    let alerts = validate_realistic(logical);
+    logical
+        .cables
+        .iter()
+        .map(|cable| {
+            let mine: Vec<&CableAlert> = alerts
+                .iter()
+                .filter(|alert| alert.cable_id == cable.id)
+                .collect();
+            evaluate_link_with_alerts(logical, cable, &mine)
+        })
+        .collect()
+}
+
+/// Evalúa el estado físico (`Ok`/`Degraded`/`Down`) de un cable concreto.
+pub fn evaluate_link(
+    logical: &crate::protocol::LogicalConfig,
+    cable: &crate::protocol::LogicalCable,
+) -> LinkEvaluation {
+    let alerts = validate_realistic(logical);
+    let mine: Vec<&CableAlert> = alerts
+        .iter()
+        .filter(|alert| alert.cable_id == cable.id)
+        .collect();
+    evaluate_link_with_alerts(logical, cable, &mine)
+}
+
+fn evaluate_link_with_alerts(
+    logical: &crate::protocol::LogicalConfig,
+    cable: &crate::protocol::LogicalCable,
+    alerts: &[&CableAlert],
+) -> LinkEvaluation {
+    let plan = &logical.realistic;
+    let install = plan.cables.get(&cable.id).cloned().unwrap_or_default();
+    let spec = effective_spec(&install);
+    let mut blocking_errors = Vec::new();
+    let mut degradations = Vec::new();
+    for alert in alerts {
+        match alert.severity {
+            AlertSeverity::Error => blocking_errors.push(alert.message.clone()),
+            AlertSeverity::Warning => {
+                if alert.kind != AlertKind::MissingPosition {
+                    degradations.push(alert.message.clone());
+                }
+            }
+        }
+    }
+    let route = cable_route(plan, cable, &install);
+    if route.is_none() && blocking_errors.is_empty() {
+        blocking_errors.push("Falta la posición de un extremo; no hay ruta física.".into());
+    }
+    if !blocking_errors.is_empty() || route.is_none() {
+        return LinkEvaluation {
+            cable_id: cable.id.clone(),
+            state: LinkState::Down,
+            length_m: route.as_ref().map(|r| route_length_m(r, install.slack_m)),
+            bandwidth_kbit: spec.bandwidth_kbit,
+            delay_ms: 0.0,
+            jitter_ms: 0.0,
+            loss_percent: 100.0,
+            blocking_errors,
+            degradations,
+        };
+    }
+    let route = route.unwrap_or_default();
+    let length_m = route_length_m(&route, install.slack_m);
+    let mut delay_ms = spec.delay_ms + length_m * LINK_DELAY_MS_PER_M;
+    let mut loss_percent = spec.loss_percent;
+    let mut jitter_ms = 0.0;
+    let emi_count = alerts
+        .iter()
+        .filter(|alert| alert.kind == AlertKind::NearInterference)
+        .count();
+    let power_count = alerts
+        .iter()
+        .filter(|alert| alert.kind == AlertKind::NearPowerLine)
+        .count();
+    if emi_count > 0 {
+        let (loss, jitter) = match spec.emi_resistance {
+            EmiResistance::Low => (2.0, 1.5),
+            EmiResistance::Medium => (0.8, 0.5),
+            EmiResistance::High => (0.0, 0.0),
+        };
+        loss_percent += loss * emi_count as f64;
+        jitter_ms += jitter * emi_count as f64;
+        delay_ms *= 1.0 + 0.05 * emi_count as f64;
+    }
+    if power_count > 0 {
+        let (loss, jitter) = match spec.emi_resistance {
+            EmiResistance::Low => (1.5, 1.0),
+            EmiResistance::Medium => (0.5, 0.3),
+            EmiResistance::High => (0.0, 0.0),
+        };
+        loss_percent += loss * power_count as f64;
+        jitter_ms += jitter * power_count as f64;
+    }
+    loss_percent = loss_percent.min(99.0);
+    let degraded = loss_percent > spec.loss_percent + 1e-9 || jitter_ms > 1e-9;
+    LinkEvaluation {
+        cable_id: cable.id.clone(),
+        state: if degraded {
+            LinkState::Degraded
+        } else {
+            LinkState::Ok
+        },
+        length_m: Some(length_m),
+        bandwidth_kbit: spec.bandwidth_kbit,
+        delay_ms,
+        jitter_ms,
+        loss_percent,
+        blocking_errors,
+        degradations,
+    }
+}
+
+/// Argumentos `tc qdisc replace ... netem` efectivos según la evaluación del
+/// enlace. Un enlace caído aplica pérdida del 100 % (sin tráfico útil).
+pub fn link_shaping_args(eval: &LinkEvaluation) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        "qdisc".into(),
+        "replace".into(),
+        "root".into(),
+        "netem".into(),
+    ];
+    if eval.state == LinkState::Down {
+        args.push("loss".into());
+        args.push("100.00%".into());
+        return args;
+    }
+    if eval.bandwidth_kbit > 0 {
+        args.push("rate".into());
+        args.push(format!("{}kbit", eval.bandwidth_kbit));
+    }
+    if eval.delay_ms > 0.0 {
+        args.push("delay".into());
+        args.push(format!("{:.2}ms", eval.delay_ms));
+        if eval.jitter_ms > 0.0 {
+            args.push(format!("{:.2}ms", eval.jitter_ms));
+        }
+    }
+    if eval.loss_percent > 0.0 {
+        args.push("loss".into());
+        args.push(format!("{:.2}%", eval.loss_percent));
+    }
+    args
+}
+
+/// Resumen legible de la simulación efectiva de un enlace.
+pub fn simulation_summary_for_eval(eval: &LinkEvaluation) -> String {
+    if eval.state == LinkState::Down {
+        format!("{} · sin tráfico (loss 100 %)", eval.state.label())
+    } else if eval.state == LinkState::Degraded {
+        format!(
+            "{} · rate {} kbit/s · delay {:.2} ms (jitter {:.2} ms) · loss {:.2} %",
+            eval.state.label(),
+            eval.bandwidth_kbit,
+            eval.delay_ms,
+            eval.jitter_ms,
+            eval.loss_percent
+        )
+    } else {
+        format!(
+            "{} · rate {} kbit/s · delay {:.2} ms · loss {:.2} %",
+            eval.state.label(),
+            eval.bandwidth_kbit,
+            eval.delay_ms,
+            eval.loss_percent
+        )
+    }
+}
+
 /// Calcula el presupuesto (BOM): metros y conectores por medio, costos de
 /// cables y equipos editables, descuento, mano de obra, impuestos y total.
 pub fn calculate_bom(logical: &crate::protocol::LogicalConfig) -> Bom {
@@ -1786,7 +1979,9 @@ pub fn auto_route_waypoints_for(
     }
 }
 
-/// Argumentos de `tc qdisc replace ... netem` para simular un cable realista.
+/// Argumentos base de `tc qdisc replace ... netem` para simular un cable
+/// realista sin geometría (compatibilidad y pruebas del catálogo).
+#[allow(dead_code)]
 pub fn simulation_qdisc_args(install: &CableInstall) -> Vec<String> {
     let spec = effective_spec(install);
     let mut args: Vec<String> = vec![
@@ -2467,6 +2662,85 @@ mod tests {
             diagonal,
             "la fibra debe suavizar los codos con tramos diagonales"
         );
+    }
+
+    #[test]
+    fn evaluacion_fisica_ok_degradado_y_caido_con_netem() {
+        // Enlace correcto: retardo base + longitud.
+        let logical = logical_two_nodes(CableMedium::UtpCat6);
+        let eval = evaluate_link(&logical, &logical.cables[0]);
+        assert_eq!(eval.state, LinkState::Ok);
+        assert!((eval.delay_ms - (0.5 + 3.0 * LINK_DELAY_MS_PER_M)).abs() < 1e-9);
+        assert!((eval.loss_percent - 0.0).abs() < 1e-9);
+        let args = link_shaping_args(&eval);
+        assert!(args.windows(2).any(|w| w[0] == "delay" && w[1] == "0.52ms"));
+        assert!(!args.contains(&"jitter".to_string()));
+
+        // EMI + línea eléctrica en cobre Cat6 (resistencia media): degradado.
+        let mut degraded = logical_two_nodes(CableMedium::UtpCat6);
+        degraded
+            .realistic
+            .interference
+            .push(crate::protocol::InterferenceZone {
+                id: "z1".into(),
+                label: "Motor".into(),
+                center: PlanPoint { x: 2.0, y: 1.0 },
+                radius_m: 0.5,
+            });
+        degraded.realistic.walls.push(crate::protocol::PlanWall {
+            id: "p1".into(),
+            label: "Potencia".into(),
+            a: PlanPoint { x: 1.0, y: 1.05 },
+            b: PlanPoint { x: 4.0, y: 1.05 },
+            kind: PlanWallKind::PowerLine,
+            capacity: 0,
+            ..Default::default()
+        });
+        let eval = evaluate_link(&degraded, &degraded.cables[0]);
+        assert_eq!(eval.state, LinkState::Degraded);
+        assert!(eval.loss_percent > 1.0);
+        assert!(eval.jitter_ms > 0.5);
+        let args = link_shaping_args(&eval);
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "loss" && w[1].ends_with('%')));
+        assert!(args.iter().any(|a| a.ends_with("ms")));
+
+        // Fibra inmune: sigue Ok pese a la EMI y la línea eléctrica.
+        let mut fiber = degraded.clone();
+        fiber.nodes[0].ports[0].connector = Some(ConnectorKind::SfpPlus);
+        fiber.realistic.cables.get_mut("c1").unwrap().medium = CableMedium::FiberMultimode;
+        let eval = evaluate_link(&fiber, &fiber.cables[0]);
+        assert_eq!(eval.state, LinkState::Ok);
+        assert_eq!(eval.loss_percent, 0.0);
+
+        // Pared bloqueante: Down y netem con pérdida total.
+        let mut down = logical_two_nodes(CableMedium::UtpCat6);
+        down.realistic.walls.push(crate::protocol::PlanWall {
+            id: "w1".into(),
+            label: "Pared".into(),
+            a: PlanPoint { x: 2.5, y: 0.0 },
+            b: PlanPoint { x: 2.5, y: 5.0 },
+            kind: PlanWallKind::Wall,
+            capacity: 0,
+            ..Default::default()
+        });
+        let eval = evaluate_link(&down, &down.cables[0]);
+        assert_eq!(eval.state, LinkState::Down);
+        assert!(!eval.blocking_errors.is_empty());
+        let args = link_shaping_args(&eval);
+        assert!(args.windows(2).any(|w| w[0] == "loss" && w[1] == "100.00%"));
+        // Conector incompatible también tumba el enlace.
+        let mut mismatch = logical_two_nodes(CableMedium::DacTwinax);
+        let eval = evaluate_link(&mismatch, &mismatch.cables[0]);
+        assert_eq!(eval.state, LinkState::Down);
+        // Evaluación conjunta devuelve todos los cables.
+        mismatch.realistic.cables.clear();
+        mismatch
+            .realistic
+            .cables
+            .insert("c1".into(), CableInstall::default());
+        assert_eq!(evaluate_links(&mismatch).len(), 1);
     }
 
     #[test]

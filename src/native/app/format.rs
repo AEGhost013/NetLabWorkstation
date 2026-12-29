@@ -487,6 +487,7 @@ mod tests {
                 realistic: plan,
                 ..Default::default()
             },
+            simulations: Vec::new(),
             events: Vec::new(),
             generated_at: 0,
         };

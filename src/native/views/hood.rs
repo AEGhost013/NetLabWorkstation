@@ -1337,6 +1337,7 @@ mod tests {
             ],
             vms: vec![vm("v1", "lab0", "tap-v1"), vm("v2", "lab1", "tap-v2")],
             logical: LogicalConfig::default(),
+            simulations: Vec::new(),
             events: Vec::new(),
             generated_at: 0,
         }

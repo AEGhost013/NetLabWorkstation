@@ -554,6 +554,7 @@ impl Sup {
             bridges,
             vms,
             logical,
+            simulations: Vec::new(),
             events: self.events.iter().cloned().collect(),
             generated_at: now_secs(),
         };

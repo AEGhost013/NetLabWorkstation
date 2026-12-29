@@ -2128,6 +2128,7 @@ mod tests {
             bridges: Vec::new(),
             vms: Vec::new(),
             logical: LogicalConfig::default(),
+            simulations: Vec::new(),
             events: Vec::new(),
             generated_at: 0,
         };

@@ -1215,13 +1215,19 @@ impl NativeApp {
                 self.cable_info = Some(install.medium);
             }
         });
+        let eval = evaluate_link(&lab.logical, cable);
+        let state_color = match eval.state {
+            LinkState::Ok => palette().running,
+            LinkState::Degraded => palette().warn,
+            LinkState::Down => palette().err,
+        };
         ui.label(
             egui::RichText::new(format!(
                 "Simulación en netns: {}",
-                simulation_summary(&install)
+                simulation_summary_for_eval(&eval)
             ))
             .small()
-            .color(palette().muted),
+            .color(state_color),
         );
         let cable_cost = length.unwrap_or(0.0)
             * (1.0 + plan.cable_waste_percent / 100.0)

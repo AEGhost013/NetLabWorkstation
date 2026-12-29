@@ -11,12 +11,22 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs::{self};
 
-/// Firma de los parámetros de simulación de cada cable (medio y ficha propia).
-fn shaping_signature(plan: &RealisticPlan) -> Vec<(String, CableMedium, Option<CustomCableSpec>)> {
-    let mut out: Vec<_> = plan
-        .cables
-        .iter()
-        .map(|(id, install)| (id.clone(), install.medium, install.custom.clone()))
+/// Firma de los parámetros efectivos de simulación de cada cable.
+///
+/// Incluye la evaluación física completa (longitud/geometría, zonas EMI,
+/// paredes, conectores de puerto y medio/ficha propia) traducida a estado y
+/// argumentos `netem`, de modo que cualquier cambio que altere el qdisc
+/// dispare su reaplicación.
+fn shaping_signature(logical: &LogicalConfig) -> Vec<(String, LinkState, Vec<String>)> {
+    let mut out: Vec<_> = crate::realistic::evaluate_links(logical)
+        .into_iter()
+        .map(|eval| {
+            (
+                eval.cable_id.clone(),
+                eval.state,
+                crate::realistic::link_shaping_args(&eval),
+            )
+        })
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
@@ -625,22 +635,36 @@ impl Sup {
                 );
             }
         }
-        let before = shaping_signature(&self.logical.realistic);
+        let before = shaping_signature(&self.logical);
         self.logical.realistic = plan;
-        if before != shaping_signature(&self.logical.realistic) {
+        if before != shaping_signature(&self.logical) {
             self.reapply_realistic_shaping();
         }
         Ok(serde_json::to_value(&self.logical.realistic)?)
     }
 
-    /// Aplica o elimina el `netem` de todos los cables según el plano actual.
-    pub(super) fn reapply_realistic_shaping(&self) {
-        for cable in &self.logical.cables {
+    /// Aplica o elimina el `netem` de todos los cables según la evaluación
+    /// física actual (estado Ok/Degraded/Down y penalizaciones).
+    pub(super) fn reapply_realistic_shaping(&mut self) {
+        let cables = self.logical.cables.clone();
+        for cable in &cables {
             self.clear_cable_shaping(cable);
         }
-        for cable in &self.logical.cables {
-            if let Some(install) = self.logical.realistic.cables.get(&cable.id) {
-                self.apply_cable_shaping(cable, install);
+        let evals: HashMap<String, Vec<String>> = crate::realistic::evaluate_links(&self.logical)
+            .into_iter()
+            .map(|eval| {
+                (
+                    eval.cable_id.clone(),
+                    crate::realistic::link_shaping_args(&eval),
+                )
+            })
+            .collect();
+        for cable in &cables {
+            if !self.logical.realistic.cables.contains_key(&cable.id) {
+                continue;
+            }
+            if let Some(args) = evals.get(&cable.id) {
+                self.apply_cable_shaping(cable, args);
             }
         }
     }
@@ -672,8 +696,7 @@ impl Sup {
         out
     }
 
-    fn apply_cable_shaping(&self, cable: &LogicalCable, install: &CableInstall) {
-        let sim = crate::realistic::simulation_qdisc_args(install);
+    fn apply_cable_shaping(&self, cable: &LogicalCable, sim: &[String]) {
         for (pid, iface) in self.shaping_targets(cable) {
             let mut args: Vec<String> = vec![
                 "qdisc".into(),
@@ -688,7 +711,11 @@ impl Sup {
                 None => super::netns::tc(&refs),
             };
             if let Err(err) = result {
-                tracing::debug!("simulación de medio en {iface} no aplicada: {err}");
+                tracing::warn!(
+                    cable = %cable.id,
+                    iface = %iface,
+                    "simulación de enlace no aplicada: {err}"
+                );
             }
         }
     }
@@ -1680,5 +1707,128 @@ impl Sup {
             NodeBackend::Uplink => bail!("el nodo Internet no permite quitar su puerto"),
         }
         Ok(json!({ "node": node_id, "port": port_id, "deleted": true }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn logical_con_evaluacion() -> LogicalConfig {
+        let mut cfg = LogicalConfig::default();
+        cfg.nodes.push(LogicalNode {
+            id: "n1".into(),
+            name: "PC1".into(),
+            kind: NodeKind::Equipment,
+            backend: NodeBackend::Vm,
+            subtype: "pc".into(),
+            color: String::new(),
+            icon: String::new(),
+            ref_name: "PC1".into(),
+            x: 0.0,
+            y: 0.0,
+            ports: vec![LogicalPort {
+                id: "p1".into(),
+                connector: Some(ConnectorKind::Rj45),
+                ..Default::default()
+            }],
+            router: None,
+            status: "up".into(),
+            error: None,
+        });
+        cfg.nodes.push(LogicalNode {
+            id: "n2".into(),
+            name: "PC2".into(),
+            kind: NodeKind::Equipment,
+            backend: NodeBackend::Vm,
+            subtype: "pc".into(),
+            color: String::new(),
+            icon: String::new(),
+            ref_name: "PC2".into(),
+            x: 0.0,
+            y: 0.0,
+            ports: vec![LogicalPort {
+                id: "p1".into(),
+                ..Default::default()
+            }],
+            router: None,
+            status: "up".into(),
+            error: None,
+        });
+        cfg.cables.push(LogicalCable {
+            id: "c1".into(),
+            a: CableEndpoint {
+                node: "n1".into(),
+                port: "p1".into(),
+            },
+            b: CableEndpoint {
+                node: "n2".into(),
+                port: "p1".into(),
+            },
+            ..Default::default()
+        });
+        cfg.realistic
+            .equipment
+            .insert("n1".into(), PlanPoint { x: 1.0, y: 1.0 });
+        cfg.realistic
+            .equipment
+            .insert("n2".into(), PlanPoint { x: 4.0, y: 1.0 });
+        cfg.realistic.cables.insert(
+            "c1".into(),
+            CableInstall {
+                medium: CableMedium::UtpCat6,
+                ..Default::default()
+            },
+        );
+        cfg
+    }
+
+    #[test]
+    fn firma_de_shaping_incluye_geometria_zonas_paredes_y_conectores() {
+        let base = logical_con_evaluacion();
+        let sig = shaping_signature(&base);
+
+        // Geometría: mover el extremo cambia longitud y retardo efectivo.
+        let mut moved = base.clone();
+        moved
+            .realistic
+            .equipment
+            .insert("n2".into(), PlanPoint { x: 8.0, y: 1.0 });
+        assert_ne!(sig, shaping_signature(&moved));
+
+        // Zona EMI: aparece penalización de pérdida/jitter.
+        let mut emi = base.clone();
+        emi.realistic.interference.push(InterferenceZone {
+            id: "z1".into(),
+            label: "Motor".into(),
+            center: PlanPoint { x: 2.5, y: 1.0 },
+            radius_m: 0.5,
+        });
+        let sig_emi = shaping_signature(&emi);
+        assert_ne!(sig, sig_emi);
+        assert!(sig_emi[0].2.iter().any(|a| a == "loss"));
+
+        // Pared bloqueante: enlace caído con loss 100 %.
+        let mut walled = base.clone();
+        walled.realistic.walls.push(PlanWall {
+            id: "w1".into(),
+            label: "Pared".into(),
+            a: PlanPoint { x: 2.5, y: 0.0 },
+            b: PlanPoint { x: 2.5, y: 3.0 },
+            kind: PlanWallKind::Wall,
+            capacity: 0,
+            ..Default::default()
+        });
+        let sig_wall = shaping_signature(&walled);
+        assert_ne!(sig, sig_wall);
+        assert_eq!(sig_wall[0].1, LinkState::Down);
+        assert!(sig_wall[0].2.windows(2).any(|w| w == ["loss", "100.00%"]));
+
+        // Conector incompatible: también tumba el enlace.
+        let mut connector = base.clone();
+        connector.nodes[0].ports[0].connector = Some(ConnectorKind::Sfp);
+        let sig_conn = shaping_signature(&connector);
+        assert_ne!(sig, sig_conn);
+        assert_eq!(sig_conn[0].1, LinkState::Down);
     }
 }
