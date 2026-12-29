@@ -112,6 +112,77 @@ impl View {
     }
 }
 
+/// Herramienta activa del plano realista (barra unificada del ribbon).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub(in crate::native) enum RealisticTool {
+    #[default]
+    Select,
+    Cable,
+    Wall,
+    Door,
+    Tray,
+    Emi,
+    PowerLine,
+}
+
+impl RealisticTool {
+    pub(in crate::native) const ALL: [Self; 7] = [
+        Self::Select,
+        Self::Cable,
+        Self::Wall,
+        Self::Door,
+        Self::Tray,
+        Self::Emi,
+        Self::PowerLine,
+    ];
+
+    pub(in crate::native) fn label(self) -> &'static str {
+        match self {
+            Self::Select => "Seleccionar/Mover",
+            Self::Cable => "Dibujar cable",
+            Self::Wall => "Dibujar pared",
+            Self::Door => "Colocar puerta/paso",
+            Self::Tray => "Dibujar bandeja",
+            Self::Emi => "Dibujar interferencia EMI",
+            Self::PowerLine => "Dibujar línea eléctrica",
+        }
+    }
+
+    pub(in crate::native) fn icon(self) -> &'static str {
+        match self {
+            Self::Select => egui_phosphor::regular::CURSOR,
+            Self::Cable => egui_phosphor::regular::PLUG,
+            Self::Wall => egui_phosphor::regular::WALL,
+            Self::Door => egui_phosphor::regular::DOOR_OPEN,
+            Self::Tray => egui_phosphor::regular::LADDER,
+            Self::Emi => egui_phosphor::regular::BROADCAST,
+            Self::PowerLine => egui_phosphor::regular::LIGHTNING,
+        }
+    }
+
+    pub(in crate::native) fn hint(self) -> &'static str {
+        match self {
+            Self::Select => "Seleccionar, mover equipos y editar puntos de ruta (V)",
+            Self::Cable => "Elegir dos puertos en el lienzo para cablearlos (C)",
+            Self::Wall => "Arrastra en el plano para dibujar una pared (W)",
+            Self::Door => "Arrastra para colocar una puerta o paso (D)",
+            Self::Tray => "Arrastra para dibujar una bandeja de cables (B)",
+            Self::Emi => "Arrastra desde el centro para marcar una zona de interferencia EMI (E)",
+            Self::PowerLine => "Arrastra para dibujar una línea eléctrica (L)",
+        }
+    }
+
+    pub(in crate::native) fn wall_kind(self) -> Option<PlanWallKind> {
+        match self {
+            Self::Wall => Some(PlanWallKind::Wall),
+            Self::Door => Some(PlanWallKind::Door),
+            Self::Tray => Some(PlanWallKind::CableTray),
+            Self::PowerLine => Some(PlanWallKind::PowerLine),
+            _ => None,
+        }
+    }
+}
+
 /// Objetivo del menú contextual de la topología lógica.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(in crate::native) enum TopologyContextTarget {
@@ -579,6 +650,8 @@ pub(in crate::native) struct NativeApp {
     // laboratorio realista: catálogo, editor del plano, rutas y presupuesto
     pub(in crate::native) show_cable_catalog: bool,
     pub(in crate::native) pending_cable_medium: Option<CableMedium>,
+    pub(in crate::native) realistic_tool: RealisticTool,
+    pub(in crate::native) realistic_draw_start: Option<PlanPoint>,
     pub(in crate::native) realistic_plan_editor: Option<RealisticPlan>,
     pub(in crate::native) realistic_plan_force: bool,
     pub(in crate::native) realistic_plan_undo: Vec<RealisticPlan>,
@@ -757,6 +830,8 @@ impl NativeApp {
             cable_info: None,
             show_cable_catalog: false,
             pending_cable_medium: None,
+            realistic_tool: RealisticTool::Select,
+            realistic_draw_start: None,
             realistic_plan_editor: None,
             realistic_plan_force: false,
             realistic_plan_undo: Vec::new(),
@@ -891,6 +966,29 @@ impl NativeApp {
 #[cfg(test)]
 mod tests {
     use super::{DrawerTab, RibbonTab, View};
+
+    #[test]
+    fn herramientas_del_plano_realista_cubren_todos_los_elementos() {
+        use super::{PlanWallKind, RealisticTool};
+        assert_eq!(RealisticTool::Wall.wall_kind(), Some(PlanWallKind::Wall));
+        assert_eq!(RealisticTool::Door.wall_kind(), Some(PlanWallKind::Door));
+        assert_eq!(
+            RealisticTool::Tray.wall_kind(),
+            Some(PlanWallKind::CableTray)
+        );
+        assert_eq!(
+            RealisticTool::PowerLine.wall_kind(),
+            Some(PlanWallKind::PowerLine)
+        );
+        assert_eq!(RealisticTool::Select.wall_kind(), None);
+        assert_eq!(RealisticTool::Cable.wall_kind(), None);
+        assert_eq!(RealisticTool::Emi.wall_kind(), None);
+        for tool in RealisticTool::ALL {
+            assert!(!tool.label().is_empty());
+            assert!(!tool.icon().is_empty());
+            assert!(!tool.hint().is_empty());
+        }
+    }
 
     #[test]
     fn documentos_principales_y_herramientas_temporales_estan_separados() {

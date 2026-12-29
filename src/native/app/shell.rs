@@ -23,6 +23,7 @@ pub(in crate::native) enum ShortcutAction {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    Tool(RealisticTool),
     Delete,
     Cancel,
     Rename,
@@ -194,6 +195,48 @@ pub(in crate::native) const SHORTCUTS: &[ShortcutSpec] = &[
         keys: "Ctrl+0",
         label: "Centrar el lienzo activo",
         bindings: &[sc(egui::Modifiers::CTRL, egui::Key::Num0)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Tool(RealisticTool::Select),
+        keys: "V",
+        label: "Herramienta Seleccionar/Mover",
+        bindings: &[sc(egui::Modifiers::NONE, egui::Key::V)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Tool(RealisticTool::Cable),
+        keys: "C",
+        label: "Herramienta Dibujar cable",
+        bindings: &[sc(egui::Modifiers::NONE, egui::Key::C)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Tool(RealisticTool::Wall),
+        keys: "W",
+        label: "Herramienta Dibujar pared",
+        bindings: &[sc(egui::Modifiers::NONE, egui::Key::W)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Tool(RealisticTool::Door),
+        keys: "D",
+        label: "Herramienta Colocar puerta/paso",
+        bindings: &[sc(egui::Modifiers::NONE, egui::Key::D)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Tool(RealisticTool::Tray),
+        keys: "B",
+        label: "Herramienta Dibujar bandeja",
+        bindings: &[sc(egui::Modifiers::NONE, egui::Key::B)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Tool(RealisticTool::Emi),
+        keys: "E",
+        label: "Herramienta Dibujar interferencia EMI",
+        bindings: &[sc(egui::Modifiers::NONE, egui::Key::E)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Tool(RealisticTool::PowerLine),
+        keys: "L",
+        label: "Herramienta Dibujar línea eléctrica",
+        bindings: &[sc(egui::Modifiers::NONE, egui::Key::L)],
     },
     ShortcutSpec {
         action: ShortcutAction::Delete,
@@ -408,6 +451,18 @@ impl NativeApp {
             ShortcutAction::ZoomIn => self.zoom_active_canvas(1.15, false),
             ShortcutAction::ZoomOut => self.zoom_active_canvas(0.85, false),
             ShortcutAction::ZoomReset => self.zoom_active_canvas(1.0, true),
+            ShortcutAction::Tool(tool) => {
+                let realistic = self
+                    .lab_state
+                    .as_ref()
+                    .is_some_and(|lab| lab.lab_type == crate::protocol::LabType::Realistic);
+                if realistic {
+                    self.select_realistic_tool(tool);
+                    if self.view != View::Topology {
+                        self.view = View::Topology;
+                    }
+                }
+            }
             ShortcutAction::Delete => self.delete_selected(),
             ShortcutAction::Rename => self.rename_selected_resource(),
             ShortcutAction::Cancel => self.cancel_selection_or_help(),
@@ -718,6 +773,19 @@ mod tests {
                 .expect("atajo presente")
         };
         assert!(index_of(ShortcutAction::StopAll) < index_of(ShortcutAction::StartAll));
+    }
+
+    #[test]
+    fn atajos_de_herramientas_realistas_estan_presentes() {
+        use super::RealisticTool;
+        for tool in RealisticTool::ALL {
+            assert!(
+                SHORTCUTS
+                    .iter()
+                    .any(|spec| spec.action == ShortcutAction::Tool(tool)),
+                "falta el atajo de la herramienta {tool:?}"
+            );
+        }
     }
 
     #[test]

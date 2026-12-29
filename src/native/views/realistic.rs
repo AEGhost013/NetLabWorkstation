@@ -197,42 +197,57 @@ fn snap_plan_point(plan: &RealisticPlan, mut p: PlanPoint) -> PlanPoint {
     p
 }
 
+/// Siguiente identificador libre con el prefijo indicado.
+fn next_realistic_id(prefix: &str, used: impl IntoIterator<Item = String>) -> String {
+    let used: Vec<String> = used.into_iter().collect();
+    let mut n = 1usize;
+    loop {
+        let candidate = format!("{prefix}-{n}");
+        if !used.iter().any(|id| id == &candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
 impl NativeApp {
+    /// Activa una herramienta del plano realista y limpia estados transitorios
+    /// de dibujo o cableado de la herramienta anterior.
+    pub(in crate::native) fn select_realistic_tool(&mut self, tool: RealisticTool) {
+        if self.realistic_tool != tool {
+            self.realistic_tool = tool;
+            self.realistic_draw_start = None;
+            if tool != RealisticTool::Cable {
+                self.port_pick = None;
+            }
+        }
+    }
+
+    /// Persiste un plano realista modificado por una herramienta del lienzo.
+    fn save_realistic_plan_edit(&mut self, plan: RealisticPlan, label: &'static str) {
+        if let Some(state) = &mut self.lab_state {
+            state.logical.realistic = plan.clone();
+        }
+        let Some(lab_id) = self.current_lab.clone() else {
+            return;
+        };
+        self.spawn_action(label, move |c| {
+            c.set_realistic_plan(&lab_id, &plan)?;
+            Ok(String::new())
+        });
+    }
+
     /// Vista principal del laboratorio realista: plano 2D con sala, paredes,
     /// interferencias, equipos, rutas de cables y alertas de validación.
     pub(in crate::native) fn view_realistic_plan(&mut self, ui: &mut egui::Ui, lab: &LabState) {
         let mut plan = lab.logical.realistic.clone();
         let alerts = validate_realistic(&lab.logical);
-        let mut header_edit_plan = false;
-        let mut header_catalog = false;
         let mut header_export_plan = false;
         let mut header_import_plan = false;
 
         ui.horizontal(|ui| {
-            ui.heading("Plano 2D realista");
+            ui.heading("Plano realista");
             ui.separator();
-            let edit_plan = ui.button("Editar plano…");
-            help::note(ui, &edit_plan, "Editar escala, sala, paredes, interferencias y costes");
-            if help::clicked(
-                ui,
-                &edit_plan,
-                "Editar plano…",
-                "Editar escala, sala, paredes, interferencias y costes",
-                "Abre el editor del plano 2D realista: escala, dimensiones, paredes, puertas, bandejas, zonas EMI y coste de cada equipo.",
-            ) {
-                header_edit_plan = true;
-            }
-            let catalog = ui.button("Catálogo de cables");
-            help::note(ui, &catalog, "Abrir el catálogo comparativo de cables y medios");
-            if help::clicked(
-                ui,
-                &catalog,
-                "Catálogo de cables",
-                "Abrir el catálogo comparativo de cables y medios",
-                "Muestra velocidad, alcance, EMI, conectores y costes de todos los medios disponibles, con su ficha técnica.",
-            ) {
-                header_catalog = true;
-            }
             let export_plan = ui.button("Exportar plano…");
             help::note(ui, &export_plan, "Exportar el plano aislado como SVG o JSON");
             if help::clicked(
@@ -266,16 +281,6 @@ impl NativeApp {
                 .color(palette().muted),
             );
         });
-        if header_edit_plan {
-            self.realistic_plan_editor = Some(lab.logical.realistic.clone());
-            self.realistic_plan_undo.clear();
-            self.realistic_plan_redo.clear();
-            self.realistic_plan_force = false;
-            self.realistic_editor_last = Some(lab.logical.realistic.clone());
-        }
-        if header_catalog {
-            self.show_cable_catalog = true;
-        }
         if header_export_plan {
             let lab_id = self.current_lab.clone().unwrap_or_default();
             let safe_id: String = lab_id
@@ -371,10 +376,16 @@ impl NativeApp {
         if !ui.is_rect_visible(rect) {
             return;
         }
+        let active_tool = self.realistic_tool;
+        let response = if active_tool == RealisticTool::Select {
+            response
+        } else {
+            response.on_hover_cursor(egui::CursorIcon::Crosshair)
+        };
         help::note(
             ui,
             &response,
-            "Plano 2D: arrastra equipos, doble clic en un cable para añadir punto de ruta, clic derecho en un punto para eliminarlo, Ctrl+arrastra para conectar y rueda para zoom",
+            "Plano 2D: elige una herramienta en la cinta para dibujar paredes, puertas, bandejas, EMI o líneas eléctricas; en Seleccionar arrastra equipos, edita puntos de ruta con doble clic y conecta con Ctrl+arrastra",
         );
         let help_canvas_click = help::is_mode(ui.ctx()) && response.clicked();
         if help_canvas_click {
@@ -447,6 +458,72 @@ impl NativeApp {
             .interact_pointer_pos()
             .map(|ptr| screen_to_meters(rect, pan, px_per_m, ptr));
 
+        // Herramientas de dibujo directo: pared/puerta/bandeja/línea y zona EMI.
+        if let Some(kind) = active_tool.wall_kind() {
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                if let Some(m) = ptr_m {
+                    self.realistic_draw_start =
+                        Some(clamp_to_room(&plan, snap_plan_point(&plan, m)));
+                }
+            }
+            if response.drag_stopped_by(egui::PointerButton::Primary) {
+                if let Some(start) = self.realistic_draw_start.take() {
+                    if let Some(m) = ptr_m {
+                        let end = clamp_to_room(&plan, snap_plan_point(&plan, m));
+                        let length = ((end.x - start.x).powi(2) + (end.y - start.y).powi(2)).sqrt();
+                        if length >= 0.1 {
+                            let (prefix, label) = match kind {
+                                PlanWallKind::Wall => ("wall", "Pared"),
+                                PlanWallKind::Partition => ("partition", "Tabique"),
+                                PlanWallKind::Door => ("door", "Puerta / paso"),
+                                PlanWallKind::CableTray => ("tray", "Bandeja"),
+                                PlanWallKind::PowerLine => ("power", "Línea eléctrica"),
+                            };
+                            let id =
+                                next_realistic_id(prefix, plan.walls.iter().map(|w| w.id.clone()));
+                            let count = plan.walls.iter().filter(|w| w.kind == kind).count();
+                            plan.walls.push(PlanWall {
+                                id,
+                                label: format!("{label} {}", count + 1),
+                                a: start,
+                                b: end,
+                                kind,
+                                capacity: 0,
+                            });
+                            self.save_realistic_plan_edit(plan.clone(), "Dibujar en el plano");
+                        } else {
+                            self.toast("Arrastra en el plano para dibujar el elemento", true);
+                        }
+                    }
+                }
+            }
+        } else if active_tool == RealisticTool::Emi {
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                if let Some(m) = ptr_m {
+                    self.realistic_draw_start =
+                        Some(clamp_to_room(&plan, snap_plan_point(&plan, m)));
+                }
+            }
+            if response.drag_stopped_by(egui::PointerButton::Primary) {
+                if let Some(start) = self.realistic_draw_start.take() {
+                    let radius = ptr_m
+                        .map(|m| ((m.x - start.x).powi(2) + (m.y - start.y).powi(2)).sqrt())
+                        .filter(|r| *r >= 0.25)
+                        .unwrap_or(2.0)
+                        .clamp(0.25, 500.0);
+                    let id =
+                        next_realistic_id("emi", plan.interference.iter().map(|z| z.id.clone()));
+                    plan.interference.push(InterferenceZone {
+                        id,
+                        label: format!("Interferencia EMI {}", plan.interference.len() + 1),
+                        center: start,
+                        radius_m: radius,
+                    });
+                    self.save_realistic_plan_edit(plan.clone(), "Dibujar zona EMI");
+                }
+            }
+        }
+
         // Arrastre en curso de un punto de ruta (vértice intermedio) con ajuste
         // magnético a la cuadrícula y a los ejes de paredes.
         if let Some((cable_id, index)) = self.drag_waypoint.clone() {
@@ -512,7 +589,7 @@ impl NativeApp {
 
         // Doble clic cerca de un segmento de cable: inserta un punto de ruta
         // en ese segmento, respetando el snap activo de la cuadrícula/paredes.
-        if !help_canvas_click && response.double_clicked() {
+        if !help_canvas_click && active_tool == RealisticTool::Select && response.double_clicked() {
             if let (Some(ptr), Some(m)) = (response.interact_pointer_pos(), ptr_m) {
                 let nearest = cable_routes
                     .iter()
@@ -555,7 +632,10 @@ impl NativeApp {
         }
 
         // Clic derecho sobre un punto de ruta: lo elimina y guarda el plano.
-        if !help_canvas_click && response.secondary_clicked() {
+        if !help_canvas_click
+            && active_tool == RealisticTool::Select
+            && response.secondary_clicked()
+        {
             if let Some(ptr) = response.interact_pointer_pos() {
                 let hit =
                     hit_cable_waypoint(&cable_routes, self.selected_cable.as_deref(), ptr, 11.0);
@@ -632,7 +712,7 @@ impl NativeApp {
                             }
                         }
                     }
-                } else {
+                } else if active_tool == RealisticTool::Select {
                     let mut hit_cable = None;
                     for (id, _, screen) in &cable_routes {
                         if screen.len() >= 2 && point_polyline_distance(ptr, screen) <= 9.0 {
@@ -670,12 +750,17 @@ impl NativeApp {
 
         // Inicio de arrastre de un punto de ruta intermedio o de un equipo.
         // Con Ctrl sobre un equipo se inicia una conexión automática.
-        if response.drag_started_by(egui::PointerButton::Primary) {
+        if response.drag_started_by(egui::PointerButton::Primary)
+            && matches!(active_tool, RealisticTool::Select | RealisticTool::Cable)
+        {
             if let (Some(ptr), Some(m)) = (response.interact_pointer_pos(), ptr_m) {
                 // Prioridad a los vértices intermedios de la ruta del cable
                 // seleccionado (y si no, de cualquier cable).
-                let hit_waypoint =
-                    hit_cable_waypoint(&cable_routes, self.selected_cable.as_deref(), ptr, 11.0);
+                let hit_waypoint = if active_tool == RealisticTool::Select {
+                    hit_cable_waypoint(&cable_routes, self.selected_cable.as_deref(), ptr, 11.0)
+                } else {
+                    None
+                };
                 if let Some((cable_id, index)) = hit_waypoint {
                     self.selected_cable = Some(cable_id.clone());
                     self.selected_node = None;
@@ -702,7 +787,8 @@ impl NativeApp {
                             self.selected_node = Some(node_id.clone());
                             self.selected_cable = None;
                             self.hood_selected = None;
-                            let ctrl_held = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+                            let ctrl_held = active_tool == RealisticTool::Cable
+                                || ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
                             if ctrl_held {
                                 self.drag_connect = Some(node_id);
                                 self.drag_node = None;
@@ -883,6 +969,33 @@ impl NativeApp {
                 FontId::proportional(9.5),
                 color,
             );
+        }
+
+        // Vista previa de la herramienta de dibujo activa.
+        if let Some(start) = self.realistic_draw_start {
+            let a = meters_to_screen(rect, pan, px_per_m, start);
+            if let Some(kind) = active_tool.wall_kind() {
+                let color = wall_color(kind);
+                if let Some(m) = ptr_m {
+                    let b = meters_to_screen(rect, pan, px_per_m, m);
+                    painter.line_segment([a, b], Stroke::new(2.5, color.gamma_multiply(0.7)));
+                    painter.circle_filled(a, 3.0, color);
+                    painter.circle_filled(b, 3.0, color);
+                }
+            } else if active_tool == RealisticTool::Emi {
+                let radius_px = ptr_m
+                    .map(|m| {
+                        ((m.x - start.x).powi(2) + (m.y - start.y).powi(2)).sqrt() as f32 * px_per_m
+                    })
+                    .filter(|r| *r >= 4.0)
+                    .unwrap_or(2.0 * px_per_m);
+                painter.circle_stroke(
+                    a,
+                    radius_px,
+                    Stroke::new(2.0, palette().warn.gamma_multiply(0.8)),
+                );
+                painter.circle_filled(a, 3.0, palette().warn);
+            }
         }
 
         // Cables.

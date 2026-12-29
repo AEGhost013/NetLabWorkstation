@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::native::window_layout::{LayoutTemplate, WindowKind, WindowMode};
+use crate::protocol::LabType;
 use eframe::egui;
 
 impl NativeApp {
@@ -687,6 +688,10 @@ impl NativeApp {
             .map(|lab| lab.lab_type)
             .unwrap_or_default();
         let capabilities = lab_capabilities(lab_type);
+        if lab_type == LabType::Realistic {
+            self.ribbon_topology_realistic(ui, capabilities);
+            return;
+        }
         Self::ribbon_group(
             ui,
             if capabilities.commercial_equipment {
@@ -814,6 +819,83 @@ impl NativeApp {
                 });
             });
         }
+    }
+
+    /// Barra de herramientas unificada del plano realista: selección, dibujo
+    /// de elementos físicos, cableado y apertura del catálogo/editor.
+    fn ribbon_topology_realistic(
+        &mut self,
+        ui: &mut egui::Ui,
+        capabilities: crate::native::app::LabCapabilities,
+    ) {
+        Self::ribbon_group(
+            ui,
+            if capabilities.commercial_equipment {
+                "Equipos"
+            } else {
+                "Nodos"
+            },
+            |ui| {
+                ui.add_enabled_ui(self.lab_ready(), |ui| {
+                    if ribbon_button(
+                        ui,
+                        egui_phosphor::regular::SHARE_NETWORK,
+                        new_node_action(LabType::Realistic),
+                        true,
+                        "Añadir un equipo, router, switch o Internet a la topología",
+                    ) {
+                        self.open_node_form();
+                    }
+                });
+            },
+        );
+        Self::ribbon_separator(ui);
+        for (group, tools) in [
+            ("Selección y cableado", &RealisticTool::ALL[0..2]),
+            ("Elementos físicos", &RealisticTool::ALL[2..]),
+        ] {
+            Self::ribbon_group(ui, group, |ui| {
+                ui.add_enabled_ui(self.lab_ready(), |ui| {
+                    for &tool in tools {
+                        let active = self.realistic_tool == tool;
+                        if ribbon_toggle(ui, tool.icon(), tool.label(), active, true, tool.hint()) {
+                            self.select_realistic_tool(tool);
+                            self.view = View::Topology;
+                        }
+                    }
+                });
+            });
+            Self::ribbon_separator(ui);
+        }
+        Self::ribbon_group(ui, "Plano", |ui| {
+            ui.add_enabled_ui(self.lab_ready(), |ui| {
+                if ribbon_button(
+                    ui,
+                    egui_phosphor::regular::BOOK_OPEN,
+                    "Catálogo",
+                    true,
+                    "Abrir el catálogo comparativo de cables y medios",
+                ) {
+                    self.show_cable_catalog = true;
+                }
+                if ribbon_button(
+                    ui,
+                    egui_phosphor::regular::NOTE_PENCIL,
+                    "Editar plano",
+                    true,
+                    "Editar escala, sala, paredes, interferencias y costes del plano",
+                ) {
+                    if let Some(lab) = &self.lab_state {
+                        self.realistic_plan_editor = Some(lab.logical.realistic.clone());
+                        self.realistic_plan_undo.clear();
+                        self.realistic_plan_redo.clear();
+                        self.realistic_plan_force = false;
+                        self.realistic_editor_last = Some(lab.logical.realistic.clone());
+                    }
+                    self.view = View::Topology;
+                }
+            });
+        });
     }
 
     fn ribbon_simulation(&mut self, ui: &mut egui::Ui) {
