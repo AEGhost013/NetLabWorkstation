@@ -585,7 +585,7 @@ impl PlanWallKind {
 
 /// Segmento constructivo del plano (pared, tabique, puerta, bandeja o
 /// línea eléctrica).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlanWall {
     #[serde(default)]
     pub id: String,
@@ -614,6 +614,21 @@ fn default_wall_thickness() -> f64 {
 
 fn default_wall_height() -> f64 {
     2.7
+}
+
+impl Default for PlanWall {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            label: String::new(),
+            a: PlanPoint::default(),
+            b: PlanPoint::default(),
+            kind: PlanWallKind::default(),
+            capacity: 0,
+            thickness_m: default_wall_thickness(),
+            height_m: default_wall_height(),
+        }
+    }
 }
 
 /// Zona circular del plano con una fuente de interferencias electromagnéticas.
