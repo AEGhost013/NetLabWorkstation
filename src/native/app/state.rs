@@ -569,6 +569,7 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) show_about: bool,
     // ayuda contextual, manual integrado y fichas de cables
     pub(in crate::native) status_hint: Option<String>,
+    pub(in crate::native) zoom_input: String,
     pub(in crate::native) help_mode: bool,
     pub(in crate::native) help_popup: Option<HelpPopup>,
     pub(in crate::native) show_manual: bool,
@@ -747,6 +748,7 @@ impl NativeApp {
             show_shortcuts: false,
             show_about: false,
             status_hint: None,
+            zoom_input: "100".into(),
             help_mode: false,
             help_popup: None,
             show_manual: false,

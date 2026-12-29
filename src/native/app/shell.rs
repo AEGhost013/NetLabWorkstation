@@ -420,27 +420,50 @@ impl NativeApp {
         }
     }
 
+    /// `true` si el zoom activo corresponde al lienzo «Bajo el capó» del cajón.
+    pub(in crate::native) fn hood_canvas_active(&self) -> bool {
+        self.bottom_drawer_visible
+            && self.drawer_tab == DrawerTab::Hood
+            && self.view != View::Resources
+            && self.current_lab.is_some()
+    }
+
+    /// Factor de zoom del lienzo visible actualmente.
+    pub(in crate::native) fn active_canvas_zoom(&self) -> f32 {
+        if self.view == View::Topology && self.current_lab.is_some() {
+            self.topo_zoom.clamp(0.25, 4.0)
+        } else if self.hood_canvas_active() {
+            self.hood_zoom.clamp(0.25, 4.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// Fija el zoom absoluto del lienzo activo; con `reset_pan` también
+    /// restablece el desplazamiento al origen.
+    pub(in crate::native) fn set_active_zoom(&mut self, zoom: f32, reset_pan: bool) {
+        let zoom = zoom.clamp(0.25, 4.0);
+        if self.view == View::Topology && self.current_lab.is_some() {
+            self.topo_zoom = zoom;
+            if reset_pan {
+                self.topo_pan = egui::Vec2::ZERO;
+            }
+        } else if self.hood_canvas_active() {
+            self.hood_zoom = zoom;
+            if reset_pan {
+                self.hood_pan = egui::Vec2::ZERO;
+            }
+        }
+    }
+
     /// Aplica zoom (o lo restablece con paneo a cero) al lienzo visible:
     /// topología lógica o «Bajo el capó» cuando el cajón está en esa pestaña.
     fn zoom_active_canvas(&mut self, factor: f32, reset: bool) {
-        let hood_active = self.bottom_drawer_visible
-            && self.drawer_tab == DrawerTab::Hood
-            && self.view != View::Resources
-            && self.current_lab.is_some();
-        if self.view == View::Topology && self.current_lab.is_some() {
-            if reset {
-                self.topo_zoom = 1.0;
-                self.topo_pan = egui::Vec2::ZERO;
-            } else {
-                self.topo_zoom = (self.topo_zoom * factor).clamp(0.4, 2.4);
-            }
-        } else if hood_active {
-            if reset {
-                self.hood_zoom = 1.0;
-                self.hood_pan = egui::Vec2::ZERO;
-            } else {
-                self.hood_zoom = (self.hood_zoom * factor).clamp(0.35, 2.4);
-            }
+        if reset {
+            self.set_active_zoom(1.0, true);
+        } else {
+            let current = self.active_canvas_zoom();
+            self.set_active_zoom(current * factor, false);
         }
     }
 

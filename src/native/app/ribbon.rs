@@ -779,35 +779,13 @@ impl NativeApp {
                     }
                     if ribbon_button(
                         ui,
-                        egui_phosphor::regular::CROSSHAIR,
-                        "Centrar cámara",
+                        egui_phosphor::regular::ARROW_LEFT,
+                        "Volver al lienzo",
                         true,
-                        "Restablecer zoom y encuadre de la topología",
+                        "Abrir la vista Topología del laboratorio",
                     ) {
-                        self.topo_zoom = 1.0;
-                        self.topo_pan = egui::Vec2::ZERO;
                         self.view = View::Topology;
                     }
-                    ui.vertical(|ui| {
-                        if ribbon_small(
-                            ui,
-                            egui_phosphor::regular::MAGNIFYING_GLASS_PLUS,
-                            "Acercar",
-                            true,
-                            "Aumentar el zoom de la topología",
-                        ) {
-                            self.topo_zoom = (self.topo_zoom * 1.12).clamp(0.3, 3.0);
-                        }
-                        if ribbon_small(
-                            ui,
-                            egui_phosphor::regular::MAGNIFYING_GLASS_MINUS,
-                            "Alejar",
-                            true,
-                            "Reducir el zoom de la topología",
-                        ) {
-                            self.topo_zoom = (self.topo_zoom / 1.12).clamp(0.3, 3.0);
-                        }
-                    });
                 });
             },
         );

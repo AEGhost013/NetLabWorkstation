@@ -2,7 +2,7 @@
 
 ## Laboratorio realista: UX, visor 3D y núcleo físico P0/P1
 
-- [ ] A1. Barra de estado: reservar ancho fijo a la derecha, truncar la ayuda contextual con elipsis, mover zoom (`-`, porcentaje editable con presets, `+`, ajustar) a la esquina derecha y retirar zoom duplicado de ribbon/plano.
+- [x] A1. Barra de estado: reservar ancho fijo a la derecha, truncar la ayuda contextual con elipsis, mover zoom (`-`, porcentaje editable con presets, `+`, ajustar) a la esquina derecha y retirar zoom duplicado de ribbon/plano.
 - [ ] A2. Ribbon de Topología en modo Realista como barra de herramientas unificada (`Seleccionar/Mover`, `Dibujar cable`, `Dibujar pared`, `Colocar puerta/paso`, `Dibujar bandeja`, `Dibujar interferencia EMI`, `Dibujar línea eléctrica`, catálogo y editor de plano) con herramientas activas dibujables en el lienzo y barra interna del plano simplificada.
 - [ ] A3. Pestaña de documento `Presupuesto` para laboratorios realistas: desglose completo con desperdicio configurable, conectores/transceptores, equipos, edición rápida de costos/márgenes y exportación CSV/JSON; retirar la pestaña duplicada del cajón y actualizar textos del inspector.
 - [ ] B1. Módulo `src/native/scene3d.rs` con matemática pura de cámara orbital, proyección/picking, geometría 3D de la escena (suelo, paredes con huecos de puertas, equipos, bandejas, EMI, líneas eléctricas y cables) y tests unitarios.
