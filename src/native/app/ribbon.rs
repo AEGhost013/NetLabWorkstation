@@ -62,10 +62,22 @@ impl NativeApp {
     pub(super) fn show_document_tabs(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let temporary = self.view.is_temporary();
+            let has_lab = self.current_lab.is_some();
+            let is_realistic = self
+                .lab_state
+                .as_ref()
+                .is_some_and(|lab| lab.lab_type == LabType::Realistic)
+                || self
+                    .current_lab
+                    .as_ref()
+                    .and_then(|id| self.labs.iter().find(|lab| &lab.id == id))
+                    .is_some_and(|lab| lab.lab_type == LabType::Realistic);
             if !temporary {
                 for view in View::DOCUMENTS {
-                    let enabled = matches!(view, View::Welcome | View::Resources)
-                        || self.current_lab.is_some();
+                    if view == View::Budget && !is_realistic {
+                        continue;
+                    }
+                    let enabled = view.is_available(has_lab, is_realistic);
                     let (icon, label) = match view {
                         View::Topology => {
                             let suffix = self
@@ -88,11 +100,14 @@ impl NativeApp {
                             egui_phosphor::regular::FOLDER_OPEN,
                             view.label().to_string(),
                         ),
+                        View::Budget => {
+                            (egui_phosphor::regular::CALCULATOR, view.label().to_string())
+                        }
                         _ => (egui_phosphor::regular::CIRCLE, view.label().to_string()),
                     };
                     let tooltip = if enabled {
                         match view.document_number() {
-                            Some(number) if number <= 5 => {
+                            Some(number) if number <= 6 => {
                                 format!("Ir a {} (Ctrl+{number})", view.label())
                             }
                             _ => format!("Ir a {}", view.label()),

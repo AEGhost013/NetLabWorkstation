@@ -1222,6 +1222,18 @@ impl NativeApp {
             .small()
             .color(palette().muted),
         );
+        let cable_cost = length.unwrap_or(0.0)
+            * (1.0 + plan.cable_waste_percent / 100.0)
+            * spec.cost_per_meter_eur
+            + 2.0 * spec.connector_cost_eur;
+        ui.label(
+            egui::RichText::new(format!(
+                "Coste estimado del cable: {} · detalle en la pestaña «Presupuesto»",
+                format_eur(cable_cost)
+            ))
+            .small()
+            .color(palette().muted),
+        );
         match length {
             Some(len) => {
                 let over = len > spec.max_distance_m + 1e-9;
@@ -1314,10 +1326,12 @@ impl NativeApp {
         });
     }
 
-    /// Panel del cajón inferior con el presupuesto (BOM) y acciones de
-    /// exportación a la biblioteca de recursos.
-    pub(in crate::native) fn realistic_budget_panel(&mut self, ui: &mut egui::Ui) {
+    /// Vista de documento «Presupuesto» para laboratorios realistas: desglose
+    /// completo, desperdicio/margen configurables, edición rápida de costos y
+    /// exportación CSV/JSON a la biblioteca de recursos.
+    pub(in crate::native) fn view_realistic_budget(&mut self, ui: &mut egui::Ui) {
         let Some(lab) = self.lab_state.clone() else {
+            ui.label(egui::RichText::new("Cargando laboratorio…").color(palette().muted));
             return;
         };
         if lab.lab_type != LabType::Realistic {
@@ -1327,48 +1341,148 @@ impl NativeApp {
             );
             return;
         }
-        let bom = calculate_bom(&lab.logical);
-        let alerts = validate_realistic(&lab.logical);
-        ui.horizontal(|ui| {
-            ui.heading("Presupuesto estimado");
+        let mut plan = lab.logical.realistic.clone();
+        let mut changed = false;
+        let mut commit = false;
+        let mut open_export: Option<&'static str> = None;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Presupuesto del laboratorio");
             ui.separator();
-            ui.strong(format!("Total: {}", format_eur(bom.total_eur)));
-            ui.label(
-                egui::RichText::new(format!(
-                    "{} cable(s) · {} conector(es) · {} equipo(s)",
-                    bom.cable_count,
-                    bom.connector_count,
-                    bom.equipment.len()
-                ))
-                .small()
-                .color(palette().muted),
-            );
+            let csv = ui.button("Exportar CSV…");
+            if csv.clicked() {
+                open_export = Some("csv");
+            }
+            let json = ui.button("Exportar JSON…");
+            if json.clicked() {
+                open_export = Some("json");
+            }
+            let alerts = validate_realistic(&lab.logical);
             if !alerts.is_empty() {
+                ui.separator();
                 ui.label(
                     egui::RichText::new(format!("{} alerta(s) de validación", alerts.len()))
                         .small()
                         .color(palette().warn),
                 );
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Exportar presupuesto…").clicked() {
-                    let lab_id = self.current_lab.clone().unwrap_or_default();
-                    let safe_id: String = lab_id
-                        .chars()
-                        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                        .collect();
-                    self.budget_export = Some(BudgetExportDialog {
-                        path: format!("presupuestos/presupuesto-{safe_id}.csv"),
-                        format: "csv".into(),
-                        overwrite: false,
-                    });
-                }
-            });
         });
+        if let Some(format) = open_export {
+            let lab_id = self.current_lab.clone().unwrap_or_default();
+            let safe_id: String = lab_id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            self.budget_export = Some(BudgetExportDialog {
+                path: format!("presupuestos/presupuesto-{safe_id}.{format}"),
+                format: format.into(),
+                overwrite: false,
+            });
+        }
         ui.separator();
+
         egui::ScrollArea::vertical()
-            .id_salt("realistic-budget-scroll")
+            .id_salt("realistic-budget-view-scroll")
             .show(ui, |ui| {
+                ui.strong("Parámetros económicos y desperdicio");
+                ui.add_space(SPACE_XS);
+                egui::Grid::new("realistic-budget-params")
+                    .striped(true)
+                    .num_columns(4)
+                    .spacing([18.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Desperdicio de cable (%)");
+                        let r = ui.add(
+                            egui::DragValue::new(&mut plan.cable_waste_percent)
+                                .speed(0.5)
+                                .range(0.0..=100.0)
+                                .suffix(" %"),
+                        );
+                        if r.changed() {
+                            changed = true;
+                            commit |= r.lost_focus() || r.drag_stopped();
+                        }
+                        ui.label("Margen comercial (%)");
+                        let r = ui.add(
+                            egui::DragValue::new(&mut plan.margin_percent)
+                                .speed(0.5)
+                                .range(0.0..=100.0)
+                                .suffix(" %"),
+                        );
+                        if r.changed() {
+                            changed = true;
+                            commit |= r.lost_focus() || r.drag_stopped();
+                        }
+                        ui.end_row();
+
+                        ui.label("Horas de mano de obra");
+                        let r = ui.add(
+                            egui::DragValue::new(&mut plan.labor_hours)
+                                .speed(0.25)
+                                .range(0.0..=1_000_000.0)
+                                .suffix(" h"),
+                        );
+                        if r.changed() {
+                            changed = true;
+                            commit |= r.lost_focus() || r.drag_stopped();
+                        }
+                        ui.label("Precio por hora (€)");
+                        let r = ui.add(
+                            egui::DragValue::new(&mut plan.labor_rate_eur)
+                                .speed(0.5)
+                                .range(0.0..=1_000_000.0)
+                                .suffix(" €/h"),
+                        );
+                        if r.changed() {
+                            changed = true;
+                            commit |= r.lost_focus() || r.drag_stopped();
+                        }
+                        ui.end_row();
+
+                        ui.label("Descuento comercial (%)");
+                        let r = ui.add(
+                            egui::DragValue::new(&mut plan.discount_percent)
+                                .speed(0.5)
+                                .range(0.0..=100.0)
+                                .suffix(" %"),
+                        );
+                        if r.changed() {
+                            changed = true;
+                            commit |= r.lost_focus() || r.drag_stopped();
+                        }
+                        ui.label("Impuesto (%)");
+                        let r = ui.add(
+                            egui::DragValue::new(&mut plan.tax_percent)
+                                .speed(0.5)
+                                .range(0.0..=100.0)
+                                .suffix(" %"),
+                        );
+                        if r.changed() {
+                            changed = true;
+                            commit |= r.lost_focus() || r.drag_stopped();
+                        }
+                        ui.end_row();
+                    });
+
+                if changed {
+                    if let Some(state) = &mut self.lab_state {
+                        state.logical.realistic = plan.clone();
+                    }
+                }
+                let mut logical_for_bom = lab.logical.clone();
+                logical_for_bom.realistic = plan.clone();
+                let bom = calculate_bom(&logical_for_bom);
+
+                ui.add_space(SPACE_SM);
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(format!("Materiales: {}", format_eur(bom.materials_total_eur)));
+                    ui.separator();
+                    ui.strong(format!("Mano de obra: {}", format_eur(bom.labor_cost_eur)));
+                    ui.separator();
+                    ui.strong(format!("TOTAL: {}", format_eur(bom.total_eur)));
+                });
+                ui.add_space(SPACE_SM);
+                ui.strong("Desglose de cables y conectores");
                 if bom.lines.is_empty() {
                     ui.label(
                         egui::RichText::new(
@@ -1379,12 +1493,14 @@ impl NativeApp {
                 } else {
                     egui::Grid::new("realistic-bom-lines")
                         .striped(true)
-                        .num_columns(7)
+                        .num_columns(8)
+                        .spacing([14.0, 4.0])
                         .show(ui, |ui| {
                             ui.strong("Medio");
                             ui.strong("Metros");
                             ui.strong("Cables");
                             ui.strong("Conectores");
+                            ui.strong("Metros con desperdicio");
                             ui.strong("Coste cable");
                             ui.strong("Coste conectores");
                             ui.strong("Total");
@@ -1394,6 +1510,7 @@ impl NativeApp {
                                 ui.label(format_meters(line.meters));
                                 ui.label(line.cable_count.to_string());
                                 ui.label(line.connector_count.to_string());
+                                ui.label(format_meters(line.billed_meters));
                                 ui.label(format_eur(line.cable_cost_eur));
                                 ui.label(format_eur(line.connector_cost_eur));
                                 ui.strong(format_eur(line.total_eur));
@@ -1401,53 +1518,122 @@ impl NativeApp {
                             }
                         });
                 }
+
+                ui.add_space(SPACE_SM);
+                ui.strong("Equipos (edición rápida del coste unitario)");
+                if bom.equipment.is_empty() {
+                    ui.label(egui::RichText::new("Sin equipos.").color(palette().muted));
+                } else {
+                    egui::Grid::new("realistic-bom-equipment")
+                        .striped(true)
+                        .num_columns(3)
+                        .spacing([18.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.strong("Equipo");
+                            ui.strong("Coste unitario");
+                            ui.strong("Total");
+                            ui.end_row();
+                            for item in &bom.equipment {
+                                let cost = plan
+                                    .equipment_costs
+                                    .entry(item.node_id.clone())
+                                    .or_insert(0.0);
+                                ui.label(&item.name);
+                                let r = ui.add(
+                                    egui::DragValue::new(cost)
+                                        .speed(1.0)
+                                        .range(0.0..=10_000_000.0)
+                                        .suffix(" €"),
+                                );
+                                if r.changed() {
+                                    changed = true;
+                                    commit |= r.lost_focus() || r.drag_stopped();
+                                }
+                                ui.label(format_eur(*cost));
+                                ui.end_row();
+                            }
+                        });
+                }
+
+                ui.add_space(SPACE_SM);
+                ui.strong("Resumen económico");
+                egui::Grid::new("realistic-bom-summary")
+                    .striped(true)
+                    .num_columns(2)
+                    .spacing([18.0, 4.0])
+                    .show(ui, |ui| {
+                        let rows = [
+                            ("Cables", format_eur(bom.cable_total_eur)),
+                            ("Conectores", format_eur(bom.connector_total_eur)),
+                            ("Equipos", format_eur(bom.equipment_total_eur)),
+                            (
+                                "Margen comercial",
+                                format!(
+                                    "{} % → {}",
+                                    number_es(bom.margin_percent),
+                                    format_eur(bom.margin_eur)
+                                ),
+                            ),
+                            (
+                                "Desperdicio de cable",
+                                format!("{} %", number_es(bom.cable_waste_percent)),
+                            ),
+                            ("Materiales", format_eur(bom.materials_total_eur)),
+                            (
+                                "Descuento",
+                                format!(
+                                    "{} % → -{}",
+                                    number_es(bom.discount_percent),
+                                    format_eur(bom.discount_eur)
+                                ),
+                            ),
+                            (
+                                "Mano de obra",
+                                format!(
+                                    "{} h × {}/h → {}",
+                                    number_es(bom.labor_hours),
+                                    format_eur(bom.labor_rate_eur),
+                                    format_eur(bom.labor_cost_eur)
+                                ),
+                            ),
+                            ("Base imponible", format_eur(bom.tax_base_eur)),
+                            (
+                                "Impuesto",
+                                format!(
+                                    "{} % → {}",
+                                    number_es(bom.tax_percent),
+                                    format_eur(bom.tax_eur)
+                                ),
+                            ),
+                        ];
+                        for (label, value) in rows {
+                            ui.label(label);
+                            ui.label(value);
+                            ui.end_row();
+                        }
+                        ui.strong("TOTAL");
+                        ui.strong(format_eur(bom.total_eur));
+                        ui.end_row();
+                    });
                 ui.add_space(SPACE_XS);
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong("Costos y resumen económico");
-                    ui.label(format!(
-                        "Cables: {} · Conectores: {} · Equipos: {} · Materiales: {}",
-                        format_eur(bom.cable_total_eur),
-                        format_eur(bom.connector_total_eur),
-                        format_eur(bom.equipment_total_eur),
-                        format_eur(bom.materials_total_eur)
-                    ));
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(format!(
-                        "Descuento ({} %): -{} · Mano de obra ({} h × {}/h): {}",
-                        number_es(bom.discount_percent),
-                        format_eur(bom.discount_eur),
-                        number_es(bom.labor_hours),
-                        format_eur(bom.labor_rate_eur),
-                        format_eur(bom.labor_cost_eur)
-                    ));
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(format!(
-                        "Base imponible: {} · Impuesto ({} %): {} · TOTAL: {}",
-                        format_eur(bom.tax_base_eur),
-                        number_es(bom.tax_percent),
-                        format_eur(bom.tax_eur),
-                        format_eur(bom.total_eur)
-                    ));
-                });
                 ui.label(
                     egui::RichText::new(
-                        "Costes de equipos, mano de obra, descuento e impuesto ajustables en «Editar plano…»",
+                        "Los cambios se guardan automáticamente al confirmar o soltar el control. \
+                         Los costes por metro y conector de cada medio se definen en el catálogo/editor del plano.",
                     )
                     .small()
                     .color(palette().muted),
                 );
-                if bom.equipment.is_empty() {
-                    ui.label(egui::RichText::new("Sin equipos.").color(palette().muted));
-                } else {
-                    ui.horizontal_wrapped(|ui| {
-                        for item in &bom.equipment {
-                            ui.label(format!("{}: {}", item.name, format_eur(item.cost_eur)));
-                        }
-                    });
-                }
             });
+
+        if changed {
+            if let Some(state) = &mut self.lab_state {
+                state.logical.realistic = plan.clone();
+            }
+            if commit {
+                self.save_realistic_plan_edit(plan, "Editar presupuesto");
+            }
+        }
     }
 }
 

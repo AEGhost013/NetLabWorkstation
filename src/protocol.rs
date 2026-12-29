@@ -725,6 +725,12 @@ pub struct RealisticPlan {
     /// Impuesto añadido sobre la base imponible (0–100 %).
     #[serde(default)]
     pub tax_percent: f64,
+    /// Desperdicio o merma de cable previsto al presupuestar (0–100 %).
+    #[serde(default)]
+    pub cable_waste_percent: f64,
+    /// Margen comercial aplicado sobre los materiales (0–100 %).
+    #[serde(default)]
+    pub margin_percent: f64,
 }
 
 fn default_plan_scale() -> f64 {
@@ -754,6 +760,8 @@ impl Default for RealisticPlan {
             labor_rate_eur: 0.0,
             discount_percent: 0.0,
             tax_percent: 0.0,
+            cable_waste_percent: 0.0,
+            margin_percent: 0.0,
         }
     }
 }

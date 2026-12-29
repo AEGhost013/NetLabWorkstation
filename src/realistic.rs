@@ -411,7 +411,10 @@ pub struct BomLine {
     pub medium: CableMedium,
     pub label: String,
     pub cable_count: usize,
+    /// Metros físicos instalados en el plano.
     pub meters: f64,
+    /// Metros presupuestados con el desperdicio configurado.
+    pub billed_meters: f64,
     pub connector_count: usize,
     pub cable_cost_eur: f64,
     pub connector_cost_eur: f64,
@@ -436,7 +439,12 @@ pub struct Bom {
     pub cable_total_eur: f64,
     pub connector_total_eur: f64,
     pub equipment_total_eur: f64,
-    /// Suma de cables, conectores y equipos antes de descuento y mano de obra.
+    /// Desperdicio de cable aplicado al presupuesto (0–100 %).
+    pub cable_waste_percent: f64,
+    /// Margen comercial aplicado sobre los materiales (0–100 %).
+    pub margin_percent: f64,
+    pub margin_eur: f64,
+    /// Suma de cables, conectores, equipos y margen antes de descuento y mano de obra.
     pub materials_total_eur: f64,
     pub labor_hours: f64,
     pub labor_rate_eur: f64,
@@ -581,6 +589,12 @@ pub fn validate_plan(plan: &RealisticPlan) -> Result<(), String> {
     }
     if !finite(plan.tax_percent) || !(0.0..=100.0).contains(&plan.tax_percent) {
         return Err("el impuesto debe estar entre 0 y 100 %".into());
+    }
+    if !finite(plan.cable_waste_percent) || !(0.0..=100.0).contains(&plan.cable_waste_percent) {
+        return Err("el desperdicio de cable debe estar entre 0 y 100 %".into());
+    }
+    if !finite(plan.margin_percent) || !(0.0..=100.0).contains(&plan.margin_percent) {
+        return Err("el margen comercial debe estar entre 0 y 100 %".into());
     }
     Ok(())
 }
@@ -1053,6 +1067,7 @@ pub fn calculate_bom(logical: &crate::protocol::LogicalConfig) -> Bom {
     let mut connector_count = 0usize;
     let mut cable_total_eur = 0.0;
     let mut connector_total_eur = 0.0;
+    let waste_multiplier = 1.0 + plan.cable_waste_percent / 100.0;
     for cable in &logical.cables {
         let install = plan.cables.get(&cable.id).cloned().unwrap_or_default();
         let spec = effective_spec(&install);
@@ -1061,7 +1076,7 @@ pub fn calculate_bom(logical: &crate::protocol::LogicalConfig) -> Bom {
             .unwrap_or(0.0);
         let cables = 1usize;
         let connectors = 2usize;
-        let cable_cost = meters * spec.cost_per_meter_eur;
+        let cable_cost = meters * waste_multiplier * spec.cost_per_meter_eur;
         let connector_cost = connectors as f64 * spec.connector_cost_eur;
         cable_count += cables;
         connector_count += connectors;
@@ -1088,13 +1103,15 @@ pub fn calculate_bom(logical: &crate::protocol::LogicalConfig) -> Bom {
         .into_iter()
         .map(|group| {
             let connectors = group.count * 2;
-            let cable_cost = group.meters * group.cost_m;
+            let billed_meters = group.meters * waste_multiplier;
+            let cable_cost = billed_meters * group.cost_m;
             let connector_cost = connectors as f64 * group.cost_c;
             BomLine {
                 medium: group.medium,
                 label: group.label,
                 cable_count: group.count,
                 meters: group.meters,
+                billed_meters,
                 connector_count: connectors,
                 cable_cost_eur: cable_cost,
                 connector_cost_eur: connector_cost,
@@ -1112,7 +1129,9 @@ pub fn calculate_bom(logical: &crate::protocol::LogicalConfig) -> Bom {
         })
         .collect();
     let equipment_total_eur: f64 = equipment.iter().map(|line| line.cost_eur).sum();
-    let materials_total_eur = cable_total_eur + connector_total_eur + equipment_total_eur;
+    let base_materials_eur = cable_total_eur + connector_total_eur + equipment_total_eur;
+    let margin_eur = base_materials_eur * plan.margin_percent / 100.0;
+    let materials_total_eur = base_materials_eur + margin_eur;
     let discount_eur = materials_total_eur * plan.discount_percent / 100.0;
     let labor_cost_eur = plan.labor_hours * plan.labor_rate_eur;
     let tax_base_eur = (materials_total_eur - discount_eur + labor_cost_eur).max(0.0);
@@ -1125,6 +1144,9 @@ pub fn calculate_bom(logical: &crate::protocol::LogicalConfig) -> Bom {
         cable_total_eur,
         connector_total_eur,
         equipment_total_eur,
+        cable_waste_percent: plan.cable_waste_percent,
+        margin_percent: plan.margin_percent,
+        margin_eur,
         materials_total_eur,
         labor_hours: plan.labor_hours,
         labor_rate_eur: plan.labor_rate_eur,
@@ -1157,25 +1179,27 @@ pub fn budget_csv(lab_name: &str, bom: &Bom) -> String {
     out.push_str(&format!("Laboratorio;{}\n", csv_field(lab_name)));
     out.push_str("Moneda;EUR\n\n");
     out.push_str(
-        "Tipo;Metros;Cables;Conectores;Coste cable (EUR);Coste conectores (EUR);Total (EUR)\n",
+        "Tipo;Metros;Cables;Conectores;Metros con desperdicio;Coste cable (EUR);Coste conectores (EUR);Total (EUR)\n",
     );
     for line in &bom.lines {
         out.push_str(&format!(
-            "{};{};{};{};{};{};{}\n",
+            "{};{};{};{};{};{};{};{}\n",
             csv_field(&line.label),
             number_es(line.meters),
             line.cable_count,
             line.connector_count,
+            number_es(line.billed_meters),
             number_es(line.cable_cost_eur),
             number_es(line.connector_cost_eur),
             number_es(line.total_eur)
         ));
     }
     out.push_str(&format!(
-        "\nTotales cables;{};{};{};{};{};{}\n",
+        "\nTotales cables;{};{};{};{};{};{};{}\n",
         number_es(bom.lines.iter().map(|l| l.meters).sum()),
         bom.cable_count,
         bom.connector_count,
+        number_es(bom.lines.iter().map(|l| l.billed_meters).sum::<f64>()),
         number_es(bom.cable_total_eur),
         number_es(bom.connector_total_eur),
         number_es(bom.cable_total_eur + bom.connector_total_eur)
@@ -1190,12 +1214,16 @@ pub fn budget_csv(lab_name: &str, bom: &Bom) -> String {
         ));
     }
     out.push_str(&format!(
-        "\nTotal cables;{}\nTotal conectores;{}\nTotal equipos;{}\nMateriales;{}\n\
+        "\nTotal cables;{}\nTotal conectores;{}\nTotal equipos;{}\nDesperdicio de cable ({} %);-\n\
+         Margen comercial ({} %);{}\nMateriales;{}\n\
          Descuento ({} %);-{}\nMano de obra ({} h × {} €/h);{}\nBase imponible;{}\n\
          Impuesto ({} %);{}\nTOTAL;{}\n",
         number_es(bom.cable_total_eur),
         number_es(bom.connector_total_eur),
         number_es(bom.equipment_total_eur),
+        number_es(bom.cable_waste_percent),
+        number_es(bom.margin_percent),
+        number_es(bom.margin_eur),
         number_es(bom.materials_total_eur),
         number_es(bom.discount_percent),
         number_es(bom.discount_eur),
@@ -1217,26 +1245,28 @@ pub fn budget_markdown(lab_name: &str, bom: &Bom) -> String {
     out.push_str("Moneda: EUR\n\n");
     out.push_str("## Cables y conectores\n\n");
     out.push_str(
-        "| Medio | Metros | Cables | Conectores | Coste cable | Coste conectores | Total |\n",
+        "| Medio | Metros | Cables | Conectores | Metros con desperdicio | Coste cable | Coste conectores | Total |\n",
     );
-    out.push_str("|---|---:|---:|---:|---:|---:|---:|\n");
+    out.push_str("|---|---:|---:|---:|---:|---:|---:|---:|\n");
     for line in &bom.lines {
         out.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
             line.label,
             number_es(line.meters),
             line.cable_count,
             line.connector_count,
+            number_es(line.billed_meters),
             format_eur(line.cable_cost_eur),
             format_eur(line.connector_cost_eur),
             format_eur(line.total_eur)
         ));
     }
     out.push_str(&format!(
-        "| **Totales** | **{}** | **{}** | **{}** | **{}** | **{}** | **{}** |\n\n",
+        "| **Totales** | **{}** | **{}** | **{}** | **{}** | **{}** | **{}** | **{}** |\n\n",
         number_es(bom.lines.iter().map(|l| l.meters).sum::<f64>()),
         bom.cable_count,
         bom.connector_count,
+        number_es(bom.lines.iter().map(|l| l.billed_meters).sum::<f64>()),
         format_eur(bom.cable_total_eur),
         format_eur(bom.connector_total_eur),
         format_eur(bom.cable_total_eur + bom.connector_total_eur)
@@ -1253,6 +1283,8 @@ pub fn budget_markdown(lab_name: &str, bom: &Bom) -> String {
     out.push_str(&format!(
         "\n**Total equipos:** {}\n\n## Resumen económico\n\n\
          | Concepto | Importe |\n|---|---:|\n\
+         | Desperdicio de cable ({} %) | incluido en cables |\n\
+         | Margen comercial ({} %) | {} |\n\
          | Materiales | {} |\n\
          | Descuento ({} %) | -{} |\n\
          | Mano de obra ({} h × {}/h) | {} |\n\
@@ -1260,6 +1292,9 @@ pub fn budget_markdown(lab_name: &str, bom: &Bom) -> String {
          | Impuesto ({} %) | {} |\n\
          | **TOTAL:** | **{}** |\n",
         format_eur(bom.equipment_total_eur),
+        number_es(bom.cable_waste_percent),
+        number_es(bom.margin_percent),
+        format_eur(bom.margin_eur),
         format_eur(bom.materials_total_eur),
         number_es(bom.discount_percent),
         format_eur(bom.discount_eur),
@@ -1289,6 +1324,9 @@ pub fn budget_json(lab_name: &str, bom: &Bom) -> serde_json::Value {
         "cable_total_eur": bom.cable_total_eur,
         "connector_total_eur": bom.connector_total_eur,
         "equipment_total_eur": bom.equipment_total_eur,
+        "cable_waste_percent": bom.cable_waste_percent,
+        "margin_percent": bom.margin_percent,
+        "margin_eur": bom.margin_eur,
         "materials_total_eur": bom.materials_total_eur,
         "labor_hours": bom.labor_hours,
         "labor_rate_eur": bom.labor_rate_eur,
@@ -1903,6 +1941,30 @@ mod tests {
         assert_eq!(bom.connector_count, 2);
         assert_eq!(bom.cable_count, 1);
         assert_eq!(bom.equipment.len(), 2);
+    }
+
+    #[test]
+    fn bom_aplica_desperdicio_de_cable_y_margen_comercial() {
+        let mut logical = logical_two_nodes(CableMedium::UtpCat6);
+        logical.realistic.cable_waste_percent = 10.0;
+        logical.realistic.margin_percent = 20.0;
+        let bom = calculate_bom(&logical);
+        let spec = cable_spec(CableMedium::UtpCat6);
+        let line = &bom.lines[0];
+        assert!((line.meters - 3.0).abs() < 1e-9);
+        assert!((line.billed_meters - 3.3).abs() < 1e-9);
+        assert!((line.cable_cost_eur - 3.3 * spec.cost_per_meter_eur).abs() < 1e-9);
+        let base = bom.cable_total_eur + bom.connector_total_eur + bom.equipment_total_eur;
+        assert!((bom.margin_eur - base * 0.20).abs() < 1e-9);
+        assert!((bom.materials_total_eur - base * 1.20).abs() < 1e-9);
+        assert!(budget_json("Lab", &bom)["margin_eur"].as_f64().is_some());
+
+        logical.realistic.cable_waste_percent = 101.0;
+        assert!(validate_realistic(&logical).is_empty());
+        assert!(validate_plan(&logical.realistic).is_err());
+        logical.realistic.cable_waste_percent = 0.0;
+        logical.realistic.margin_percent = -1.0;
+        assert!(validate_plan(&logical.realistic).is_err());
     }
 
     #[test]

@@ -164,6 +164,12 @@ pub(in crate::native) const SHORTCUTS: &[ShortcutSpec] = &[
         bindings: &[sc(egui::Modifiers::CTRL, egui::Key::Num5)],
     },
     ShortcutSpec {
+        action: ShortcutAction::Document(6),
+        keys: "Ctrl+6",
+        label: "Ir a Presupuesto (solo laboratorio realista)",
+        bindings: &[sc(egui::Modifiers::CTRL, egui::Key::Num6)],
+    },
+    ShortcutSpec {
         action: ShortcutAction::StopAll,
         keys: "Shift+F5",
         label: "Detener todas las VMs",
@@ -343,6 +349,7 @@ impl NativeApp {
                 View::Machines => self.view_machines(ui),
                 View::Network => self.view_network(ui),
                 View::Resources => self.view_resource_explorer(ui),
+                View::Budget => self.view_realistic_budget(ui),
                 View::Settings => self.view_settings(ui),
                 View::Plugins => self.view_plugins(ui),
             });
@@ -408,6 +415,15 @@ impl NativeApp {
 
     fn apply_shortcut(&mut self, action: ShortcutAction, ctx: &egui::Context) {
         let has_lab = self.current_lab.is_some();
+        let is_realistic = self
+            .lab_state
+            .as_ref()
+            .is_some_and(|lab| lab.lab_type == crate::protocol::LabType::Realistic)
+            || self
+                .current_lab
+                .as_ref()
+                .and_then(|id| self.labs.iter().find(|lab| &lab.id == id))
+                .is_some_and(|lab| lab.lab_type == crate::protocol::LabType::Realistic);
         match action {
             ShortcutAction::Home => self.view = View::Welcome,
             ShortcutAction::NewLab => {
@@ -430,18 +446,18 @@ impl NativeApp {
                 }
             },
             ShortcutAction::PreviousDocument => {
-                if let Some(view) = View::cycle_document(self.view, has_lab, true) {
+                if let Some(view) = View::cycle_document(self.view, has_lab, is_realistic, true) {
                     self.view = view;
                 }
             }
             ShortcutAction::NextDocument => {
-                if let Some(view) = View::cycle_document(self.view, has_lab, false) {
+                if let Some(view) = View::cycle_document(self.view, has_lab, is_realistic, false) {
                     self.view = view;
                 }
             }
             ShortcutAction::Document(number) => {
                 if let Some(view) = View::from_document_number(number) {
-                    if view.is_available(has_lab) {
+                    if view.is_available(has_lab, is_realistic) {
                         self.view = view;
                     }
                 }
@@ -752,7 +768,7 @@ mod tests {
     }
 
     #[test]
-    fn atajos_de_documento_cubren_las_cinco_pestanas() {
+    fn atajos_de_documento_cubren_las_seis_pestanas() {
         let mut numbers: Vec<usize> = SHORTCUTS
             .iter()
             .filter_map(|spec| match spec.action {
@@ -761,7 +777,7 @@ mod tests {
             })
             .collect();
         numbers.sort_unstable();
-        assert_eq!(numbers, vec![1, 2, 3, 4, 5]);
+        assert_eq!(numbers, vec![1, 2, 3, 4, 5, 6]);
     }
 
     #[test]

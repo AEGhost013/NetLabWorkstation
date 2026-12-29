@@ -22,6 +22,7 @@ pub(in crate::native) enum View {
     Machines,
     Network,
     Resources,
+    Budget,
     Plugins,
     Settings,
 }
@@ -34,36 +35,46 @@ impl View {
             View::Machines => "Máquinas",
             View::Network => "Red",
             View::Resources => "Recursos",
+            View::Budget => "Presupuesto",
             View::Plugins => "Plugins",
             View::Settings => "Ajustes",
         }
     }
 
-    pub(in crate::native) const DOCUMENTS: [View; 5] = [
+    pub(in crate::native) const DOCUMENTS: [View; 6] = [
         View::Welcome,
         View::Topology,
         View::Machines,
         View::Network,
         View::Resources,
+        View::Budget,
     ];
 
-    /// Documentos accesibles según haya o no un laboratorio abierto.
-    pub(in crate::native) fn available_documents(has_lab: bool) -> Vec<Self> {
+    /// Documentos accesibles según haya o no un laboratorio abierto y si el
+    /// laboratorio actual es de tipo realista (solo entonces aparece Presupuesto).
+    pub(in crate::native) fn available_documents(has_lab: bool, is_realistic: bool) -> Vec<Self> {
         Self::DOCUMENTS
             .into_iter()
-            .filter(|view| view.is_available(has_lab))
+            .filter(|view| view.is_available(has_lab, is_realistic))
             .collect()
     }
 
-    /// Si la vista puede mostrarse con o sin laboratorio abierto.
-    pub(in crate::native) fn is_available(self, has_lab: bool) -> bool {
-        has_lab || matches!(self, View::Welcome | View::Resources)
+    /// Si la vista puede mostrarse con el contexto actual.
+    pub(in crate::native) fn is_available(self, has_lab: bool, is_realistic: bool) -> bool {
+        match self {
+            View::Welcome | View::Resources => true,
+            View::Budget => has_lab && is_realistic,
+            _ => has_lab,
+        }
     }
 
     /// `true` en las vistas que usan el espacio de trabajo del laboratorio y,
     /// por tanto, sus paneles laterales (explorador e inspector).
     pub(in crate::native) fn uses_lab_workspace(self) -> bool {
-        matches!(self, View::Topology | View::Machines | View::Network)
+        matches!(
+            self,
+            View::Topology | View::Machines | View::Network | View::Budget
+        )
     }
 
     /// `true` en las vistas con ribbon contextual propio que sustituye a las
@@ -95,9 +106,10 @@ impl View {
     pub(in crate::native) fn cycle_document(
         current: Self,
         has_lab: bool,
+        is_realistic: bool,
         backwards: bool,
     ) -> Option<Self> {
-        let docs = Self::available_documents(has_lab);
+        let docs = Self::available_documents(has_lab, is_realistic);
         if docs.len() < 2 {
             return None;
         }
@@ -242,19 +254,16 @@ pub(in crate::native) enum DrawerTab {
     Terminal,
     Audit,
     Hood,
-    Budget,
 }
 
 impl DrawerTab {
-    pub(in crate::native) const ALL: [Self; 4] =
-        [Self::Terminal, Self::Audit, Self::Hood, Self::Budget];
+    pub(in crate::native) const ALL: [Self; 3] = [Self::Terminal, Self::Audit, Self::Hood];
 
     pub(in crate::native) fn label(self) -> &'static str {
         match self {
             Self::Terminal => "Terminal",
             Self::Audit => "Auditoría",
             Self::Hood => "Bajo el capó",
-            Self::Budget => "Presupuesto",
         }
     }
 }
@@ -994,7 +1003,14 @@ mod tests {
     fn documentos_principales_y_herramientas_temporales_estan_separados() {
         assert_eq!(
             View::DOCUMENTS.map(View::label),
-            ["Inicio", "Topología", "Máquinas", "Red", "Recursos"]
+            [
+                "Inicio",
+                "Topología",
+                "Máquinas",
+                "Red",
+                "Recursos",
+                "Presupuesto"
+            ]
         );
         assert!(!View::DOCUMENTS.contains(&View::Plugins));
         assert!(!View::DOCUMENTS.contains(&View::Settings));
@@ -1045,14 +1061,14 @@ mod tests {
         );
         assert_eq!(
             DrawerTab::ALL.map(DrawerTab::label),
-            ["Terminal", "Auditoría", "Bajo el capó", "Presupuesto"]
+            ["Terminal", "Auditoría", "Bajo el capó"]
         );
     }
 
     #[test]
     fn vistas_adaptan_paneles_y_ribbon_al_contexto() {
         use super::View;
-        for view in [View::Topology, View::Machines, View::Network] {
+        for view in [View::Topology, View::Machines, View::Network, View::Budget] {
             assert!(
                 view.uses_lab_workspace(),
                 "{view:?} debe usar paneles del lab"
@@ -1083,45 +1099,64 @@ mod tests {
         use super::View;
         assert_eq!(View::from_document_number(1), Some(View::Welcome));
         assert_eq!(View::from_document_number(5), Some(View::Resources));
+        assert_eq!(View::from_document_number(6), Some(View::Budget));
         assert_eq!(View::from_document_number(0), None);
-        assert_eq!(View::from_document_number(6), None);
+        assert_eq!(View::from_document_number(7), None);
         assert_eq!(View::Resources.document_number(), Some(5));
+        assert_eq!(View::Budget.document_number(), Some(6));
         assert_eq!(View::Plugins.document_number(), None);
-        assert!(View::Welcome.is_available(false));
-        assert!(View::Resources.is_available(false));
-        assert!(!View::Topology.is_available(false));
-        assert!(View::Topology.is_available(true));
+        assert!(View::Welcome.is_available(false, false));
+        assert!(View::Resources.is_available(false, false));
+        assert!(!View::Topology.is_available(false, false));
+        assert!(View::Topology.is_available(true, false));
+        assert!(!View::Budget.is_available(true, false));
+        assert!(View::Budget.is_available(true, true));
         assert_eq!(
-            View::available_documents(false),
+            View::available_documents(false, false),
             vec![View::Welcome, View::Resources]
         );
+        assert_eq!(
+            View::available_documents(true, false),
+            vec![
+                View::Welcome,
+                View::Topology,
+                View::Machines,
+                View::Network,
+                View::Resources
+            ]
+        );
+        assert!(View::available_documents(true, true).contains(&View::Budget));
     }
 
     #[test]
     fn ciclo_de_documentos_respeta_disponibilidad() {
         use super::View;
         assert_eq!(
-            View::cycle_document(View::Welcome, true, false),
+            View::cycle_document(View::Welcome, true, false, false),
             Some(View::Topology)
         );
         assert_eq!(
-            View::cycle_document(View::Welcome, true, true),
+            View::cycle_document(View::Welcome, true, false, true),
             Some(View::Resources)
         );
         assert_eq!(
-            View::cycle_document(View::Resources, false, false),
+            View::cycle_document(View::Welcome, true, true, true),
+            Some(View::Budget)
+        );
+        assert_eq!(
+            View::cycle_document(View::Resources, false, false, false),
             Some(View::Welcome)
         );
         assert_eq!(
-            View::cycle_document(View::Topology, false, false),
+            View::cycle_document(View::Topology, false, false, false),
             Some(View::Welcome)
         );
         assert_eq!(
-            View::cycle_document(View::Topology, true, false),
+            View::cycle_document(View::Topology, true, false, false),
             Some(View::Machines)
         );
         assert_eq!(
-            View::cycle_document(View::Welcome, false, true),
+            View::cycle_document(View::Welcome, false, false, true),
             Some(View::Resources)
         );
     }
