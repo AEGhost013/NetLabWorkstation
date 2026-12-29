@@ -23,10 +23,12 @@ alcance salvo autorización explícita de uplink.
 - Terminal nativo con emulador VT/ANSI, consola serial por VM y pantalla VNC/RFB; subida
   de ISOs y backup/restauración de discos qcow2.
 - **Laboratorio realista**: catálogo comparativo de medios UTP/Fibra/DAC/Serial
-  (velocidad, distancia máxima, EMI, conectores y costos), plano 2D a escala con sala,
-  paredes/tabiques/puertas/bandejas, zonas de interferencia, equipos, rutas con puntos
-  de paso y holgura, alertas en vivo (distancia, pared, EMI, conector) y presupuesto
-  (BOM) con costos de equipos editables y exportación CSV/JSON/Markdown.
+  (velocidad, distancia máxima, EMI, conectores y costos), plano 2D/3D a escala con
+  sala, paredes/tabiques con grosor y altura, puertas, bandejas, zonas EMI, perfiles de
+  equipo, rutas automáticas con puntos de paso y holgura, evaluación física
+  (`Correcto`/`Degradado`/`Caído`) con `tc netem` observable, alertas en vivo y
+  presupuesto (BOM) con desperdicio, margen, costos editables y exportación
+  CSV/JSON/Markdown.
 - **Explorador de recursos** en la biblioteca única `<home>/recursos` (`isos/`,
   `discos/`, `topologias/`, `planos/`, `presupuestos/`): árbol de carpetas, navegación en migas, búsqueda y orden
   en el ribbon contextual, cuadrícula responsive de tarjetas con icono grande, panel
@@ -183,9 +185,10 @@ partir de las VMs y los bridges existentes.
 El cliente nativo añade **menús contextuales con clic derecho** en Topología (nodos,
 cables y lienzo vacío), Bajo el capó, Máquinas, Red y Recursos, reutilizando las mismas
 acciones y confirmaciones que los botones. Los atajos globales (`Ctrl+F` búsqueda,
-`Ctrl+1..5` y `Ctrl+RePág/AvPág` documentos, `Ctrl++/-/0` zoom, `Supr` eliminar con
-confirmación, `F2` renombrar recurso y `Esc` cancelar/deseleccionar) se documentan en
-Ayuda → Atajos de teclado y en [`docs/07-frontend.md`](docs/07-frontend.md).
+`Ctrl+1..5` y `Ctrl+RePág/AvPág` documentos, `Ctrl++/-/0` zoom, `V`/`C`/`W`/`D`/`B`/`E`/`L`
+herramientas del plano realista, `Supr` eliminar con confirmación, `F2` renombrar recurso
+y `Esc` cancelar/deseleccionar) se documentan en Ayuda → Atajos de teclado y en
+[`docs/07-frontend.md`](docs/07-frontend.md).
 
 El cliente nativo incluye un **sistema de temas**: `dark` (Office 2013 Dark por
 defecto), `light`, `system` (sigue al SO), `contrast`, `contrast-dark` y temas
@@ -223,7 +226,7 @@ El detalle de vistas y estructura interna del frontend nativo está en
 - La topología lógica sale en `GET /api/labs/{id}/state` (`logical`), se guarda en
   `lab.json`, se exporta/importa y entra en las instantáneas de topología.
 
-### Laboratorio realista: plano 2D, cables y presupuesto
+### Laboratorio realista: plano 2D/3D, cables y presupuesto
 
 - **Catálogo comparativo** (`src/realistic.rs`): UTP Cat5e/Cat6/Cat6a, fibra multimodo
   OM3/OM4, fibra monomodo OS2, DAC/Twinax y Serial/Consola, con velocidad máxima,
@@ -233,36 +236,50 @@ El detalle de vistas y estructura interna del frontend nativo está en
   incluyen miniaturas y **Seleccionar** aplica el medio al cable activo o lo prepara
   para un enlace nuevo. Los colores por medio se personalizan en **Ajustes** y se
   guardan en `settings.json`.
-- **Plano 2D**: la vista dibuja la sala a escala configurable (`scale_m_per_cell`,
-  `room_width_m`, `room_height_m`), con paredes/tabiques (bloquean cables), puertas,
-  bandejas (con capacidad máxima configurable) y líneas eléctricas (`PowerLine`),
-  zonas circulares de interferencia EMI, equipos arrastrables con snap a rejilla y
-  rutas con vértices arrastrables o generados con **Ruta automática** (A*). Haz doble
-  clic sobre el cable, a un máximo de 8 px de un segmento, para insertar un waypoint en
-  metros con snap; arrastra sus vértices para moldear el cable y elimínalos con clic
-  derecho. *Editar plano…* ajusta escala, sala, elementos constructivos, zonas EMI,
-  costes de equipos, mano de obra, descuento e impuestos, con deshacer/rehacer
-  (`Ctrl+Z`/`Ctrl+Y`) y confirmación para forzar errores.
-- **Longitud, validación en vivo y simulación real**: la longitud real suma los tramos
-  de la polilínea entre equipos más la holgura vertical/de rack (`slack_m`). El plano
-  avisa si se supera la distancia máxima del medio, si la ruta cruza una pared/tabique,
-  si el radio de curvatura es demasiado cerrado, si una bandeja supera su capacidad, si
-  pasa junto a una fuente EMI o línea eléctrica en un medio no inmune y si el conector
-  declarado en el puerto (`LogicalPort.connector`) es incompatible o inferior en
-  velocidad al medio. Además, el supervisor aplica `tc qdisc replace ... netem`
-  best-effort (ancho de banda, latencia y pérdida) sobre los cables del plano realista,
-  incluidos medios personalizados (`CustomCableSpec`), y al conectar un cable nuevo
-  infiere automáticamente el medio por defecto según los conectores declarados.
-- **Persistencia, exportación e importación**: `RealisticPlan` y
-  `LogicalPort.connector` tienen valores por defecto en `LogicalConfig`
-  (`serde(default)`), por lo que `lab.json`, exportaciones e instantáneas anteriores se
-  abren sin migración. Los planos pueden exportarse como SVG o JSON a
-  `<home>/recursos/planos/` e importarse desde JSON sobre un laboratorio realista.
-- **Presupuesto (BOM)**: la pestaña **Presupuesto** del cajón inferior agrega metros,
-  número de cables y conectores por medio (o personalizado), costes de equipos, mano
-  de obra, descuento, base imponible, impuestos y total general. *Exportar presupuesto…*
-  escribe CSV (separador `;`, coma decimal), JSON autodescriptivo (`format: netlab-budget`)
-  o Markdown en `<home>/recursos/presupuestos/` (valida extensión y sobrescritura).
+- **Plano 2D y visor 3D**: la vista dibuja la sala a escala configurable
+  (`scale_m_per_cell`, `room_width_m`, `room_height_m`), con paredes/tabiques con
+  grosor y altura editables (bloquean cables), puertas/pasos, bandejas con capacidad
+  configurable, líneas eléctricas (`PowerLine`), zonas EMI, equipos con perfil y
+  dimensiones propias (`equipment_sizes`) arrastrables con snap a rejilla, y rutas con
+  vértices arrastrables o generadas con **Ruta automática** (A* prefiere puertas/pasos,
+  evita o penaliza EMI y líneas eléctricas y suaviza codos en fibra). El ribbon de
+  Topología actúa como barra unificada de herramientas (`Seleccionar/Mover`,
+  `Dibujar cable`, `Dibujar pared`, `Colocar puerta/paso`, `Dibujar bandeja`,
+  `Dibujar interferencia EMI`, `Dibujar línea eléctrica`, catálogo y editor de plano)
+  con atajos `V`, `C`, `W`, `D`, `B`, `E`, `L`; arrastra en el lienzo para dibujar el
+  elemento activo. Haz doble clic sobre un cable (máx. 8 px) para insertar un waypoint
+  con snap, arrastra sus vértices y elimínalos con clic derecho. *Editar plano…* ajusta
+  escala, sala, elementos constructivos, zonas EMI, costes de equipos, desperdicio,
+  margen, mano de obra, descuento e impuestos, con deshacer/rehacer (`Ctrl+Z`/`Ctrl+Y`)
+  y confirmación para forzar errores. El conmutador **2D | 3D** abre el visor 3D
+  nativo: arrastre derecho orbita, botón central o `Mayús`+derecho desplaza, la rueda
+  comparte zoom con el 2D y los botones **Isométrica**/**Superior**/**Frontal**/**Centrar**
+  recolocan la cámara; el clic selecciona equipos o cables y sincroniza el inspector.
+- **Evaluación física, validación y simulación real**: la longitud real suma los tramos
+  de la polilínea entre equipos más la holgura (`slack_m`). El plano avisa de distancia
+  máxima, cruce de pared/tabique, radio de curvatura, capacidad de bandeja, proximidad a
+  EMI o línea eléctrica en medios no inmunes y conector incompatible o lento. Cada
+  enlace se evalúa como `Correcto`, `Degradado` o `Caído`: los errores bloqueantes lo
+  dejan sin tráfico (`netem` con 100 % de pérdida), mientras que las penalizaciones
+  (longitud, EMI, cruce de línea eléctrica, curvatura) añaden retardo, jitter y pérdida.
+  El supervisor aplica `tc qdisc replace ... netem` sobre los cables realistas
+  (incluidos medios personalizados), expone en el estado los qdiscs `netem` realmente
+  observados y los errores de `tc`, y revalida/reaplica la simulación al cambiar el
+  conector de un puerto. Al conectar un cable nuevo infiere el medio según los
+  conectores declarados.
+- **Persistencia, exportación e importación**: todos los campos de `RealisticPlan`
+  (incluidos grosor/altura de paredes, `equipment_sizes`, desperdicio y margen) y
+  `LogicalPort.connector` usan valores por defecto (`serde(default)`), por lo que
+  `lab.json`, exportaciones e instantáneas anteriores se abren sin migración. Los
+  planos pueden exportarse como SVG o JSON a `<home>/recursos/planos/` e importarse
+  desde JSON sobre un laboratorio realista.
+- **Presupuesto (BOM)**: la pestaña de documento **Presupuesto** (en laboratorios
+  realistas) muestra el desglose completo con desperdicio de cable configurable,
+  conectores/transceptores, metros y cables por medio (o personalizado), costes de
+  equipos, margen comercial, mano de obra, descuento, base imponible, impuestos y total
+  general, con edición rápida de costos/márgenes y exportación CSV/JSON (o Markdown) a
+  `<home>/recursos/presupuestos/` (csv con separador `;`, coma decimal; JSON
+  autodescriptivo `format: netlab-budget`; valida extensión y sobrescritura).
 
 Detalle de red, nodos y persistencia: [`docs/06-supervisor-red.md`](docs/06-supervisor-red.md).
 
@@ -552,6 +569,7 @@ src/
     views/       # una vista por archivo (hood, máquinas, red, terminal, auditoría, plugins, recursos, realista, ajustes)
     dialogs/     # diálogos por familia (incl. catálogo/plano/ruta/presupuesto realistas) y helpers puros
     topology.rs  # vista de topología lógica interactiva
+    scene3d.rs   # cámara orbital, proyección/picking y escena 3D pura del plano realista
     terminal.rs  # terminal WebSocket del cliente nativo
     term_emu.rs  # emulador VT/ANSI mínimo (colores, cursor, pantalla alternativa)
     vnc.rs       # cliente VNC/RFB nativo sobre el WebSocket de QEMU

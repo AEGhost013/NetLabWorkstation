@@ -102,7 +102,7 @@ estado real del laboratorio (`lab` ignora el nombre). Lanzar un plugin registra
 | `GET` | `/api/labs` | — | `LabSummary[]` = `{id, name, lab_type, alive, created_at}` |
 | `POST` | `/api/labs` | `{name, lab_type?}` | `LabSummary`; `lab_type` es `high_level` (por defecto), `low_level` o `realistic` |
 | `DELETE` | `/api/labs/{id}` | — | `{ok: true}`; cancela jobs del lab y limpia uplink |
-| `GET` | `/api/labs/{id}/state` | — | `LabState` (lab_type, interfaces, bridges, VMs, logical, events, generated_at) |
+| `GET` | `/api/labs/{id}/state` | — | `LabState` (lab_type, interfaces, bridges, VMs, logical, simulations con qdiscs `netem` observados, events, generated_at) |
 | `GET` | `/api/labs/{id}/export` | — | Descarga JSON (`netlab-<id>.json`) con la topología exportable |
 | `POST` | `/api/labs/import` | `{name?, lab_type?, config: LabConfig}` | `{lab: LabSummary, warnings: string[]}` |
 | `GET` | `/api/labs/{id}/topology-snapshots` | — | `{snapshots: TopologySnapshotSummary[]}` |
@@ -121,11 +121,11 @@ estado real del laboratorio (`lab` ignora el nombre). Lanzar un plugin registra
 | `POST` | `/api/labs/{id}/nodes/{node}/ports` | — | Añade puerto/NIC lógica |
 | `DELETE` | `/api/labs/{id}/nodes/{node}/ports/{port}` | — | Quita puerto libre (sin cables) |
 | `POST` | `/api/labs/{id}/nodes/{node}/config` | `{config: RouterConfig, ports: RouterPortConfig[]}` | Configura router netns (IPv4 por puerto, forwarding, gateway, NAT) |
-| `POST` | `/api/labs/{id}/cables` | `{a: {node, port}, b: {node, port}}` | Conecta puertos creando tap/veth/bridge auxiliar. En laboratorios realistas infiere el medio por defecto según conectores declarados, guarda la entrada en `realistic.cables` y aplica `tc netem`; si los conectores son incompatibles desconecta y devuelve 400 |
+| `POST` | `/api/labs/{id}/cables` | `{a: {node, port}, b: {node, port}}` | Conecta puertos creando tap/veth/bridge auxiliar. En laboratorios realistas infiere el medio por defecto según conectores declarados, guarda la entrada en `realistic.cables`, evalúa el enlace (`Ok`/`Degraded`/`Down`) y aplica `tc netem` con las penalizaciones resultantes; si los conectores son incompatibles desconecta y devuelve 400 |
 | `DELETE` | `/api/labs/{id}/cables/{cable}` | — | Elimina cable, sus primitivas y su `tc qdisc` si tenía simulación activa |
 | `POST` | `/api/labs/{id}/layout` | `{view: "logical"\|"hood", positions: {id: {x, y}}}` | Guarda posiciones de la vista |
-| `POST` | `/api/labs/{id}/realistic/plan` | `{plan: RealisticPlan, force?: bool}` | Valida (escala 0,05–20 m/celda; sala 1–500 m; paredes/puntos/radios dentro de la sala; holguras/costos/impuestos no negativos) y reemplaza el plano 2D del laboratorio realista. Si `force` es `false` (por defecto) y hay alertas `Error`, rechaza con 400. Aplica `tc netem` best-effort a los cables instalados y devuelve el plan guardado |
-| `POST` | `/api/labs/{id}/nodes/{node}/ports/{port}/connector` | `{connector?: "rj45"\|"sfp"\|"sfp_plus"\|"serial"\|null}` | Declara o limpia (`null`) el conector físico del puerto; devuelve `{node, port, connector}` |
+| `POST` | `/api/labs/{id}/realistic/plan` | `{plan: RealisticPlan, force?: bool}` | Valida (escala 0,05–20 m/celda; sala 1–500 m; paredes/puntos/radios dentro de la sala; grosor/altura de pared; huella/altura de equipos; holguras/costos/impuestos/desperdicio/margen en rango) y reemplaza el plano del laboratorio realista. Si `force` es `false` (por defecto) y hay alertas `Error`, rechaza con 400. Reaplica `tc netem` (incluidas penalizaciones y caída) a los cables instalados cuando cambia la firma de geometría/medio/conectores y devuelve el plan guardado |
+| `POST` | `/api/labs/{id}/nodes/{node}/ports/{port}/connector` | `{connector?: "rj45"\|"sfp"\|"sfp_plus"\|"serial"\|null}` | Declara o limpia (`null`) el conector físico del puerto; revalida el enlace y reaplica `tc netem` si cambia la compatibilidad/estado, y devuelve `{node, port, connector}` |
 | `POST` | `/api/labs/{id}/interfaces/{iface}/master` | `{master: string\|null}` | Esclaviza interfaz a bridge o la libera; sincroniza cables lógicos |
 
 ### Red L2 (bridges, veth, VLAN)
@@ -271,10 +271,11 @@ proceso (`SIGHUP` → `SIGKILL` tras 800 ms) al cerrar el WebSocket.
     "walls": [{ "id": "wall-1", "label": "Pared norte",
                 "a": { "x": 0, "y": 2 }, "b": { "x": 12, "y": 2 },
                 "kind": "wall | partition | door | cable_tray | power_line",
-                "capacity": 0 }],
+                "capacity": 0, "thickness_m": 0.15, "height_m": 2.7 }],
     "interference": [{ "id": "emi-1", "label": "Motor",
                        "center": { "x": 4, "y": 4 }, "radius_m": 1.5 }],
     "equipment": { "node-id": { "x": 1, "y": 1 } },
+    "equipment_sizes": { "node-id": { "width_m": 0.6, "depth_m": 0.5, "height_m": 0.45 } },
     "cables": { "cable-id": { "medium": "utp_cat6",
                               "waypoints": [{ "x": 2, "y": 3 }],
                               "slack_m": 1.5,
@@ -283,7 +284,9 @@ proceso (`SIGHUP` → `SIGKILL` tras 800 ms) al cerrar el WebSocket.
     "labor_hours": 0.0,
     "labor_rate_eur": 0.0,
     "discount_percent": 0.0,
-    "tax_percent": 0.0
+    "tax_percent": 0.0,
+    "cable_waste_percent": 0.0,
+    "margin_percent": 0.0
   },
   "force": false
 }
@@ -293,8 +296,10 @@ proceso (`SIGHUP` → `SIGKILL` tras 800 ms) al cerrar el WebSocket.
 `fiber_singlemode`, `dac_twinax`, `serial_console`. Las paredes y tabiques
 bloquean cables; puertas, bandejas (`capacity = 0` sin límite) y líneas
 eléctricas (`power_line`) permiten paso, aunque estas últimas alertan proximidad
-o cruce con cables no inmunes a EMI. Todos los campos del plan tienen valores
-por defecto para compatibilidad.
+o cruce con cables no inmunes a EMI. `thickness_m` (0,15 m) y `height_m` (2,7 m)
+son retrocompatibles; `equipment_sizes` guarda la huella/altura propia de cada
+equipo y el resto usa el perfil de su subtipo. Todos los campos del plan tienen
+valores por defecto para compatibilidad.
 
 ### `UplinkBody`
 
@@ -328,6 +333,11 @@ El estado completo (`LabState`) incluye:
              "cloud_init_profile": null, "disk_image": null,
              "offline": false, "vnc": false, "role": "", "subtype": "" } ],
   "logical": { "nodes": [], "cables": [], "hood_positions": {}, "uplink": null },
+  "simulations": [ { "cable_id": "cable-1", "iface": "tap-pc1-0", "state": "degraded",
+                     "delay_ms": 4.2, "jitter_ms": 2.0, "loss_percent": 1.5,
+                     "bandwidth_kbit": 1000000,
+                     "qdisc": "qdisc netem ... loss 1.5% delay 4.2ms ...",
+                     "observed": true, "error": null } ],
   "events": [ { "ts": 0, "action": "add-bridge", "ok": true, "detail": "..." } ],
   "generated_at": 0
 }

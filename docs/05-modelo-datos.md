@@ -160,11 +160,25 @@ tipo de nodo); se persisten en `lab.json` y en las exportaciones.
 - `PlanWallKind`: `wall`, `partition`, `door`, `cable_tray`, `power_line`; solo
   pared y tabique bloquean cables (`capacity` en bandejas controla cuántos cables
   caben, `0` = sin límite; `power_line` alerta proximidad ≤ 0,2 m o cruce a cables
-  con EMI no alta). `CableMedium`: `utp_cat5e`, `utp_cat6`, `utp_cat6a`,
+  con EMI no alta). Cada `PlanWall` lleva `thickness_m` (0,15 m por defecto) y
+  `height_m` (2,7 m) retrocompatibles. `RealisticPlan.equipment_sizes` guarda
+  `EquipmentSize { width_m, depth_m, height_m }` por nodo; si falta se usa el
+  perfil de `equipment_profile(subtype)` con conector por defecto para puertos
+  nuevos. `CableMedium`: `utp_cat5e`, `utp_cat6`, `utp_cat6a`,
   `fiber_multimode`, `fiber_singlemode`, `dac_twinax`, `serial_console`, más
   `CableInstall.custom` (`CustomCableSpec`) opcional para sustituir al catálogo.
   `ConnectorKind`: `rj45` (10G), `sfp` (1G), `sfp_plus` (10G), `serial` (1 Mbps);
   `EmiResistance`: `low`, `medium`, `high`.
+- `RealisticPlan.cable_waste_percent` y `margin_percent` (0–100 %) añaden
+  desperdicio de cable y margen comercial al BOM; el resto de campos económicos
+  (`labor_hours`, `labor_rate_eur`, `discount_percent`, `tax_percent`) conserva
+  valores por defecto.
+- La evaluación física del enlace (`evaluate_link`/`evaluate_links`) produce
+  `LinkState` (`ok`, `degraded`, `down`) con longitud, retardo base más
+  `0,005 ms/m`, jitter/pérdida extra por EMI o línea eléctrica, pérdida por
+  curvatura y bloqueo (`down`, pérdida 100 %) ante errores de validación. El
+  supervisor traduce esa evaluación a argumentos `tc netem` y expone la
+  observabilidad en `LabState.simulations`.
 
 ### Estado del laboratorio — `LabState`
 
@@ -176,10 +190,17 @@ tipo de nodo); se persisten en `lab.json` y en las exportaciones.
   "bridges": [ /* BridgeInfo[] */ ],
   "vms": [ /* VmInfo[] */ ],
   "logical": { /* LogicalConfig */ },
+  "simulations": [ /* LinkSimulation[] */ ],
   "events": [ /* AuditEvent[] */ ],
   "generated_at": 1700000000
 }
 ```
+
+- `simulations`: por cada extremo de cable realista, `LinkSimulation` con
+  `cable_id`, `iface`, `state` (`ok`/`degraded`/`down`), parámetros aplicados
+  (`delay_ms`, `jitter_ms`, `loss_percent`, `bandwidth_kbit`), la línea `netem`
+  realmente observada en `tc qdisc show` (`qdisc`, `observed`) y el último error
+  de `tc` (`error`). Es opcional (`serde(default)`) para estados anteriores.
 
 - `Iface`: `{ name, kind, state, mac, mtu, addresses, master?, rx_bytes,
   tx_bytes, internal }`.
@@ -229,7 +250,9 @@ Estructura aproximada:
     "logical": { "nodes": [], "cables": [], "hood_positions": {}, "uplink": null,
                  "realistic": { "scale_m_per_cell": 1.0, "room_width_m": 20.0,
                                 "room_height_m": 12.0, "walls": [], "interference": [],
-                                "equipment": {}, "cables": {}, "equipment_costs": {} } }
+                                "equipment": {}, "cables": {}, "equipment_costs": {},
+                                "cable_waste_percent": 0.0, "margin_percent": 0.0,
+                                "equipment_sizes": {} } }
   }
 }
 ```

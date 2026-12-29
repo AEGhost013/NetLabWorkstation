@@ -27,7 +27,8 @@ backend sirve únicamente la API REST/WebSocket local.
 | `src/mcp/` | Servidor MCP por stdio (JSON-RPC) en `mod.rs`; catálogo y despacho de herramientas por dominio en `tools/` (`labs`, `l2`, `vms`, `logical`, `plugins`, `system`) |
 | `src/client.rs` | Cliente HTTP local compartido (token, reintento 401, `send`/`request`, subida/descarga en streaming y operaciones de la biblioteca de recursos), reexportado por el frontend nativo |
 | `src/resources.rs` | Biblioteca local de recursos (`<home>/recursos` con `isos/`, `discos/`, `topologias/`, `planos/` y `presupuestos/`): sandbox de rutas, validación, listado, árbol de carpetas, crear/renombrar/mover/copiar/eliminar, exportar JSON/topologías/planos SVG y texto (CSV/Markdown) con tests unitarios |
-| `src/realistic.rs` | Datos puros del laboratorio realista: catálogo de cables/medios y medios personalizados, geometría y validación del plano 2D (longitud, paredes, bandejas, línea eléctrica, curvatura, EMI, conectores/velocidad, distancia), ruta automática A*, generación SVG, cálculo del presupuesto (BOM) y exportadores CSV/JSON/Markdown con tests unitarios |
+| `src/realistic.rs` | Datos puros del laboratorio realista: catálogo de cables/medios y medios personalizados, perfiles de equipo, geometría y validación del plano (longitud, paredes con grosor/altura, bandejas, línea eléctrica, curvatura, EMI, conectores/velocidad, distancia), evaluación física `Ok`/`Degraded`/`Down` con penalizaciones `netem`, ruta automática A*, generación SVG, presupuesto (BOM) con desperdicio/margen y exportadores CSV/JSON/Markdown con tests unitarios |
+| `src/native/scene3d.rs` | Matemática pura del visor 3D realista: cámara orbital y presets, proyección perspectiva, picking por rayo sobre equipos/cables, primitivas de cajas/prismas y escena 3D (suelo, paredes con huecos de puertas, bandejas, líneas eléctricas, zonas EMI, equipos y cables con subidas verticales) con tests unitarios |
 | `src/validate.rs` | Validadores compartidos de ids, componentes de ruta, nombres de VM/nodo/interfaz/instantánea y archivos de subida |
 | `src/native/` | **Frontend principal y mantenido** egui/eframe (`gui`); estructura detallada abajo |
 | `src/auth.rs` | Token de sesión, caducidad por inactividad y rotación |
@@ -65,11 +66,12 @@ Estructura del frontend nativo (`src/native/`):
   `inspector.rs`, `bottom_drawer.rs` y `status_bar.rs`.
 - `views/`: un archivo por vista registrado en `mod.rs` — `hood.rs` («Bajo el capó»),
   `machines.rs`, `network.rs`, `terminal.rs` (solo shells del cajón), `audit.rs`, `plugins.rs`, `resources.rs`
-  (explorador clásico de la biblioteca), `realistic.rs` (plano 2D, inspector de cable y panel de presupuesto) y `settings.rs`.
+  (explorador clásico de la biblioteca), `realistic.rs` (plano 2D y visor 3D conmutable, inspector de cable y panel de presupuesto) y `settings.rs`.
 - `dialogs/`: un archivo por familia (`lab.rs`, `vm.rs`, `node.rs`, `network.rs`,
   `topology.rs`, `resources.rs`, `realistic.rs` con catálogo/editor de plano/ruta/exportación de presupuesto,
   `confirm.rs`) y `forms.rs` con builders puros y sus tests.
-- `topology.rs`: lienzo lógico interactivo; `terminal.rs`: WebSocket/PTY, teclado y dibujo
+- `topology.rs`: lienzo lógico interactivo; `scene3d.rs`: cámara orbital, proyección,
+  picking y geometría 3D pura del plano realista; `terminal.rs`: WebSocket/PTY, teclado y dibujo
   reutilizable de sesiones seriales; `term_emu.rs`: emulador VT/ANSI mínimo; `vnc.rs`:
   cliente RFB/VNC nativo y dibujo reutilizable; `window_layout.rs`: plantillas,
   geometrías y persistencia `<home>/native-windows.json`; `windows.rs`: ventanas

@@ -286,6 +286,20 @@ Plan incremental en `docs/plan-reorganizacion.md`, sin cambios de comportamiento
       `docs/`, e instrucciones de agentes (`AGENTS.md`, `CLAUDE.md`, Cursor y Copilot)
       alineadas con el frontend nativo.
 
+## Fase 4 — Laboratorio realista ampliado (implementada)
+
+- Catálogo de cables/medios, plano 2D y visor 3D orbital con conmutador `2D | 3D`,
+  cámara con presets, zoom compartido y picking sincronizado con el inspector.
+- Modelo retrocompatible de grosor/altura de pared, huella/altura y perfiles de
+  equipo, ruta automática A* que prefiere puertas, evita EMI/potencia y suaviza
+  codos, y herramientas de dibujo directas en ribbon con atajos.
+- Evaluación física `Correcto`/`Degradado`/`Caído` con penalizaciones, simulación
+  `tc netem` observable en `LabState.simulations`, errores `tc` expuestos y
+  revalidación/reaplicación al cambiar conectores de puerto.
+- Presupuesto en pestaña de documento propia con desperdicio de cable, margen
+  comercial, edición rápida de costos y exportación CSV/JSON/Markdown; barra de
+  estado con zoom unificado y ayuda truncada.
+
 ## No objetivos
 
 - Tocar `wlan0`, `br0` o las VMs del host.

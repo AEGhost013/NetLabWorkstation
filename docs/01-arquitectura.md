@@ -47,13 +47,14 @@ Backend Axum (usuario sin privilegios de red en el host)
 | `mcp/` | Servidor MCP por stdio (JSON-RPC 2.0) que traduce herramientas a la API HTTP local: `mod.rs` (protocolo y errores) y `tools/` (catálogo y despacho por dominio) |
 | `client.rs` | Cliente HTTP local compartido con token y reintento 401, subida/descarga en streaming y operaciones de la biblioteca de recursos; `native/api.rs` lo reexporta |
 | `resources.rs` | Biblioteca local `<home>/recursos` (`isos/`, `discos/`, `topologias/`, `presupuestos/`): validación y sandbox de rutas, listado, árbol, gestión de archivos/carpetas, escritura de topologías JSON y de presupuestos CSV/Markdown |
-| `realistic.rs` | Datos puros del laboratorio realista: catálogo de cables y medios, geometría del plano 2D (ruta, longitud, cruces, interferencias), validación en vivo, BOM y exportadores CSV/JSON/Markdown |
+| `realistic.rs` | Datos puros del laboratorio realista: catálogo de cables y medios, perfiles de equipo, geometría del plano (ruta, longitud, cruces, interferencias), validación en vivo, evaluación física `Ok`/`Degraded`/`Down` con penalizaciones `netem`, ruta A*, BOM con desperdicio/margen y exportadores CSV/JSON/Markdown |
+| `native/scene3d.rs` | Cámara orbital, proyección/picking y escena 3D pura (suelo, paredes con huecos, equipos, bandejas, EMI, potencia y cables) |
 | `validate.rs` | Validadores compartidos de ids, componentes de ruta, nombres y archivos de subida |
 | `preflight.rs` | Comprobaciones del entorno sin efectos laterales |
 | `settings.rs` | Ajustes persistentes (`settings.json`): `iso_dir`, `recent_isos`, `theme` y `accent`, con validadores de tema y acento |
 | `pty.rs` | PTY para shell del laboratorio y del host |
 | `protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
-| `native/` | **Frontend único** (egui/eframe): `api.rs` reexporta `client`, `app/` (estado, tema, shell modular Office 2013, barra de título/menús, ribbon, bienvenida, explorador, inspector, cajón inferior, barra de estado, tareas, actualización, ayuda contextual (`help.rs`), manual integrado (`manual.rs`), terminología/capacidades por tipo de laboratorio y selectores nativos de archivos en `files.rs`), `views/`, `dialogs/`, `topology.rs` (lienzo lógico), `terminal.rs`, `term_emu.rs`, `vnc.rs`, `window_layout.rs` (plantillas y persistencia de ventanas), `windows.rs` (consolas serial/VNC en ventanas flotantes integradas o nativas del SO), `boot.rs` (arranque en segundo plano y eventos de la pantalla de carga) y `mod.rs` (ventana nativa y coordinación del arranque) |
+| `native/` | **Frontend único** (egui/eframe): `api.rs` reexporta `client`, `app/` (estado, tema, shell modular Office 2013, barra de título/menús, ribbon, bienvenida, explorador, inspector, cajón inferior, barra de estado, tareas, actualización, ayuda contextual (`help.rs`), manual integrado (`manual.rs`), terminología/capacidades por tipo de laboratorio y selectores nativos de archivos en `files.rs`), `views/`, `dialogs/`, `topology.rs` (lienzo lógico), `scene3d.rs` (visor 3D del plano realista), `terminal.rs`, `term_emu.rs`, `vnc.rs`, `window_layout.rs` (plantillas y persistencia de ventanas), `windows.rs` (consolas serial/VNC en ventanas flotantes integradas o nativas del SO), `boot.rs` (arranque en segundo plano y eventos de la pantalla de carga) y `mod.rs` (ventana nativa y coordinación del arranque) |
 
 ### Frontend nativo (`src/native/`)
 
@@ -83,7 +84,10 @@ Plugins
 y Ajustes se abren como destinos temporales, sin cambiar el cliente ni el
 contrato HTTP. Los colores, espaciados, estilos y el sistema de temas (integrados,
 modo sistema, alto contraste, acento y temas personalizados en `<home>/temas/*.json`)
-se centralizan en `app/theme.rs`; la apariencia se persiste en `settings.json` vía la API.
+se centralizan en `app/theme.rs`; la apariencia se persiste en `settings.json` vía la API. La barra de
+estado reserva un bloque fijo para tema, zoom unificado (presets y porcentaje exacto
+25–400 %), versión y carpeta, truncando la ayuda contextual; el plano realista añade
+un visor 3D orbital con picking sincronizado con el inspector.
 
 ### Extensiones y pruebas
 
@@ -254,7 +258,7 @@ La guía operativa para agentes está en `AGENTS.md`; en resumen:
 | Hipervisor | QEMU directo con `-accel kvm:tcg`, un tap por NIC |
 | Frontend | Un único binario con frontend nativo egui/eframe; sin Node ni interfaz web |
 | Persistencia | Autoguardado `lab.json` v2 + restauración al arrancar |
-| Laboratorio realista | Plano 2D (escala, sala, paredes, EMI, rutas y costos) persistido en `LogicalConfig.realistic` con valores por defecto retrocompatibles |
+| Laboratorio realista | Plano 2D/3D (escala, sala, paredes con grosor/altura, EMI, perfiles de equipo, rutas y costos con desperdicio/margen) persistido en `LogicalConfig.realistic` con valores por defecto retrocompatibles; enlace físico `Correcto`/`Degradado`/`Caído` simulado con `tc netem` observable |
 | Privilegios | Root solo en instalación y helper de uplink |
 | Auth | Loopback + token rotativo + CSRF + cabeceras de seguridad + idle-expiry |
 | Extensiones | Plugins locales con manifiesto; MCP por stdio sobre la API |
