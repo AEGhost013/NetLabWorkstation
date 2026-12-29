@@ -696,7 +696,7 @@ impl Sup {
         out
     }
 
-    fn apply_cable_shaping(&self, cable: &LogicalCable, sim: &[String]) {
+    fn apply_cable_shaping(&mut self, cable: &LogicalCable, sim: &[String]) {
         for (pid, iface) in self.shaping_targets(cable) {
             let mut args: Vec<String> = vec![
                 "qdisc".into(),
@@ -710,27 +710,90 @@ impl Sup {
                 Some(pid) => super::netns::nsenter_tc(pid, &refs),
                 None => super::netns::tc(&refs),
             };
-            if let Err(err) = result {
-                tracing::warn!(
-                    cable = %cable.id,
-                    iface = %iface,
-                    "simulación de enlace no aplicada: {err}"
-                );
+            let key = format!("{}:{iface}", cable.id);
+            match result {
+                Ok(()) => {
+                    self.shaping_errors.remove(&key);
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        cable = %cable.id,
+                        iface = %iface,
+                        "simulación de enlace no aplicada: {err}"
+                    );
+                    self.shaping_errors.insert(key, err.to_string());
+                }
             }
         }
     }
 
-    fn clear_cable_shaping(&self, cable: &LogicalCable) {
+    fn clear_cable_shaping(&mut self, cable: &LogicalCable) {
         for (pid, iface) in self.shaping_targets(cable) {
             let args = ["qdisc", "del", "dev", iface.as_str(), "root"];
             let result = match pid {
                 Some(pid) => super::netns::nsenter_tc(pid, &args),
                 None => super::netns::tc(&args),
             };
+            let key = format!("{}:{iface}", cable.id);
+            self.shaping_errors.remove(&key);
             if let Err(err) = result {
                 tracing::debug!("limpieza de netem en {iface}: {err}");
             }
         }
+    }
+
+    /// Foto observable de los qdiscs `netem` por enlace: evalúa el plano
+    /// actual y consulta `tc qdisc show` en cada interfaz del cable.
+    pub(super) fn simulations_snapshot(&self) -> Vec<LinkSimulation> {
+        let mut out = Vec::new();
+        for eval in crate::realistic::evaluate_links(&self.logical) {
+            let Some(cable) = self
+                .logical
+                .cables
+                .iter()
+                .find(|cable| cable.id == eval.cable_id)
+            else {
+                continue;
+            };
+            for (pid, iface) in self.shaping_targets(cable) {
+                let show_args = ["qdisc", "show", "dev", iface.as_str()];
+                let shown = match pid {
+                    Some(pid) => super::netns::nsenter_tc_show(pid, &show_args),
+                    None => super::netns::tc_show(&show_args),
+                };
+                let key = format!("{}:{iface}", cable.id);
+                let mut error = self.shaping_errors.get(&key).cloned();
+                let qdisc = match shown {
+                    Ok(text) => {
+                        let lines: Vec<&str> = text
+                            .lines()
+                            .filter(|line| line.contains("netem"))
+                            .map(str::trim)
+                            .collect();
+                        lines.join(" | ")
+                    }
+                    Err(err) => {
+                        if error.is_none() {
+                            error = Some(err.to_string());
+                        }
+                        String::new()
+                    }
+                };
+                out.push(LinkSimulation {
+                    cable_id: cable.id.clone(),
+                    iface,
+                    state: eval.state,
+                    delay_ms: eval.delay_ms,
+                    jitter_ms: eval.jitter_ms,
+                    loss_percent: eval.loss_percent,
+                    bandwidth_kbit: eval.bandwidth_kbit,
+                    observed: !qdisc.is_empty(),
+                    qdisc,
+                    error,
+                });
+            }
+        }
+        out
     }
 
     /// Asigna o limpia el conector físico declarado de un puerto lógico.
@@ -740,6 +803,7 @@ impl Sup {
         port_id: &str,
         connector: Option<ConnectorKind>,
     ) -> Result<Value> {
+        let before = shaping_signature(&self.logical);
         let node = self
             .logical
             .nodes
@@ -752,6 +816,9 @@ impl Sup {
             .find(|port| port.id == port_id)
             .ok_or_else(|| anyhow!("el puerto {port_id} no existe en {}", node.name))?;
         port.connector = connector;
+        if before != shaping_signature(&self.logical) {
+            self.reapply_realistic_shaping();
+        }
         Ok(json!({ "node": node_id, "port": port_id, "connector": connector }))
     }
 

@@ -1229,6 +1229,26 @@ impl NativeApp {
             .small()
             .color(state_color),
         );
+        let observed: Vec<&LinkSimulation> = lab
+            .simulations
+            .iter()
+            .filter(|sim| sim.cable_id == cable.id)
+            .collect();
+        for sim in observed {
+            let detail = if sim.observed {
+                format!("netem observado en {}: {}", sim.iface, sim.qdisc)
+            } else {
+                format!("sin qdisc netem observado en {}", sim.iface)
+            };
+            ui.label(egui::RichText::new(detail).small().color(palette().muted));
+            if let Some(err) = &sim.error {
+                ui.label(
+                    egui::RichText::new(format!("Error de tc en {}: {err}", sim.iface))
+                        .small()
+                        .color(palette().err),
+                );
+            }
+        }
         let cable_cost = length.unwrap_or(0.0)
             * (1.0 + plan.cable_waste_percent / 100.0)
             * spec.cost_per_meter_eur
