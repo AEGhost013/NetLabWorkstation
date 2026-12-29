@@ -195,16 +195,26 @@ impl Sup {
         };
         let mut ports = logical_ports(nic_count as u32, true);
         ports.truncate(nic_count);
+        let resolved_subtype = if subtype.is_empty() {
+            sub.to_string()
+        } else {
+            subtype.to_string()
+        };
+        if let Some(connector) =
+            crate::realistic::default_connector_for_node(kind, &resolved_subtype)
+        {
+            for port in &mut ports {
+                if port.connector.is_none() {
+                    port.connector = Some(connector);
+                }
+            }
+        }
         self.logical.nodes.push(LogicalNode {
             id,
             name: name.to_string(),
             kind,
             backend: NodeBackend::Vm,
-            subtype: if subtype.is_empty() {
-                sub.to_string()
-            } else {
-                subtype.to_string()
-            },
+            subtype: resolved_subtype,
             color: String::new(),
             icon: String::new(),
             ref_name: name.to_string(),
@@ -1501,6 +1511,8 @@ impl Sup {
         let node = self
             .node_clone(node_id)
             .ok_or_else(|| anyhow!("nodo lógico no encontrado: {node_id}"))?;
+        let default_connector =
+            crate::realistic::default_connector_for_node(node.kind, &node.subtype);
         match node.backend {
             NodeBackend::Bridge => {
                 let port = self
@@ -1529,6 +1541,7 @@ impl Sup {
                     nic: None,
                     ifname: None,
                     ipv4: None,
+                    connector: default_connector,
                     ..Default::default()
                 });
                 Ok(json!({ "node": node_id, "port": port_id }))
@@ -1585,6 +1598,7 @@ impl Sup {
                     nic: Some(idx_nic_index(&port_id).unwrap_or(0)),
                     ifname: Some(tap),
                     ipv4: None,
+                    connector: default_connector,
                     ..Default::default()
                 });
                 Ok(json!({ "node": node_id, "port": port_id, "vm": export }))

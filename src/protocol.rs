@@ -600,6 +600,20 @@ pub struct PlanWall {
     /// Capacidad máxima de cables de una bandeja (`0` = sin límite).
     #[serde(default)]
     pub capacity: u32,
+    /// Grosor constructivo de la pared/tabique en metros.
+    #[serde(default = "default_wall_thickness")]
+    pub thickness_m: f64,
+    /// Altura de la pared/tabique en metros.
+    #[serde(default = "default_wall_height")]
+    pub height_m: f64,
+}
+
+fn default_wall_thickness() -> f64 {
+    0.15
+}
+
+fn default_wall_height() -> f64 {
+    2.7
 }
 
 /// Zona circular del plano con una fuente de interferencias electromagnéticas.
@@ -670,6 +684,37 @@ impl Default for CustomCableSpec {
     }
 }
 
+/// Dimensiones físicas de un equipo en el plano (metros).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EquipmentSize {
+    #[serde(default = "default_equipment_width")]
+    pub width_m: f64,
+    #[serde(default = "default_equipment_depth")]
+    pub depth_m: f64,
+    #[serde(default = "default_equipment_height")]
+    pub height_m: f64,
+}
+
+fn default_equipment_width() -> f64 {
+    0.44
+}
+fn default_equipment_depth() -> f64 {
+    0.30
+}
+fn default_equipment_height() -> f64 {
+    0.09
+}
+
+impl Default for EquipmentSize {
+    fn default() -> Self {
+        Self {
+            width_m: default_equipment_width(),
+            depth_m: default_equipment_depth(),
+            height_m: default_equipment_height(),
+        }
+    }
+}
+
 /// Instalación física de un cable lógico en el plano realista.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CableInstall {
@@ -731,6 +776,9 @@ pub struct RealisticPlan {
     /// Margen comercial aplicado sobre los materiales (0–100 %).
     #[serde(default)]
     pub margin_percent: f64,
+    /// Huella y altura personalizadas por equipo (clave = id de nodo).
+    #[serde(default)]
+    pub equipment_sizes: HashMap<String, EquipmentSize>,
 }
 
 fn default_plan_scale() -> f64 {
@@ -762,6 +810,7 @@ impl Default for RealisticPlan {
             tax_percent: 0.0,
             cable_waste_percent: 0.0,
             margin_percent: 0.0,
+            equipment_sizes: HashMap::new(),
         }
     }
 }

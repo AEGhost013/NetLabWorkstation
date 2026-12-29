@@ -489,6 +489,7 @@ impl NativeApp {
                                 b: end,
                                 kind,
                                 capacity: 0,
+                                ..Default::default()
                             });
                             self.save_realistic_plan_edit(plan.clone(), "Dibujar en el plano");
                         } else {
