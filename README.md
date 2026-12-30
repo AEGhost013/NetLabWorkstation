@@ -138,7 +138,7 @@ ajustes/preflight. Al cerrar la ventana, el backend embebido se apaga de forma o
 
 El estado se guarda en `~/.netlab-workstation` (cámbialo con `--home` o
 `NETLAB_HOME`). Cada laboratorio se **autoguarda** en `<home>/labs/<id>/lab.json`
-(0600) tras cada cambio de topología (bridges, veth, VLAN, VMs, NICs, ISO, cloud-init,
+(0600) tras cada cambio de topología (bridges, veth, VLAN, VMs, configuración de recursos, NICs, ISO, cloud-init,
 nodos lógicos, puertos, cables, configuración de routers, conectores declarados,
 posiciones de ambas vistas y plano realista): al arrancar el backend se restauran con su mismo id y nombre, la topología L2 y las VMs
 con sus discos existentes. Las VMs se restauran **detenidas** (aunque estuvieran
@@ -156,6 +156,8 @@ partir de las VMs y los bridges existentes.
 2. **Nueva VM**: plantillas (PC mínimo, servidor, cloud-init y Alpine Cloud), nombre,
    memoria, vCPUs, disco, ISO e imágenes qcow2, y **varias NICs** (hasta 8) con bridge y
    MAC opcional. El campo ISO ofrece las ISOs del directorio configurado y las recientes.
+   Después, con la VM detenida, **Configuración…** permite editar RAM, vCPUs y ampliar
+   el tamaño del disco qcow2.
 3. **Conectar VMs**: cada NIC se conecta a un bridge; desde el inspector puedes mover
    cualquier NIC a otro bridge (con la VM detenida) o añadir bridges.
 4. **Arrancar y ver**: *Arrancar* lanza QEMU con KVM/TCG. El inspector ofrece *Consola

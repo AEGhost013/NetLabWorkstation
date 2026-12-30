@@ -542,6 +542,23 @@ impl NativeApp {
         }
     }
 
+    /// Abre el editor de configuración (RAM, vCPU y disco) de una VM.
+    pub(in crate::native) fn open_vm_config_editor(&mut self, vm_name: &str) {
+        let Some(vm) = self
+            .lab_state
+            .as_ref()
+            .and_then(|lab| lab.vms.iter().find(|vm| vm.name == vm_name))
+        else {
+            return;
+        };
+        self.vm_config_edit = Some(VmConfigForm {
+            vm: vm.name.clone(),
+            memory_mb: vm.memory_mb,
+            cpus: vm.cpus,
+            disk_gb: vm.disk_gb,
+        });
+    }
+
     /// Abre el editor de carpetas compartidas de una VM existente.
     pub(in crate::native) fn open_shared_folders(&mut self, vm_name: &str) {
         let folders = self

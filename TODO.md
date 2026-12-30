@@ -5,6 +5,14 @@
 - [x] Corregir la regla sudoers de uplink en instalación de solo binario y mejorar el diagnóstico del error de autorización.
 - [x] Sincronizar documentación de instalación/uplink y verificar formato, lint, tests y scripts.
 
+## Edición de configuración de VM (RAM, vCPU y disco)
+
+- [x] Backend, supervisor, API, cliente, MCP y pruebas: `Request::SetVmConfig`, `PUT /api/labs/{id}/vms/{name}/config` con cambios parciales, ampliación de disco vía `qemu-img resize` solo con la VM detenida, persistencia y `netlab_set_vm_config`.
+- [x] Frontend nativo: diálogo «Configuración…» para RAM, vCPUs y disco desde Máquinas, menú contextual, Bajo el capó y la topología.
+- [x] Documentación sincronizada (`README.md`, `docs/04-api.md`, `docs/07-frontend.md`) y verificación completa.
+
+---
+
 ## Laboratorio realista: UX, visor 3D y núcleo físico P0/P1
 
 - [x] A1. Barra de estado: reservar ancho fijo a la derecha, truncar la ayuda contextual con elipsis, mover zoom (`-`, porcentaje editable con presets, `+`, ajustar) a la esquina derecha y retirar zoom duplicado de ribbon/plano.

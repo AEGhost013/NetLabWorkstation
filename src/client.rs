@@ -713,6 +713,21 @@ impl ApiClient {
         )
     }
 
+    /// Actualiza RAM, vCPUs y/o disco de una VM detenida (`PUT .../config`).
+    pub fn set_vm_config(
+        &self,
+        lab: &str,
+        name: &str,
+        config: &crate::protocol::VmConfigUpdate,
+    ) -> Result<Value, String> {
+        let body = serde_json::to_value(config).map_err(|e| e.to_string())?;
+        self.request(
+            "PUT",
+            &format!("/api/labs/{}/vms/{}/config", enc(lab), enc(name)),
+            Some(&body),
+        )
+    }
+
     /// Reemplaza las carpetas compartidas de una VM (virtio-9p).
     pub fn set_vm_shared_folders(
         &self,

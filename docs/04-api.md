@@ -148,6 +148,7 @@ estado real del laboratorio (`lab` ignora el nombre). Lanzar un plugin registra
 | `POST` | `/api/labs/{id}/vms/{name}/stop` | `{force?: bool}` | Apagado ordenado ACPI o forzado |
 | `POST` | `/api/labs/{id}/vms/{name}/attach` | `{bridge, nic?: usize}` | Mueve una NIC a otro bridge (VM detenida) |
 | `POST` | `/api/labs/{id}/vms/{name}/iso` | `{iso: string\|null}` | Fija o expulsa ISO (VM detenida); recuerda ISO |
+| `PUT` | `/api/labs/{id}/vms/{name}/config` | `{memory_mb?, cpus?, disk_gb?}` | Actualiza RAM (128–65536 MiB), vCPU (1–64) y/o disco (1–512 GiB) de una VM detenida; los campos omitidos se conservan, el disco solo puede ampliarse (`qemu-img resize`) y devuelve `{name, memory_mb, cpus, disk_gb}` |
 | `GET` | `/api/labs/{id}/vms/{name}/shared-folders` | — | `{name, shared_folders: SharedFolder[]}` (carpetas virtio-9p) |
 | `PUT` | `/api/labs/{id}/vms/{name}/shared-folders` | `{folders: SharedFolder[]}` | Reemplaza la lista; devuelve `{name, shared_folders, restart_required}`. Si la VM está encendida se aplica al reiniciarla. Valida nombres (≤16, únicos), rutas absolutas existentes (se canonicalizan) y `read_only` (por defecto `true`) |
 | `GET` | `/api/labs/{id}/vms/{name}/serial` | `?tail=<n>` (1024–200000, def. 20000) | Texto plano con el log serial |

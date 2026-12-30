@@ -1015,6 +1015,7 @@ fn changes_topology(req: &Request) -> bool {
             | Request::AttachVm { .. }
             | Request::SetVmIso { .. }
             | Request::SetVmSharedFolders { .. }
+            | Request::SetVmConfig { .. }
             | Request::CreateNode { .. }
             | Request::DeleteNode { .. }
             | Request::SetNodeAppearance { .. }
@@ -1275,6 +1276,14 @@ mod tests {
             Request::SetVmSharedFolders {
                 name: "vm1".into(),
                 folders: Vec::new(),
+            },
+            Request::SetVmConfig {
+                name: "vm1".into(),
+                config: VmConfigUpdate {
+                    memory_mb: Some(256),
+                    cpus: Some(2),
+                    disk_gb: None,
+                },
             },
         ] {
             assert!(changes_topology(&req), "{req:?} debe autoguardar");
