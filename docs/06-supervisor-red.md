@@ -234,8 +234,12 @@ Por defecto un laboratorio no tiene salida a Internet. El flujo es:
     conecta como extremo L2.
 
 Sin la regla sudoers instalada, el endpoint devuelve un error claro y no toca
-el host. El resultado (éxito o error) se registra como evento `uplink` en la
-auditoría del laboratorio.
+el host. Tanto el modo binario como el modo servicio del instalador configuran
+la regla para la identidad que ejecuta el backend (el usuario de escritorio
+en modo binario, `netlab` en modo servicio). En modo binario, ejecuta
+`sudo ./install.sh` desde la misma cuenta que abre la aplicación; sin
+`SUDO_USER` el instalador no puede configurar ese permiso. El resultado (éxito o
+error) se registra como evento `uplink` en la auditoría del laboratorio.
 
 ## Exportar e importar
 

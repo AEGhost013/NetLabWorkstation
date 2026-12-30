@@ -791,9 +791,15 @@ impl LabManager {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
             let detail = if stderr.is_empty() { stdout } else { stderr };
-            bail!(format!(
-                "uplink no autorizado o falló: {detail}. Instala el helper con sudo ./install.sh (regla sudoers) o ejecuta el helper como root."
-            ));
+            if detail.contains("password is required")
+                || detail.contains("contraseña")
+                || detail.contains("not allowed to execute")
+            {
+                bail!(
+                    "uplink no autorizado: {detail}. Ejecuta sudo ./install.sh desde la misma cuenta que abre la aplicación; la regla sudoers debe corresponder a ese usuario y al binario instalado en /usr/local/bin/netlab-workstation."
+                );
+            }
+            bail!(format!("falló el helper de uplink: {detail}"));
         }
         let detail = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if l2 {
