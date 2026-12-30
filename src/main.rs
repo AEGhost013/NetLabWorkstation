@@ -9,13 +9,16 @@
 //!   las traduce a la API local del backend en marcha.
 //! - `supervisor` (interno): un proceso por laboratorio dentro de
 //!   `unshare -Urnm` que administra bridges, veth, VLAN, taps, QEMU y serial.
-//! - `uplink-helper` (interno, root vía sudo): crea el uplink autorizado y su NAT.
+//! - `uplink-helper` (interno, root vía sudo): crea el uplink autorizado (NAT
+//!   o puente L2), su DHCP y limpieza.
+//! - `dhcp-client` (interno): cliente DHCPv4 mínimo para el router del uplink.
 //!
 //! El frontend nativo (egui/eframe) y el backend se compilan en el mismo
 //! binario; no hay runtime de Node ni assets web en ejecución.
 
 mod auth;
 mod client;
+mod dhcp;
 mod manager;
 mod mcp;
 mod native;
@@ -102,14 +105,29 @@ enum Command {
         lab_id: Option<String>,
         #[arg(long, default_value = "nluplink0")]
         host_if: String,
+        /// Modo de salida: `nat` (veth + subred propia) o `bridge` (macvlan).
+        #[arg(long, default_value = "nat")]
+        mode: String,
+        /// Prefijo IPv4 (/24–/30) de la subred del uplink en modo NAT.
+        #[arg(long, default_value_t = 24)]
+        prefix: u8,
         #[arg(long)]
         nat: bool,
+        /// Levanta un servidor DHCP (dnsmasq) en el extremo host del veth.
+        #[arg(long)]
+        dhcp_server: bool,
         /// Modo L2: no asigna IP ni ruta en el netns del laboratorio; el
         /// supervisor coloca el extremo según el cable del nodo Internet.
         #[arg(long)]
         l2: bool,
         #[arg(long)]
         cleanup: bool,
+    },
+    /// (interno) Cliente DHCPv4 del router netns del uplink
+    #[command(hide = true, name = "dhcp-client")]
+    DhcpClient {
+        #[arg(long)]
+        iface: String,
     },
 }
 
@@ -177,7 +195,10 @@ async fn main() -> anyhow::Result<()> {
             lab_pid,
             lab_id,
             host_if,
+            mode,
+            prefix,
             nat,
+            dhcp_server,
             l2,
             cleanup,
         } => uplink::run(uplink::UplinkArgs {
@@ -186,8 +207,12 @@ async fn main() -> anyhow::Result<()> {
             host_if,
             nat,
             l2,
+            mode,
+            prefix,
+            dhcp_server,
             cleanup,
         }),
+        Command::DhcpClient { iface } => dhcp::run(&iface),
     }
 }
 

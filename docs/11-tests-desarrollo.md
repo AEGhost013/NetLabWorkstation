@@ -64,7 +64,7 @@ Cada archivo de dominio es una crate de pruebas independiente que declara
 | `tests/auth.rs` | Autenticación, token, CSRF, cabeceras de seguridad y rutas de la API |
 | `tests/topology.rs` | Ciclo de vida L2 (bridges, veth, VLAN, multi-NIC), autoguardado/restauración en `lab.json` v2 y topología lógica con routers netns, cables y layout |
 | `tests/vms.rs` | VM real QEMU/KVM, cloud-init Alpine sin red, borrado de VM/nodo sin restos, consola serial, snapshots en caliente/frío y backup/restauración de disco |
-| `tests/uplink.rs` | Fallo limpio del uplink sin autorización/regla sudoers |
+| `tests/uplink.rs` | Fallo limpio del uplink sin autorización/regla sudoers y validación de modo/prefijo/DHCP/interfaz antes de ejecutar sudo |
 | `tests/plugins.rs` | Sistema de plugins (manifiestos, objetivo inválido, cancelación, timeout) y plugin Wireshark (diagnóstico, objetivo VM, captura de 1 s y copia privada de `dumpcap`) |
 | `tests/mcp.rs` | Servidor MCP por stdio contra la API real |
 | `tests/resources.rs` | Biblioteca de recursos: navegación, gestión, subida/descarga, export/import de topologías y protección de categorías (`isos`, `discos`, `topologias`, `presupuestos`) |

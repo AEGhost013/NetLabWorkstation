@@ -839,6 +839,10 @@ impl Sup {
                 rt.cleanup_runtime();
             }
         }
+        if let Some(mut child) = self.uplink_dhcp.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         for (_, mut rt) in self.routers.drain() {
             let _ = rt.child.kill();
             let _ = rt.child.wait();

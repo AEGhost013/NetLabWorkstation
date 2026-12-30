@@ -739,35 +739,74 @@ impl LabManager {
 
     /* ---------------- uplink autorizado ---------------- */
 
-    /// Autoriza un uplink ejecutando el helper root vía `sudo -n`.
-    /// Devuelve la salida del helper (resumen de interfaces creadas).
-    pub async fn uplink(
-        &self,
-        lab_id: &str,
-        nat: bool,
-        host_if: Option<String>,
-        l2: bool,
-    ) -> Result<String> {
+    /// Autoriza o actualiza el uplink ejecutando el helper root vía `sudo -n`.
+    ///
+    /// Si ya existía un uplink para el laboratorio se retira primero (tanto en
+    /// el supervisor como en el host) para poder reaplicar cambios de modo,
+    /// prefijo, NAT o DHCP sin dejar interfaces huérfanas. Devuelve la salida
+    /// del helper con el resumen de lo creado.
+    pub async fn uplink(&self, lab_id: &str, req: UplinkRequest) -> Result<String> {
         let dir = self.lab_dir(lab_id).await?;
         let pid: u32 = std::fs::read_to_string(dir.join("supervisor.pid"))
             .context("el supervisor del laboratorio no está listo")?
             .trim()
             .parse()
             .context("PID del supervisor inválido")?;
-        let host_if = host_if
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "nluplink0".to_string());
-        if host_if.len() > 15
-            || !host_if
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            || host_if.starts_with('-')
-        {
-            bail!("nombre de interfaz host inválido");
+        let mode = req.mode.unwrap_or(UplinkMode::Nat);
+        // Las peticiones nuevas (`mode` presente) siempre conectan el extremo
+        // del lab mediante el nodo Internet/cable. Sin `mode` se conserva el
+        // flujo L3 histórico cuando `l2` no está activo.
+        let legacy_l3 = req.mode.is_none() && !req.l2.unwrap_or(false);
+        let cable = !legacy_l3;
+        let prefix = req.prefix.unwrap_or(default_uplink_prefix());
+        crate::uplink::validate_prefix(prefix)?;
+        let nat = match mode {
+            UplinkMode::Nat => req.nat.unwrap_or(true),
+            UplinkMode::Bridge => req.nat.unwrap_or(false),
+        };
+        let raw_host_if = req
+            .host_if
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if mode == UplinkMode::Bridge {
+            if raw_host_if.is_none() {
+                bail!("el modo puente L2 requiere indicar una interfaz física del host");
+            }
+            if nat {
+                bail!("el modo puente L2 no admite NAT; usa el modo NAT al host");
+            }
+            if req.dhcp_server {
+                bail!(
+                    "el servidor DHCP de NetLab solo está disponible en modo NAT; en modo puente usa el DHCP de la red física"
+                );
+            }
+        } else {
+            if req.dhcp_server && prefix == 30 {
+                bail!("el prefijo /30 no admite servidor DHCP del uplink; usa /29 o mayor");
+            }
+            if req.dhcp_client && !req.dhcp_server {
+                bail!(
+                    "el router no puede pedir DHCP si el servidor DHCP de NetLab está desactivado en modo NAT"
+                );
+            }
         }
+        let host_if = raw_host_if.unwrap_or("nluplink0").to_string();
+        crate::validate::validate_ifname(&host_if)
+            .map_err(|_| anyhow!("nombre de interfaz host inválido: {host_if}"))?;
+
+        // Retira el uplink anterior antes de reaplicar (mejor esfuerzo).
+        let _ = self
+            .request(lab_id, Request::ClearUplink, Duration::from_secs(8))
+            .await;
+        let _ = self.run_cleanup_uplink(lab_id).await;
+
         let host_if_value = host_if.clone();
         let exe = std::env::current_exe().context("resolviendo el binario actual")?;
+        let mode_arg = match mode {
+            UplinkMode::Nat => "nat",
+            UplinkMode::Bridge => "bridge",
+        };
         let mut args: Vec<String> = vec![
             "-n".into(),
             exe.to_string_lossy().to_string(),
@@ -778,11 +817,18 @@ impl LabManager {
             lab_id.to_string(),
             "--host-if".into(),
             host_if,
+            "--mode".into(),
+            mode_arg.into(),
+            "--prefix".into(),
+            prefix.to_string(),
         ];
         if nat {
             args.push("--nat".into());
         }
-        if l2 {
+        if req.dhcp_server {
+            args.push("--dhcp-server".into());
+        }
+        if cable && mode == UplinkMode::Nat {
             args.push("--l2".into());
         }
         let out = tokio::task::spawn_blocking(move || Command::new("sudo").args(&args).output())
@@ -804,14 +850,24 @@ impl LabManager {
             bail!(format!("falló el helper de uplink: {detail}"));
         }
         let detail = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if l2 {
-            let octet = uplink_octet(lab_id);
+        if cable {
+            let (host_ip, lab_ip, subnet) = match mode {
+                UplinkMode::Nat => {
+                    let net = crate::uplink::uplink_subnet(lab_id, prefix)?;
+                    (net.host_ip, net.lab_ip, net.subnet)
+                }
+                UplinkMode::Bridge => (String::new(), String::new(), String::new()),
+            };
             let info = UplinkInfo {
                 host_if: host_if_value,
-                host_ip: format!("10.213.{octet}.1"),
-                lab_ip: format!("10.213.{octet}.2"),
-                subnet: format!("10.213.{octet}.0/30"),
+                host_ip,
+                lab_ip,
+                subnet,
                 nat,
+                mode,
+                prefix,
+                dhcp_server: req.dhcp_server,
+                dhcp_client: req.dhcp_client || mode == UplinkMode::Bridge,
             };
             if let Err(err) = self
                 .request(
@@ -821,29 +877,51 @@ impl LabManager {
                 )
                 .await
             {
-                self.cleanup_uplink(lab_id).await;
-                return Err(err).context("aplicando el uplink L2 al laboratorio");
+                let _ = self.run_cleanup_uplink(lab_id).await;
+                return Err(err).context("aplicando el uplink al laboratorio");
             }
         }
         Ok(detail)
     }
 
-    /// Limpia el uplink de un laboratorio si existe (mejor esfuerzo, sin fallar).
-    async fn cleanup_uplink(&self, lab_id: &str) {
-        let Ok(exe) = std::env::current_exe() else {
-            return;
-        };
+    /// Desactiva el uplink: limpia la configuración del supervisor y ejecuta
+    /// el helper de limpieza en el host para retirar veth/macvlan, NAT y DHCP.
+    pub async fn disable_uplink(&self, lab_id: &str) -> Result<String> {
+        let _ = self.lab_dir(lab_id).await?;
+        let _ = self
+            .request(lab_id, Request::ClearUplink, Duration::from_secs(8))
+            .await;
+        self.run_cleanup_uplink(lab_id).await
+    }
+
+    /// Ejecuta `uplink-helper --cleanup` y devuelve su salida o el error real.
+    async fn run_cleanup_uplink(&self, lab_id: &str) -> Result<String> {
+        let exe = std::env::current_exe().context("resolviendo el binario actual")?;
         let exe = exe.to_string_lossy().to_string();
         let lab = lab_id.to_string();
-        let _ = tokio::task::spawn_blocking(move || {
+        let out = tokio::task::spawn_blocking(move || {
             Command::new("sudo")
                 .args(["-n", &exe, "uplink-helper", "--cleanup", "--lab-id", &lab])
                 .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
+                .output()
         })
-        .await;
+        .await
+        .context("ejecutando la limpieza del uplink")?
+        .context("no se pudo ejecutar sudo para limpiar el uplink")?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let detail = if stderr.is_empty() { stdout } else { stderr };
+            bail!(
+                "no se pudo desactivar el uplink: {detail}. Instala el helper con sudo ./install.sh (regla sudoers) o ejecuta el helper como root."
+            );
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    /// Limpia el uplink de un laboratorio si existe (mejor esfuerzo, sin fallar).
+    async fn cleanup_uplink(&self, lab_id: &str) {
+        let _ = self.run_cleanup_uplink(lab_id).await;
     }
 
     /// Apaga ordenadamente todos los supervisores (al detener el backend).
@@ -990,17 +1068,6 @@ fn supervisor_start_error(status: &str, tail: &str) -> String {
     }
 }
 
-/// Subred determinista /30 asignada al uplink de un laboratorio (coincide con
-/// la fórmula del helper root en `uplink.rs`).
-fn uplink_octet(lab_id: &str) -> u8 {
-    let mut hash: u32 = 0x811c9dc5;
-    for b in lab_id.as_bytes() {
-        hash ^= *b as u32;
-        hash = hash.wrapping_mul(0x01000193);
-    }
-    (hash % 250) as u8 + 1
-}
-
 /// `true` si la petición modifica la topología que se guarda en `lab.json`.
 fn changes_topology(req: &Request) -> bool {
     matches!(
@@ -1028,6 +1095,7 @@ fn changes_topology(req: &Request) -> bool {
             | Request::ConfigureRouter { .. }
             | Request::SetMaster { .. }
             | Request::SetUplinkInfo { .. }
+            | Request::ClearUplink
             | Request::RestoreLogical { .. }
     )
 }

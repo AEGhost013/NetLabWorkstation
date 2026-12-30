@@ -99,6 +99,7 @@ pub fn run(lab_id: String, socket: PathBuf, dir: PathBuf, parent_pid: u32) -> Re
         vlans: Vec::new(),
         logical: LogicalConfig::default(),
         routers: HashMap::new(),
+        uplink_dhcp: None,
         shaping_errors: HashMap::new(),
     }));
     {
@@ -363,6 +364,7 @@ fn dispatch(s: &mut Sup, req: Request) -> (String, Result<Value>, bool) {
             (action, s.del_node_port(&node, &port), false)
         }
         Request::SetUplinkInfo { info } => ("uplink-info".into(), s.set_uplink_info(info), false),
+        Request::ClearUplink => ("uplink-clear".into(), s.clear_uplink(), false),
         Request::RestoreLogical { logical } => {
             ("logical-restore".into(), s.restore_logical(logical), false)
         }
@@ -385,6 +387,9 @@ struct Sup {
     vlans: Vec<VlanSpec>,
     logical: LogicalConfig,
     routers: HashMap<String, RouterRuntime>,
+    /// Cliente DHCP del router del uplink (si está activo), para matarlo al
+    /// reaplicar o desactivar el uplink.
+    uplink_dhcp: Option<Child>,
     /// Último error de `tc` por extremo (`cable_id:iface`), visible en el estado.
     shaping_errors: HashMap<String, String>,
 }

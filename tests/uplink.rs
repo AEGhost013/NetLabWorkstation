@@ -45,3 +45,48 @@ fn uplink_without_authorization_fails_cleanly() {
     let (status, _) = server.api("DELETE", &format!("/api/labs/{id}"), None);
     assert_eq!(status, 200);
 }
+
+#[test]
+fn uplink_rejects_invalid_options_before_sudo() {
+    if !userns_available() {
+        eprintln!("omitido: unshare -Urnm no está disponible en este entorno");
+        return;
+    }
+    let server = Server::start("uplink-validation");
+    let id = server.create_lab("Validación uplink");
+    let cases = [
+        (json!({ "mode": "bridge" }), "interfaz física"),
+        (
+            json!({ "mode": "bridge", "host_if": "eth0", "nat": true }),
+            "no admite NAT",
+        ),
+        (
+            json!({ "mode": "bridge", "host_if": "eth0", "dhcp_server": true }),
+            "solo está disponible",
+        ),
+        (json!({ "mode": "nat", "prefix": 23 }), "prefijo"),
+        (
+            json!({ "mode": "nat", "prefix": 30, "dhcp_server": true }),
+            "/30",
+        ),
+        (
+            json!({ "mode": "nat", "dhcp_server": false, "dhcp_client": true }),
+            "servidor DHCP",
+        ),
+        (json!({ "mode": "nat", "host_if": "-malo" }), "interfaz"),
+    ];
+    for (body, needle) in cases {
+        let (status, res) = server.api(
+            "POST",
+            &format!("/api/labs/{id}/uplink"),
+            Some(body.clone()),
+        );
+        assert_eq!(status, 400, "body {body}: respuesta {res}");
+        assert!(
+            res["error"].as_str().unwrap_or("").contains(needle),
+            "body {body}: se esperaba «{needle}» en {res}"
+        );
+    }
+    let (status, _) = server.api("DELETE", &format!("/api/labs/{id}"), None);
+    assert_eq!(status, 200);
+}

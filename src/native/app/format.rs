@@ -1,6 +1,8 @@
 //! Etiquetas, colores y formato de valores para la interfaz nativa.
 
-use crate::protocol::{CableMedium, LabState, LogicalCable, LogicalNode, NodeBackend, NodeKind};
+use crate::protocol::{
+    CableMedium, LabState, LogicalCable, LogicalNode, NodeBackend, NodeKind, UplinkInfo, UplinkMode,
+};
 use eframe::egui::Color32;
 
 /// Recorta una etiqueta larga (por ejemplo el nombre del laboratorio en una
@@ -14,6 +16,58 @@ pub(in crate::native) fn shorten_label(text: &str, max_chars: usize) -> String {
     let mut short: String = text.chars().take(visible).collect();
     short.push('…');
     short
+}
+
+/// Nombre legible del modo de salida del uplink.
+pub(in crate::native) fn uplink_mode_label(mode: UplinkMode) -> &'static str {
+    match mode {
+        UplinkMode::Nat => "NAT al host (veth + subred propia)",
+        UplinkMode::Bridge => "Puente L2 sobre interfaz física (macvlan)",
+    }
+}
+
+/// Líneas de resumen del uplink autorizado para inspector y vista de red.
+pub(in crate::native) fn uplink_lines(info: &UplinkInfo) -> Vec<String> {
+    let mut lines = vec![
+        format!("Modo: {}", uplink_mode_label(info.mode)),
+        format!("Interfaz host: {}", info.host_if),
+    ];
+    match info.mode {
+        UplinkMode::Nat => {
+            lines.push(format!(
+                "Subred: {} · host {} · lab {}",
+                info.subnet, info.host_ip, info.lab_ip
+            ));
+            lines.push(format!("Prefijo: /{}", info.prefix));
+            lines.push(format!(
+                "NAT hacia Internet: {}",
+                if info.nat { "sí" } else { "no" }
+            ));
+        }
+        UplinkMode::Bridge => {
+            lines.push(
+                "L2 directo en el segmento de la interfaz física; IPv4 vía DHCP externo"
+                    .to_string(),
+            );
+        }
+    }
+    lines.push(format!(
+        "Servidor DHCP NetLab: {}",
+        if info.dhcp_server {
+            "activo"
+        } else {
+            "desactivado"
+        }
+    ));
+    lines.push(format!(
+        "Cliente DHCP (router del lab): {}",
+        if info.dhcp_client || info.mode == UplinkMode::Bridge {
+            "sí"
+        } else {
+            "no (IP estática)"
+        }
+    ));
+    lines
 }
 
 pub(in crate::native) fn state_label(raw: &str) -> &str {

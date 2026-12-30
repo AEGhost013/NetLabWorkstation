@@ -136,11 +136,19 @@ impl Sup {
                 name: "uplink".into(),
                 nic: None,
                 ifname: Some(UPLINK_IF.into()),
-                ipv4: self
+                ipv4: self.logical.uplink.as_ref().and_then(|u| {
+                    if u.mode == UplinkMode::Bridge || u.dhcp_client {
+                        None
+                    } else {
+                        Some(format!("{}/{}", u.lab_ip, u.prefix))
+                    }
+                }),
+                dhcp: self
                     .logical
                     .uplink
                     .as_ref()
-                    .map(|u| format!("{}/30", u.lab_ip)),
+                    .map(|u| u.dhcp_client || u.mode == UplinkMode::Bridge)
+                    .unwrap_or(false),
                 ..Default::default()
             }],
             router: None,
@@ -473,11 +481,19 @@ impl Sup {
                         name: "uplink".into(),
                         nic: None,
                         ifname: Some("nluplink-l".into()),
-                        ipv4: self
+                        ipv4: self.logical.uplink.as_ref().and_then(|u| {
+                            if u.mode == UplinkMode::Bridge || u.dhcp_client {
+                                None
+                            } else {
+                                Some(format!("{}/{}", u.lab_ip, u.prefix))
+                            }
+                        }),
+                        dhcp: self
                             .logical
                             .uplink
                             .as_ref()
-                            .map(|u| format!("{}/30", u.lab_ip)),
+                            .map(|u| u.dhcp_client || u.mode == UplinkMode::Bridge)
+                            .unwrap_or(false),
                         ..Default::default()
                     }],
                     router: None,
@@ -1061,35 +1077,44 @@ impl Sup {
                     cable.kind = "uplink_router".into();
                     cable.if_a = Some(UPLINK_IF.into());
                     cable.if_b = Some(UPLINK_IF.into());
+                    let info = self.logical.uplink.clone();
+                    let mut use_dhcp = false;
                     if let Some(idx) = self.node_index(&a.node) {
-                        let info = self.logical.uplink.clone();
                         if let Some(rt) = self.logical.nodes[idx].router.as_mut() {
                             rt.wan_port = Some(a.port.clone());
                             if let Some(info) = info.as_ref() {
-                                rt.default_gateway = Some(info.host_ip.clone());
+                                let static_ip = info.mode == UplinkMode::Nat && !info.dhcp_client;
+                                rt.default_gateway = if static_ip {
+                                    Some(info.host_ip.clone())
+                                } else {
+                                    None
+                                };
                             }
                         }
-                        if let Some(info) = info {
-                            let cidr = format!("{}/30", info.lab_ip);
+                        if let Some(info) = info.as_ref() {
+                            use_dhcp = info.dhcp_client || info.mode == UplinkMode::Bridge;
+                            let static_ip = info.mode == UplinkMode::Nat && !info.dhcp_client;
+                            let cidr =
+                                static_ip.then(|| format!("{}/{}", info.lab_ip, info.prefix));
                             if let Some(p) = self.logical.nodes[idx]
                                 .ports
                                 .iter_mut()
                                 .find(|p| p.id == a.port)
                             {
-                                p.ipv4 = Some(cidr.clone());
+                                p.ipv4 = cidr;
+                                p.dhcp = use_dhcp;
                             }
-                            if link_exists(UPLINK_IF) {
+                            if use_dhcp {
                                 let _ = nsenter_ip(pid, &["addr", "flush", "dev", UPLINK_IF]);
-                                let _ = nsenter_ip(pid, &["addr", "add", &cidr, "dev", UPLINK_IF]);
-                                let _ = nsenter_ip(
-                                    pid,
-                                    &["route", "replace", "default", "via", &info.host_ip],
-                                );
+                                let _ = nsenter_ip(pid, &["route", "del", "default"]);
                             }
                         }
                     }
                     if self.routers.contains_key(&a_node.ref_name) {
                         let _ = self.sync_router_node(&a_node.ref_name);
+                    }
+                    if use_dhcp {
+                        self.spawn_uplink_dhcp_client(&a_node.ref_name, pid)?;
                     }
                 }
                 _ => bail!("combinación de backends no soportada para cablear"),
@@ -1174,6 +1199,7 @@ impl Sup {
                             let _ = ip(&["link", "set", UPLINK_IF, "nomaster"]);
                             let _ = ip(&["link", "set", UPLINK_IF, "down"]);
                         }
+                        self.stop_uplink_dhcp();
                         if let Some(idx) = self.logical.nodes.iter().position(|n| n.id == node.id) {
                             if let Some(rt) = self.logical.nodes[idx].router.as_mut() {
                                 if rt.wan_port.as_deref() == Some(cable.a.port.as_str())
@@ -1191,6 +1217,7 @@ impl Sup {
                                 .find(|p| p.id == port.as_ref().unwrap().id)
                             {
                                 p.ipv4 = None;
+                                p.dhcp = false;
                             }
                         }
                     } else {
@@ -1266,12 +1293,15 @@ impl Sup {
             if node.backend == NodeBackend::Uplink {
                 for port in &mut node.ports {
                     port.ipv4 = None;
+                    port.dhcp = false;
                 }
             }
-            // Los campos de telemetría (MAC/IP observadas) no se persisten.
+            // Los campos de telemetría (MAC/IP observadas) y el estado DHCP
+            // dinámico del uplink no se persisten: requieren reautorización.
             for port in &mut node.ports {
                 port.mac = None;
                 port.addresses.clear();
+                port.dhcp = false;
             }
         }
         cfg.nodes.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1436,6 +1466,7 @@ impl Sup {
                     merged.status = "inactive".into();
                     for port in &mut merged.ports {
                         port.ipv4 = None;
+                        port.dhcp = false;
                     }
                 }
                 if merged.backend == NodeBackend::Vm {

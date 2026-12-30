@@ -70,7 +70,7 @@ El README es la guía rápida. El detalle de cada subsistema está en [`docs/`](
 - Módulos `bridge`, `tun`, `veth` y `8021q` (el instalador los precarga).
 - `/dev/kvm` para aceleración (si falta, QEMU usa TCG).
 - Opcional: `sudo` con la regla sudoers del instalador para el **uplink autorizado**;
-  `iptables` para el NAT opcional.
+  `iptables` para el NAT opcional y `dnsmasq` para el servidor DHCP del uplink.
 - Opcional (plugin Wireshark): `tcpdump`, `nsenter`, `python3`, `ip` y `wireshark`.
 - Gráficos para el frontend nativo (`DISPLAY` o `WAYLAND_DISPLAY`, X11/Wayland/EGL).
 - Rust estable y Cargo (edition 2021), más un enlazador/C instalado
@@ -321,18 +321,33 @@ y [`docs/05-modelo-datos.md`](docs/05-modelo-datos.md).
 
 ### Uplink autorizado (host / Internet)
 
-Por defecto un laboratorio no tiene salida. En *Red → Uplink autorizado* se autoriza de
-forma explícita: el backend ejecuta `sudo -n netlab-workstation uplink-helper …` (regla
-sudoers instalada por `install.sh`), el helper valida root, PID del supervisor del lab,
-id e interfaz, y crea un veth host↔netns con subred `10.213.<hash>.0/30` y NAT opcional.
-En modo **L2** (`l2: true`, el que usa la UI) no asigna IP/ruta dentro del lab y deja el
-extremo para conectarlo al nodo **Internet** (a un router netns le asigna IP y ruta por
-defecto; a un switch o VM lo conecta como extremo L2). El estado root vive en
-`/run/netlab-uplink/<lab>.json` y se limpia al borrar el laboratorio. Sin la regla
-sudoers el endpoint devuelve un error claro y no toca el host.
+Por defecto un laboratorio no tiene salida. En *Red* o en el inspector del nodo
+**Internet** se autoriza, actualiza o desactiva el uplink de forma explícita: el backend
+ejecuta `sudo -n netlab-workstation uplink-helper …` (regla sudoers instalada por
+`install.sh`), el helper valida root, PID del supervisor, id, modo, prefijo e interfaz y
+crea los recursos del host. El estado root vive en `/run/netlab-uplink/<lab>.json` y se
+limpia al desactivar el uplink, borrar el laboratorio o desinstalar. Sin la regla sudoers
+el endpoint devuelve un error claro y no toca el host.
 
-Detalle L2/L3 y limpieza: [`docs/06-supervisor-red.md`](docs/06-supervisor-red.md) y
-[`docs/10-seguridad.md`](docs/10-seguridad.md).
+Modos seleccionables:
+
+- **NAT al host** (`mode: "nat"`): veth host↔netns con subred propia configurable
+  `10.213.<hash>.0/<prefijo>` (`/24`–`/30`, por defecto `/24`), puerta de enlace `.1` y
+  NAT opcional hacia la interfaz de salida por defecto del host. El router netns puede
+  usar IP estática `.2` o pedir DHCP; opcionalmente NetLab levanta un servidor DHCP
+  (`dnsmasq`) ligado solo al extremo host del veth para VMs, switches y routers.
+- **Puente L2** (`mode: "bridge"`): macvlan en modo puente sobre una interfaz física
+  existente del host, movida al netns del laboratorio. Comparte segmento L2 con esa red
+  sin cambiar la IP, las rutas ni los bridges del host; el direccionamiento viene del DHCP
+  externo (el router netns actúa como cliente DHCP) o se configura estáticamente en las
+  VMs.
+
+El extremo del laboratorio se conecta al nodo **Internet** y admite las tres topologías:
+router netns, switch/bridge y VM. Reaplicar limpia el uplink anterior y crea el nuevo con
+los cambios; *Desactivar uplink* retira la configuración del lab y los recursos del host.
+
+Detalle L2/L3, DHCP y limpieza: [`docs/06-supervisor-red.md`](docs/06-supervisor-red.md)
+y [`docs/10-seguridad.md`](docs/10-seguridad.md).
 
 ### Plugins de integración y plugin Wireshark
 

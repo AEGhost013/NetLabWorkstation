@@ -37,12 +37,13 @@ Backend Axum (usuario sin privilegios de red en el host)
 
 | Módulo | Responsabilidad |
 |---|---|
-| `main.rs` | CLI (`serve`, `gui`, `preflight`, `mcp`, `supervisor`, `uplink-helper`), resolución de `--home` y tracing |
+| `main.rs` | CLI (`serve`, `gui`, `preflight`, `mcp`, `supervisor`, `uplink-helper`, `dhcp-client`), resolución de `--home` y tracing |
 | `server.rs` | Axum: rutas REST, WebSockets, middleware de auth/CSRF/headers, descarga/subida de discos y validación de entrada |
 | `auth.rs` | Token de sesión de 256 bits en `<home>/session.token` (0600), caducidad por inactividad y rotación |
 | `manager.rs` | Ciclo de vida de laboratorios, persistencia `lab.json`, instantáneas de topología, export/import, ajustes/ISOs y uplink |
-| `supervisor/` | Proceso interno por laboratorio, dividido por dominio: `mod.rs` (arranque, RPC, estado y auditoría), `l2.rs` (bridges, veth, VLAN, master), `vms.rs` (ciclo de vida e ISOs de VM), `qemu.rs` (QEMU, QMP/HMP, snapshots, cloud-init y hub serial), `logical.rs` (nodos, puertos, cables y layout) y `logical_model.rs` (cálculos puros), `routers.rs` (routers netns, forwarding y NAT), `uplink.rs` (extremo del uplink), `netns.rs` (helpers `ip`/`nsenter`, interfaces y validaciones), `terminal.rs` (shell PTY) y `tests.rs` |
-| `uplink.rs` | Helper root ejecutado vía `sudo -n`: veth host↔lab, subred `/30`, NAT opcional, modo L2 y limpieza |
+| `supervisor/` | Proceso interno por laboratorio, dividido por dominio: `mod.rs` (arranque, RPC, estado y auditoría), `l2.rs` (bridges, veth, VLAN, master), `vms.rs` (ciclo de vida e ISOs de VM), `qemu.rs` (QEMU, QMP/HMP, snapshots, cloud-init y hub serial), `logical.rs` (nodos, puertos, cables y layout) y `logical_model.rs` (cálculos puros), `routers.rs` (routers netns, forwarding y NAT), `uplink.rs` (extremo del uplink, aplicación estática/DHCP y limpieza lógica), `netns.rs` (helpers `ip`/`nsenter`, interfaces y validaciones), `terminal.rs` (shell PTY) y `tests.rs` |
+| `uplink.rs` | Helper root ejecutado vía `sudo -n`: veth host↔lab o macvlan L2, subred `/24`–`/30`, NAT opcional, servidor DHCP dnsmasq y limpieza |
+| `dhcp.rs` | Cliente DHCPv4 mínimo para el router netns del uplink: descubre/renueva concesión y aplica IP/puerta de enlace dentro de su netns |
 | `plugins.rs` | Descubrimiento de plugins, validación de manifiestos, ejecución como jobs, captura de salida, timeout y cancelación |
 | `mcp/` | Servidor MCP por stdio (JSON-RPC 2.0) que traduce herramientas a la API HTTP local: `mod.rs` (protocolo y errores) y `tools/` (catálogo y despacho por dominio) |
 | `client.rs` | Cliente HTTP local compartido con token y reintento 401, subida/descarga en streaming y operaciones de la biblioteca de recursos; `native/api.rs` lo reexporta |

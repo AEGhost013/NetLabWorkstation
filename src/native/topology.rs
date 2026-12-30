@@ -1570,25 +1570,31 @@ impl NativeApp {
                     }
                     NodeBackend::Uplink => {
                         if let Some(info) = &lab.logical.uplink {
-                            ui.label(format!("Interfaz host: {}", info.host_if));
-                            ui.label(format!("IP host: {}", info.host_ip));
-                            ui.label(format!("IP lab: {}", info.lab_ip));
-                            ui.label(format!("Subred: {}", info.subnet));
-                            ui.label(format!("NAT: {}", if info.nat { "sí" } else { "no" }));
+                            for line in uplink_lines(info) {
+                                ui.label(line);
+                            }
                         } else {
                             ui.label(
                                 egui::RichText::new("Uplink no autorizado todavía")
                                     .color(palette().muted),
                             );
                         }
-                        if ui.button("Autorizar uplink…").clicked() {
-                            self.uplink_form.host_if = lab
-                                .logical
-                                .uplink
-                                .as_ref()
-                                .map(|u| u.host_if.clone())
-                                .unwrap_or_default();
+                        let has_uplink = lab.logical.uplink.is_some();
+                        if ui
+                            .button(if has_uplink {
+                                "Actualizar uplink…"
+                            } else {
+                                "Autorizar uplink…"
+                            })
+                            .clicked()
+                        {
+                            self.uplink_form = UplinkForm::from_info(lab.logical.uplink.as_ref());
                             self.show_uplink = true;
+                        }
+                        if has_uplink && danger_button(ui, "Desactivar uplink").clicked() {
+                            if let Some(lab_id) = self.current_lab.clone() {
+                                self.confirm_action(ConfirmAction::DisableUplink { lab: lab_id });
+                            }
                         }
                     }
                     NodeBackend::Bridge => {}

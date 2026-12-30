@@ -11,6 +11,17 @@
 - [x] Frontend nativo: diálogo «Configuración…» para RAM, vCPUs y disco desde Máquinas, menú contextual, Bajo el capó y la topología.
 - [x] Documentación sincronizada (`README.md`, `docs/04-api.md`, `docs/07-frontend.md`) y verificación completa.
 
+## Uplink autorizado: modos NAT/puente, subred configurable y DHCP
+
+- [x] Modelo y protocolo retrocompatibles: `UplinkMode`, prefijo `/24`–`/30`, `dhcp_server`/`dhcp_client` en `UplinkInfo`, `LogicalPort.dhcp`, `Request::ClearUplink` y `UplinkRequest` de API.
+- [x] Helper root (`src/uplink.rs`): modo `nat` (veth, subred configurable, NAT, servidor DHCP `dnsmasq`) y modo `bridge` (macvlan L2 sobre interfaz física), validaciones y limpieza de estado/recursos.
+- [x] Cliente DHCPv4 mínimo (`src/dhcp.rs` y subcomando oculto `dhcp-client`): DISCOVER/OFFER/REQUEST/ACK, aplicación de IP/ruta y renovación dentro del netns del router.
+- [x] Backend y supervisor: autorizar/reaplicar/desactivar uplink (`POST`/`DELETE /api/labs/{id}/uplink`), limpieza previa, colocación del extremo en router/bridge/VM, IP estática con prefijo o DHCP y preservación de configuración DHCP en `sync_router_node`.
+- [x] Cliente HTTP y MCP: `create_uplink`/`disable_uplink` y herramientas `netlab_create_uplink` (nuevos parámetros) y `netlab_disable_uplink`.
+- [x] Frontend nativo: diálogo de uplink con selector de modo y descripciones, prefijo, NAT, DHCP servidor/cliente, reaplicar, desactivar con confirmación, y resúmenes en vista de red e inspector.
+- [x] Documentación sincronizada (`README.md`, `AGENTS.md`, `docs/`) y pruebas unitarias/E2E de validación y parseo.
+- [x] Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release`, `bash -n install.sh plugins/wireshark/run`).
+
 ---
 
 ## Laboratorio realista: UX, visor 3D y núcleo físico P0/P1

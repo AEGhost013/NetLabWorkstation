@@ -22,7 +22,7 @@ backend sirve únicamente la API REST/WebSocket local.
 
 | Ruta | Responsabilidad |
 |---|---|
-| `src/main.rs` | CLI (`serve`, `preflight`, `mcp`, `supervisor`, `uplink-helper`), arranque y tracing |
+| `src/main.rs` | CLI (`serve`, `preflight`, `mcp`, `supervisor`, `uplink-helper`, `dhcp-client`), arranque y tracing |
 | `src/server.rs` | Axum, rutas REST, WebSockets, auth/CSRF y cabeceras de seguridad |
 | `src/mcp/` | Servidor MCP por stdio (JSON-RPC) en `mod.rs`; catálogo y despacho de herramientas por dominio en `tools/` (`labs`, `l2`, `vms`, `logical`, `plugins`, `system`) |
 | `src/client.rs` | Cliente HTTP local compartido (token, reintento 401, `send`/`request`, subida/descarga en streaming y operaciones de la biblioteca de recursos), reexportado por el frontend nativo |
@@ -34,7 +34,8 @@ backend sirve únicamente la API REST/WebSocket local.
 | `src/auth.rs` | Token de sesión, caducidad por inactividad y rotación |
 | `src/manager.rs` | Ciclo de vida de labs, autoguardado/restauración (`labs/<id>/lab.json`), RPC al supervisor, ajustes/ISOs, topologías, uplink |
 | `src/supervisor/` | Netns, L2 (`l2.rs`), VMs/QEMU (`vms.rs`, `qemu.rs`), serial y terminales (`terminal.rs`), nodos lógicos/cables (`logical.rs` y cálculos puros en `logical_model.rs`), routers netns (`routers.rs`), uplink (`uplink.rs`) y helpers (`netns.rs`); `mod.rs` concentra arranque, RPC y estado |
-| `src/uplink.rs` | Helper root (vía `sudo -n`) para uplink L2/L3 y NAT autorizado |
+| `src/uplink.rs` | Helper root (vía `sudo -n`) para uplink NAT o puente L2 (veth/macvlan), prefijo configurable, servidor DHCP dnsmasq, NAT y limpieza |
+| `src/dhcp.rs` | Cliente DHCPv4 mínimo (DISCOVER/OFFER/REQUEST/ACK y renovación) ejecutado dentro del router netns para el uplink |
 | `src/settings.rs` | Ajustes persistentes (`<home>/settings.json`): `iso_dir`, ISOs recientes, `theme` y `accent` |
 | `src/pty.rs` | PTY para shell del laboratorio y del host |
 | `src/protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |

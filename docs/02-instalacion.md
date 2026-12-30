@@ -11,7 +11,8 @@
 - Módulos `bridge`, `tun`, `veth` y `8021q` (el instalador los precarga).
 - `/dev/kvm` para aceleración; si falta, QEMU usa TCG (lento).
 - Opcional: `sudo` con la regla sudoers del instalador para el uplink
-  autorizado; `iptables` para el NAT opcional.
+  autorizado; `iptables` para el NAT opcional y `dnsmasq` para el servidor DHCP
+  del uplink.
 - Opcional (plugin Wireshark): `tcpdump`, `nsenter`, `python3`, `ip` y
   `wireshark` (paquete p. ej. `wireshark-qt`). Sin Wireshark el plugin sigue
   disponible para diagnóstico y capturas `.pcap`.
@@ -154,7 +155,7 @@ En ambos modos se añade:
 
 Antes de instalar se comprueban las dependencias obligatorias (`ip`, `unshare`,
 `nsenter`, `qemu-system-x86_64`, `qemu-img`) y se avisa de user namespaces,
-`/dev/net/tun`, `/dev/kvm`, `iptables`, `modprobe` o `xorriso` si faltan.
+`/dev/net/tun`, `/dev/kvm`, `iptables`, `dnsmasq`, `modprobe` o `xorriso` si faltan.
 
 Ejemplo:
 

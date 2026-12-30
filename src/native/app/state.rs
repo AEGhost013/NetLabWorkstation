@@ -475,11 +475,46 @@ pub(in crate::native) struct RouterForm {
     pub(in crate::native) ports: Vec<(String, String)>,
 }
 
+/// Formulario del uplink autorizado (modo, subred y DHCP).
 #[derive(Clone)]
 pub(in crate::native) struct UplinkForm {
+    pub(in crate::native) mode: UplinkMode,
     pub(in crate::native) nat: bool,
-    pub(in crate::native) l2: bool,
     pub(in crate::native) host_if: String,
+    pub(in crate::native) prefix: u8,
+    pub(in crate::native) dhcp_server: bool,
+    pub(in crate::native) dhcp_client: bool,
+}
+
+impl Default for UplinkForm {
+    fn default() -> Self {
+        Self {
+            mode: UplinkMode::Nat,
+            nat: true,
+            host_if: String::new(),
+            prefix: default_uplink_prefix(),
+            dhcp_server: true,
+            dhcp_client: true,
+        }
+    }
+}
+
+impl UplinkForm {
+    /// Rellena el formulario con el uplink vigente o con los valores por
+    /// defecto del modo NAT si el laboratorio aún no tiene uplink.
+    pub(in crate::native) fn from_info(info: Option<&UplinkInfo>) -> Self {
+        match info {
+            Some(info) => Self {
+                mode: info.mode,
+                nat: info.mode == UplinkMode::Nat && info.nat,
+                host_if: info.host_if.clone(),
+                prefix: info.prefix,
+                dhcp_server: info.dhcp_server,
+                dhcp_client: info.dhcp_client || info.mode == UplinkMode::Bridge,
+            },
+            None => Self::default(),
+        }
+    }
 }
 
 /// Editor de la instalación física (medio, holgura y puntos de ruta) de un
@@ -539,6 +574,9 @@ pub(in crate::native) enum ConfirmAction {
         lab: String,
         name: String,
     },
+    DisableUplink {
+        lab: String,
+    },
     DisconnectCable {
         lab: String,
         cable: String,
@@ -577,6 +615,7 @@ impl ConfirmDialog {
             ConfirmAction::DeleteNode { .. } => "Eliminar nodo",
             ConfirmAction::DeleteBridge { .. } => "Eliminar bridge",
             ConfirmAction::DeleteLink { .. } => "Eliminar veth",
+            ConfirmAction::DisableUplink { .. } => "Desactivar uplink",
             ConfirmAction::DisconnectCable { .. } => "Desconectar cable",
             ConfirmAction::RestoreSnapshot { .. } => "Restaurar instantánea",
             ConfirmAction::DeleteSnapshot { .. } => "Borrar instantánea",
@@ -966,11 +1005,7 @@ impl NativeApp {
             node_rename: None,
             router_form: None,
             show_uplink: false,
-            uplink_form: UplinkForm {
-                nat: false,
-                l2: false,
-                host_if: String::new(),
-            },
+            uplink_form: UplinkForm::default(),
             show_new_bridge: false,
             bridge_name: String::new(),
             show_new_link: false,

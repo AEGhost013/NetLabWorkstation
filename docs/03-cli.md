@@ -98,7 +98,8 @@ padre (`PR_SET_PDEATHSIG`). Atiende `control.sock` y `shell.sock`.
 ```bash
 sudo netlab-workstation uplink-helper \
   [--lab-pid <pid>] [--lab-id <id>] [--host-if nluplink0] \
-  [--nat] [--l2] [--cleanup]
+  [--mode nat|bridge] [--prefix 24] \
+  [--nat] [--dhcp-server] [--l2] [--cleanup]
 ```
 
 Único proceso root real. Lo invoca el backend con `sudo -n` (regla sudoers
@@ -106,16 +107,42 @@ instalada por `install.sh`). Debe ejecutarse como root.
 
 - `--lab-pid`: PID del supervisor (obligatorio salvo con `--cleanup`).
 - `--lab-id`: id del laboratorio (obligatorio).
-- `--host-if`: nombre de la interfaz en el host (por defecto `nluplink0`).
-- `--nat`: añade masquerade/forward al host para la `/30`.
-- `--l2`: modo L2; no asigna IP ni ruta en el lab y deja `nluplink-l` para que
-  el supervisor lo conecte según el nodo Internet.
-- `--cleanup`: elimina veth, reglas y estado de `/run/netlab-uplink/<lab_id>.json`.
+- `--host-if`: nombre de la interfaz en el host: veth del lado host en modo
+  `nat` (por defecto `nluplink0`) o interfaz física existente en modo `bridge`.
+- `--mode nat|bridge`: `nat` (por defecto) crea veth host↔lab con subred
+  propia; `bridge` crea una macvlan en modo puente sobre `--host-if` (sin tocar
+  la configuración IP ni las rutas del host; no admite `--nat` ni
+  `--dhcp-server`).
+- `--prefix <24..30>`: prefijo IPv4 de la subred del uplink en modo `nat`
+  (por defecto `24`). El rango DHCP se calcula automáticamente.
+- `--nat`: añade masquerade/forward hacia la ruta por defecto del host para la
+  subred del uplink (solo modo `nat`).
+- `--dhcp-server`: arranca `dnsmasq` ligado solo a `host_if` en el host para
+  repartir IP, puerta de enlace y DNS a las VMs/routers del segmento (solo
+  modo `nat`; requiere prefijo `/29` o mayor y `dnsmasq` instalado).
+- `--l2`: modo L2 (sin IP ni ruta en el netns raíz del lab); deja `nluplink-l`
+  para que el supervisor lo conecte según el nodo Internet.
+- `--cleanup`: detiene el DHCP del lab, elimina veth/macvlan, reglas NAT y
+  estado de `/run/netlab-uplink/<lab_id>.json`.
 
-Valida: ser root, `lab_id` seguro, nombre de interfaz, que el PID pertenece a
-un supervisor de ese lab (línea de comandos y propietario), que el netns
-existe y que la interfaz del host no exista ya. Subred determinista:
-`10.213.<fnv1a(lab_id) % 250 + 1>.0/30`; host `.1`, lab `.2`.
+Valida: ser root, `lab_id` seguro, modo y prefijo admitidos, nombre de interfaz
+y que la interfaz física exista en modo `bridge`, que el PID pertenece a un
+supervisor de ese lab (línea de comandos y propietario), que el netns existe
+y que la interfaz del host no exista ya en modo `nat`. Subred determinista:
+`10.213.<fnv1a(lab_id) % 250 + 1>.0/<prefijo>`; host `.1` y lab `.2`.
+
+### `dhcp-client` (interno, oculto)
+
+```bash
+netlab-workstation dhcp-client --iface nluplink-l
+```
+
+Cliente DHCPv4 mínimo que el supervisor lanza dentro del netns de un router
+conectado al nodo Internet cuando el uplink usa DHCP (modo `nat` con cliente
+DHCP, o modo `bridge`). Realiza DISCOVER/OFFER/REQUEST/ACK, configura IP,
+prefijo y ruta por defecto con `ip` y renueva la concesión hasta que el
+supervisor lo detiene al desactivar o reaplicar el uplink. No modifica
+`/etc/resolv.conf` ni archivos del host.
 
 ## Variables de entorno
 
