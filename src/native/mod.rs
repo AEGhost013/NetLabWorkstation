@@ -10,6 +10,7 @@ mod api;
 mod app;
 mod boot;
 mod dialogs;
+pub mod scene3d;
 mod term_emu;
 mod terminal;
 mod topology;

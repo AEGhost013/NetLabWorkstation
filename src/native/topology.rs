@@ -393,40 +393,6 @@ impl NativeApp {
         ui.horizontal(|ui| {
             ui.heading(topology_heading(lab_type));
             ui.separator();
-            let zoom_out = ui.button("−").on_hover_text("Alejar (Ctrl+-)");
-            help::note(ui, &zoom_out, "Alejar (Ctrl+-)");
-            if help::clicked(
-                ui,
-                &zoom_out,
-                "Alejar",
-                "Alejar (Ctrl+-)",
-                "Reduce el zoom del lienzo para ver más parte de la topología.",
-            ) {
-                self.topo_zoom = (self.topo_zoom * 0.85).max(0.4);
-            }
-            let zoom_in = ui.button("+").on_hover_text("Acercar (Ctrl++)");
-            help::note(ui, &zoom_in, "Acercar (Ctrl++)");
-            if help::clicked(
-                ui,
-                &zoom_in,
-                "Acercar",
-                "Acercar (Ctrl++)",
-                "Aumenta el zoom del lienzo para inspeccionar nodos y cables con más detalle.",
-            ) {
-                self.topo_zoom = (self.topo_zoom * 1.15).min(2.4);
-            }
-            let center = ui.button("Centrar").on_hover_text("Centrar vista (Ctrl+0)");
-            help::note(ui, &center, "Centrar vista (Ctrl+0)");
-            if help::clicked(
-                ui,
-                &center,
-                "Centrar vista",
-                "Centrar vista (Ctrl+0)",
-                "Restablece el zoom al 100 % y el desplazamiento al origen del lienzo.",
-            ) {
-                self.topo_zoom = 1.0;
-                self.topo_pan = Vec2::ZERO;
-            }
             let reset = ui.button("Restablecer disposición");
             help::note(ui, &reset, "Recolocar los nodos en la disposición inicial");
             if help::clicked(
@@ -538,7 +504,7 @@ impl NativeApp {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll.abs() > 0.1 {
                 let old_zoom = self.topo_zoom;
-                let new_zoom = (old_zoom * (1.0 + scroll * 0.0015)).clamp(0.4, 2.4);
+                let new_zoom = (old_zoom * (1.0 + scroll * 0.0015)).clamp(0.25, 4.0);
                 if (new_zoom - old_zoom).abs() > f32::EPSILON {
                     let world = screen_to_world(rect, self.topo_pan, old_zoom, ptr);
                     self.topo_zoom = new_zoom;
@@ -2162,6 +2128,7 @@ mod tests {
             bridges: Vec::new(),
             vms: Vec::new(),
             logical: LogicalConfig::default(),
+            simulations: Vec::new(),
             events: Vec::new(),
             generated_at: 0,
         };

@@ -581,6 +581,7 @@ impl NativeApp {
                                 },
                                 kind: PlanWallKind::Wall,
                                 capacity: 0,
+                                ..Default::default()
                             });
                         }
                         ui.add_space(SPACE_XS);

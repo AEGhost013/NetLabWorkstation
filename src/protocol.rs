@@ -585,7 +585,7 @@ impl PlanWallKind {
 
 /// Segmento constructivo del plano (pared, tabique, puerta, bandeja o
 /// línea eléctrica).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlanWall {
     #[serde(default)]
     pub id: String,
@@ -600,6 +600,35 @@ pub struct PlanWall {
     /// Capacidad máxima de cables de una bandeja (`0` = sin límite).
     #[serde(default)]
     pub capacity: u32,
+    /// Grosor constructivo de la pared/tabique en metros.
+    #[serde(default = "default_wall_thickness")]
+    pub thickness_m: f64,
+    /// Altura de la pared/tabique en metros.
+    #[serde(default = "default_wall_height")]
+    pub height_m: f64,
+}
+
+fn default_wall_thickness() -> f64 {
+    0.15
+}
+
+fn default_wall_height() -> f64 {
+    2.7
+}
+
+impl Default for PlanWall {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            label: String::new(),
+            a: PlanPoint::default(),
+            b: PlanPoint::default(),
+            kind: PlanWallKind::default(),
+            capacity: 0,
+            thickness_m: default_wall_thickness(),
+            height_m: default_wall_height(),
+        }
+    }
 }
 
 /// Zona circular del plano con una fuente de interferencias electromagnéticas.
@@ -670,6 +699,37 @@ impl Default for CustomCableSpec {
     }
 }
 
+/// Dimensiones físicas de un equipo en el plano (metros).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EquipmentSize {
+    #[serde(default = "default_equipment_width")]
+    pub width_m: f64,
+    #[serde(default = "default_equipment_depth")]
+    pub depth_m: f64,
+    #[serde(default = "default_equipment_height")]
+    pub height_m: f64,
+}
+
+fn default_equipment_width() -> f64 {
+    0.44
+}
+fn default_equipment_depth() -> f64 {
+    0.30
+}
+fn default_equipment_height() -> f64 {
+    0.09
+}
+
+impl Default for EquipmentSize {
+    fn default() -> Self {
+        Self {
+            width_m: default_equipment_width(),
+            depth_m: default_equipment_depth(),
+            height_m: default_equipment_height(),
+        }
+    }
+}
+
 /// Instalación física de un cable lógico en el plano realista.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CableInstall {
@@ -725,6 +785,15 @@ pub struct RealisticPlan {
     /// Impuesto añadido sobre la base imponible (0–100 %).
     #[serde(default)]
     pub tax_percent: f64,
+    /// Desperdicio o merma de cable previsto al presupuestar (0–100 %).
+    #[serde(default)]
+    pub cable_waste_percent: f64,
+    /// Margen comercial aplicado sobre los materiales (0–100 %).
+    #[serde(default)]
+    pub margin_percent: f64,
+    /// Huella y altura personalizadas por equipo (clave = id de nodo).
+    #[serde(default)]
+    pub equipment_sizes: HashMap<String, EquipmentSize>,
 }
 
 fn default_plan_scale() -> f64 {
@@ -754,6 +823,9 @@ impl Default for RealisticPlan {
             labor_rate_eur: 0.0,
             discount_percent: 0.0,
             tax_percent: 0.0,
+            cable_waste_percent: 0.0,
+            margin_percent: 0.0,
+            equipment_sizes: HashMap::new(),
         }
     }
 }
@@ -956,6 +1028,54 @@ impl LabType {
     }
 }
 
+/// Estado físico del enlace realista según su geometría, medio y conectores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkState {
+    #[default]
+    Ok,
+    Degraded,
+    Down,
+}
+
+impl LinkState {
+    /// Etiqueta legible en español.
+    pub fn label(self) -> &'static str {
+        match self {
+            LinkState::Ok => "Correcto",
+            LinkState::Degraded => "Degradado",
+            LinkState::Down => "Caído",
+        }
+    }
+}
+
+/// Observabilidad de la simulación `tc netem` de un extremo de cable.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkSimulation {
+    pub cable_id: String,
+    /// Interfaz donde se aplica o debería aplicarse el qdisc.
+    pub iface: String,
+    #[serde(default)]
+    pub state: LinkState,
+    #[serde(default)]
+    pub delay_ms: f64,
+    #[serde(default)]
+    pub jitter_ms: f64,
+    #[serde(default)]
+    pub loss_percent: f64,
+    #[serde(default)]
+    pub bandwidth_kbit: u64,
+    /// Línea `netem` observada en `tc qdisc show` (vacío si no hay qdisc).
+    #[serde(default)]
+    pub qdisc: String,
+    /// `true` si se observó un qdisc netem activo en la interfaz.
+    #[serde(default)]
+    pub observed: bool,
+    /// Último error de `tc` al aplicar/limpiar este extremo, si lo hubo.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 /// Foto completa del laboratorio: interfaces, bridges, VMs y auditoría.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LabState {
@@ -967,6 +1087,9 @@ pub struct LabState {
     pub vms: Vec<VmInfo>,
     #[serde(default)]
     pub logical: LogicalConfig,
+    /// Estado observado de los qdiscs netem por enlace realista.
+    #[serde(default)]
+    pub simulations: Vec<LinkSimulation>,
     pub events: Vec<AuditEvent>,
     pub generated_at: u64,
 }

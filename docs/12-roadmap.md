@@ -159,15 +159,26 @@ Pendiente (extras):
 
 - Simulación real del medio en el netns mediante `tc qdisc replace ... netem`
   (ancho de banda, latencia y pérdida, best-effort y limpio al desconectar) solo
-  sobre cables con entrada en `realistic.cables`.
+  sobre cables con entrada en `realistic.cables`; evaluación física
+  `Correcto`/`Degradado`/`Caído` con penalizaciones, `shaping_signature`,
+  observabilidad de qdiscs `netem` y errores `tc` en `LabState.simulations`, y
+  revalidación/reaplicación al cambiar el conector de un puerto.
 - Validación estricta con opción de forzar (`force`), límites de velocidad en
   conectores (`SFP` 1G vs `SFP+` 10G), inferencia automática del medio al conectar
   cables, radio de curvatura, capacidad de bandejas y proximidad/cruce con línea
   eléctrica (`PowerLine`).
 - Medios personalizados por cable (`CustomCableSpec`), presupuesto ampliado con
-  mano de obra, descuento e impuestos, ruta automática A* evitando paredes,
-  edición con deshacer/rehacer, arrastre de vértices y snap a rejilla, y
-  exportación/importación de planos SVG/JSON en `<home>/recursos/planos/`.
+  desperdicio de cable, margen comercial, mano de obra, descuento e impuestos en
+  pestaña de documento propia con edición rápida y exportación CSV/JSON/Markdown,
+  ruta automática A* que prefiere puertas, evita EMI/potencia y suaviza codos,
+  paredes con grosor/altura y perfiles de equipo con tamaños propios, edición con
+  deshacer/rehacer, arrastre de vértices y snap a rejilla, y exportación/importación
+  de planos SVG/JSON en `<home>/recursos/planos/`.
+- Barra de estado con bloque derecho fijo y zoom unificado (presets y porcentaje
+  exacto 25–400 %), ayuda contextual truncada, ribbon realista unificado con
+  herramientas de dibujo directas y atajos, y visor 3D orbital integrado con
+  conmutador `2D | 3D`, presets de cámara, zoom compartido y picking sincronizado
+  con el inspector.
 
 ### Fase 3 — Laboratorio realista (implementada)
 

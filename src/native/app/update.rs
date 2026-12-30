@@ -31,6 +31,10 @@ impl NativeApp {
         self.node_rename = None;
         self.topo_zoom = 1.0;
         self.topo_pan = egui::Vec2::ZERO;
+        self.realistic_view_3d = false;
+        self.realistic_camera = crate::native::scene3d::Camera3D::default();
+        self.realistic_camera_preset = crate::native::scene3d::CameraPreset::Isometric;
+        self.realistic_camera_key = None;
         self.drag_node = None;
         self.drag_connect = None;
         self.hood_drag = None;

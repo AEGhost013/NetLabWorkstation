@@ -22,6 +22,7 @@ pub(in crate::native) enum View {
     Machines,
     Network,
     Resources,
+    Budget,
     Plugins,
     Settings,
 }
@@ -34,36 +35,46 @@ impl View {
             View::Machines => "Máquinas",
             View::Network => "Red",
             View::Resources => "Recursos",
+            View::Budget => "Presupuesto",
             View::Plugins => "Plugins",
             View::Settings => "Ajustes",
         }
     }
 
-    pub(in crate::native) const DOCUMENTS: [View; 5] = [
+    pub(in crate::native) const DOCUMENTS: [View; 6] = [
         View::Welcome,
         View::Topology,
         View::Machines,
         View::Network,
         View::Resources,
+        View::Budget,
     ];
 
-    /// Documentos accesibles según haya o no un laboratorio abierto.
-    pub(in crate::native) fn available_documents(has_lab: bool) -> Vec<Self> {
+    /// Documentos accesibles según haya o no un laboratorio abierto y si el
+    /// laboratorio actual es de tipo realista (solo entonces aparece Presupuesto).
+    pub(in crate::native) fn available_documents(has_lab: bool, is_realistic: bool) -> Vec<Self> {
         Self::DOCUMENTS
             .into_iter()
-            .filter(|view| view.is_available(has_lab))
+            .filter(|view| view.is_available(has_lab, is_realistic))
             .collect()
     }
 
-    /// Si la vista puede mostrarse con o sin laboratorio abierto.
-    pub(in crate::native) fn is_available(self, has_lab: bool) -> bool {
-        has_lab || matches!(self, View::Welcome | View::Resources)
+    /// Si la vista puede mostrarse con el contexto actual.
+    pub(in crate::native) fn is_available(self, has_lab: bool, is_realistic: bool) -> bool {
+        match self {
+            View::Welcome | View::Resources => true,
+            View::Budget => has_lab && is_realistic,
+            _ => has_lab,
+        }
     }
 
     /// `true` en las vistas que usan el espacio de trabajo del laboratorio y,
     /// por tanto, sus paneles laterales (explorador e inspector).
     pub(in crate::native) fn uses_lab_workspace(self) -> bool {
-        matches!(self, View::Topology | View::Machines | View::Network)
+        matches!(
+            self,
+            View::Topology | View::Machines | View::Network | View::Budget
+        )
     }
 
     /// `true` en las vistas con ribbon contextual propio que sustituye a las
@@ -95,9 +106,10 @@ impl View {
     pub(in crate::native) fn cycle_document(
         current: Self,
         has_lab: bool,
+        is_realistic: bool,
         backwards: bool,
     ) -> Option<Self> {
-        let docs = Self::available_documents(has_lab);
+        let docs = Self::available_documents(has_lab, is_realistic);
         if docs.len() < 2 {
             return None;
         }
@@ -109,6 +121,77 @@ impl View {
             (None, false) => 0,
         };
         Some(docs[next])
+    }
+}
+
+/// Herramienta activa del plano realista (barra unificada del ribbon).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub(in crate::native) enum RealisticTool {
+    #[default]
+    Select,
+    Cable,
+    Wall,
+    Door,
+    Tray,
+    Emi,
+    PowerLine,
+}
+
+impl RealisticTool {
+    pub(in crate::native) const ALL: [Self; 7] = [
+        Self::Select,
+        Self::Cable,
+        Self::Wall,
+        Self::Door,
+        Self::Tray,
+        Self::Emi,
+        Self::PowerLine,
+    ];
+
+    pub(in crate::native) fn label(self) -> &'static str {
+        match self {
+            Self::Select => "Seleccionar/Mover",
+            Self::Cable => "Dibujar cable",
+            Self::Wall => "Dibujar pared",
+            Self::Door => "Colocar puerta/paso",
+            Self::Tray => "Dibujar bandeja",
+            Self::Emi => "Dibujar interferencia EMI",
+            Self::PowerLine => "Dibujar línea eléctrica",
+        }
+    }
+
+    pub(in crate::native) fn icon(self) -> &'static str {
+        match self {
+            Self::Select => egui_phosphor::regular::CURSOR,
+            Self::Cable => egui_phosphor::regular::PLUG,
+            Self::Wall => egui_phosphor::regular::WALL,
+            Self::Door => egui_phosphor::regular::DOOR_OPEN,
+            Self::Tray => egui_phosphor::regular::LADDER,
+            Self::Emi => egui_phosphor::regular::BROADCAST,
+            Self::PowerLine => egui_phosphor::regular::LIGHTNING,
+        }
+    }
+
+    pub(in crate::native) fn hint(self) -> &'static str {
+        match self {
+            Self::Select => "Seleccionar, mover equipos y editar puntos de ruta (V)",
+            Self::Cable => "Elegir dos puertos en el lienzo para cablearlos (C)",
+            Self::Wall => "Arrastra en el plano para dibujar una pared (W)",
+            Self::Door => "Arrastra para colocar una puerta o paso (D)",
+            Self::Tray => "Arrastra para dibujar una bandeja de cables (B)",
+            Self::Emi => "Arrastra desde el centro para marcar una zona de interferencia EMI (E)",
+            Self::PowerLine => "Arrastra para dibujar una línea eléctrica (L)",
+        }
+    }
+
+    pub(in crate::native) fn wall_kind(self) -> Option<PlanWallKind> {
+        match self {
+            Self::Wall => Some(PlanWallKind::Wall),
+            Self::Door => Some(PlanWallKind::Door),
+            Self::Tray => Some(PlanWallKind::CableTray),
+            Self::PowerLine => Some(PlanWallKind::PowerLine),
+            _ => None,
+        }
     }
 }
 
@@ -171,19 +254,16 @@ pub(in crate::native) enum DrawerTab {
     Terminal,
     Audit,
     Hood,
-    Budget,
 }
 
 impl DrawerTab {
-    pub(in crate::native) const ALL: [Self; 4] =
-        [Self::Terminal, Self::Audit, Self::Hood, Self::Budget];
+    pub(in crate::native) const ALL: [Self; 3] = [Self::Terminal, Self::Audit, Self::Hood];
 
     pub(in crate::native) fn label(self) -> &'static str {
         match self {
             Self::Terminal => "Terminal",
             Self::Audit => "Auditoría",
             Self::Hood => "Bajo el capó",
-            Self::Budget => "Presupuesto",
         }
     }
 }
@@ -569,6 +649,7 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) show_about: bool,
     // ayuda contextual, manual integrado y fichas de cables
     pub(in crate::native) status_hint: Option<String>,
+    pub(in crate::native) zoom_input: String,
     pub(in crate::native) help_mode: bool,
     pub(in crate::native) help_popup: Option<HelpPopup>,
     pub(in crate::native) show_manual: bool,
@@ -578,11 +659,18 @@ pub(in crate::native) struct NativeApp {
     // laboratorio realista: catálogo, editor del plano, rutas y presupuesto
     pub(in crate::native) show_cable_catalog: bool,
     pub(in crate::native) pending_cable_medium: Option<CableMedium>,
+    pub(in crate::native) realistic_tool: RealisticTool,
+    pub(in crate::native) realistic_draw_start: Option<PlanPoint>,
     pub(in crate::native) realistic_plan_editor: Option<RealisticPlan>,
     pub(in crate::native) realistic_plan_force: bool,
     pub(in crate::native) realistic_plan_undo: Vec<RealisticPlan>,
     pub(in crate::native) realistic_plan_redo: Vec<RealisticPlan>,
     pub(in crate::native) realistic_editor_last: Option<RealisticPlan>,
+    // visor 3D del plano realista (cámara orbital, picking y zoom compartido)
+    pub(in crate::native) realistic_view_3d: bool,
+    pub(in crate::native) realistic_camera: crate::native::scene3d::Camera3D,
+    pub(in crate::native) realistic_camera_preset: crate::native::scene3d::CameraPreset,
+    pub(in crate::native) realistic_camera_key: Option<String>,
     pub(in crate::native) cable_route_form: Option<CableRouteForm>,
     pub(in crate::native) budget_export: Option<BudgetExportDialog>,
     pub(in crate::native) plan_export: Option<PlanExportDialog>,
@@ -747,6 +835,7 @@ impl NativeApp {
             show_shortcuts: false,
             show_about: false,
             status_hint: None,
+            zoom_input: "100".into(),
             help_mode: false,
             help_popup: None,
             show_manual: false,
@@ -755,11 +844,17 @@ impl NativeApp {
             cable_info: None,
             show_cable_catalog: false,
             pending_cable_medium: None,
+            realistic_tool: RealisticTool::Select,
+            realistic_draw_start: None,
             realistic_plan_editor: None,
             realistic_plan_force: false,
             realistic_plan_undo: Vec::new(),
             realistic_plan_redo: Vec::new(),
             realistic_editor_last: None,
+            realistic_view_3d: false,
+            realistic_camera: crate::native::scene3d::Camera3D::default(),
+            realistic_camera_preset: crate::native::scene3d::CameraPreset::Isometric,
+            realistic_camera_key: None,
             cable_route_form: None,
             budget_export: None,
             plan_export: None,
@@ -891,10 +986,40 @@ mod tests {
     use super::{DrawerTab, RibbonTab, View};
 
     #[test]
+    fn herramientas_del_plano_realista_cubren_todos_los_elementos() {
+        use super::{PlanWallKind, RealisticTool};
+        assert_eq!(RealisticTool::Wall.wall_kind(), Some(PlanWallKind::Wall));
+        assert_eq!(RealisticTool::Door.wall_kind(), Some(PlanWallKind::Door));
+        assert_eq!(
+            RealisticTool::Tray.wall_kind(),
+            Some(PlanWallKind::CableTray)
+        );
+        assert_eq!(
+            RealisticTool::PowerLine.wall_kind(),
+            Some(PlanWallKind::PowerLine)
+        );
+        assert_eq!(RealisticTool::Select.wall_kind(), None);
+        assert_eq!(RealisticTool::Cable.wall_kind(), None);
+        assert_eq!(RealisticTool::Emi.wall_kind(), None);
+        for tool in RealisticTool::ALL {
+            assert!(!tool.label().is_empty());
+            assert!(!tool.icon().is_empty());
+            assert!(!tool.hint().is_empty());
+        }
+    }
+
+    #[test]
     fn documentos_principales_y_herramientas_temporales_estan_separados() {
         assert_eq!(
             View::DOCUMENTS.map(View::label),
-            ["Inicio", "Topología", "Máquinas", "Red", "Recursos"]
+            [
+                "Inicio",
+                "Topología",
+                "Máquinas",
+                "Red",
+                "Recursos",
+                "Presupuesto"
+            ]
         );
         assert!(!View::DOCUMENTS.contains(&View::Plugins));
         assert!(!View::DOCUMENTS.contains(&View::Settings));
@@ -945,14 +1070,14 @@ mod tests {
         );
         assert_eq!(
             DrawerTab::ALL.map(DrawerTab::label),
-            ["Terminal", "Auditoría", "Bajo el capó", "Presupuesto"]
+            ["Terminal", "Auditoría", "Bajo el capó"]
         );
     }
 
     #[test]
     fn vistas_adaptan_paneles_y_ribbon_al_contexto() {
         use super::View;
-        for view in [View::Topology, View::Machines, View::Network] {
+        for view in [View::Topology, View::Machines, View::Network, View::Budget] {
             assert!(
                 view.uses_lab_workspace(),
                 "{view:?} debe usar paneles del lab"
@@ -983,45 +1108,64 @@ mod tests {
         use super::View;
         assert_eq!(View::from_document_number(1), Some(View::Welcome));
         assert_eq!(View::from_document_number(5), Some(View::Resources));
+        assert_eq!(View::from_document_number(6), Some(View::Budget));
         assert_eq!(View::from_document_number(0), None);
-        assert_eq!(View::from_document_number(6), None);
+        assert_eq!(View::from_document_number(7), None);
         assert_eq!(View::Resources.document_number(), Some(5));
+        assert_eq!(View::Budget.document_number(), Some(6));
         assert_eq!(View::Plugins.document_number(), None);
-        assert!(View::Welcome.is_available(false));
-        assert!(View::Resources.is_available(false));
-        assert!(!View::Topology.is_available(false));
-        assert!(View::Topology.is_available(true));
+        assert!(View::Welcome.is_available(false, false));
+        assert!(View::Resources.is_available(false, false));
+        assert!(!View::Topology.is_available(false, false));
+        assert!(View::Topology.is_available(true, false));
+        assert!(!View::Budget.is_available(true, false));
+        assert!(View::Budget.is_available(true, true));
         assert_eq!(
-            View::available_documents(false),
+            View::available_documents(false, false),
             vec![View::Welcome, View::Resources]
         );
+        assert_eq!(
+            View::available_documents(true, false),
+            vec![
+                View::Welcome,
+                View::Topology,
+                View::Machines,
+                View::Network,
+                View::Resources
+            ]
+        );
+        assert!(View::available_documents(true, true).contains(&View::Budget));
     }
 
     #[test]
     fn ciclo_de_documentos_respeta_disponibilidad() {
         use super::View;
         assert_eq!(
-            View::cycle_document(View::Welcome, true, false),
+            View::cycle_document(View::Welcome, true, false, false),
             Some(View::Topology)
         );
         assert_eq!(
-            View::cycle_document(View::Welcome, true, true),
+            View::cycle_document(View::Welcome, true, false, true),
             Some(View::Resources)
         );
         assert_eq!(
-            View::cycle_document(View::Resources, false, false),
+            View::cycle_document(View::Welcome, true, true, true),
+            Some(View::Budget)
+        );
+        assert_eq!(
+            View::cycle_document(View::Resources, false, false, false),
             Some(View::Welcome)
         );
         assert_eq!(
-            View::cycle_document(View::Topology, false, false),
+            View::cycle_document(View::Topology, false, false, false),
             Some(View::Welcome)
         );
         assert_eq!(
-            View::cycle_document(View::Topology, true, false),
+            View::cycle_document(View::Topology, true, false, false),
             Some(View::Machines)
         );
         assert_eq!(
-            View::cycle_document(View::Welcome, false, true),
+            View::cycle_document(View::Welcome, false, false, true),
             Some(View::Resources)
         );
     }

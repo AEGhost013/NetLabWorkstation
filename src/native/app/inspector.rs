@@ -905,6 +905,7 @@ mod tests {
                 ],
                 ..Default::default()
             },
+            simulations: Vec::new(),
             events: Vec::new(),
             generated_at: 0,
         };

@@ -7,11 +7,27 @@
 //! recursos mediante el cliente HTTP compartido.
 
 use crate::native::app::*;
-use crate::native::topology::{cable_is_up, draw_drag_connect_preview, port_offset_with_span};
+use crate::native::scene3d::*;
+use crate::native::topology::{
+    cable_is_up, draw_dashed_polyline, draw_drag_connect_preview, port_offset_with_span,
+};
 use crate::protocol::*;
 use crate::realistic::*;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use std::collections::HashMap;
+
+fn with_alpha(color: Color32, alpha: u8) -> Color32 {
+    let [r, g, b, _] = color.to_array();
+    Color32::from_rgba_unmultiplied(r, g, b, alpha)
+}
+
+fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let [ar, ag, ab, _] = a.to_array();
+    let [br, bg, bb, _] = b.to_array();
+    let mix = |x: u8, y: u8| (x as f32 * (1.0 - t) + y as f32 * t).round() as u8;
+    Color32::from_rgb(mix(ar, br), mix(ag, bg), mix(ab, bb))
+}
 
 const REALISTIC_NODE_W: f32 = 116.0;
 const REALISTIC_NODE_H: f32 = 48.0;
@@ -197,76 +213,72 @@ fn snap_plan_point(plan: &RealisticPlan, mut p: PlanPoint) -> PlanPoint {
     p
 }
 
+/// Siguiente identificador libre con el prefijo indicado.
+fn next_realistic_id(prefix: &str, used: impl IntoIterator<Item = String>) -> String {
+    let used: Vec<String> = used.into_iter().collect();
+    let mut n = 1usize;
+    loop {
+        let candidate = format!("{prefix}-{n}");
+        if !used.iter().any(|id| id == &candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
 impl NativeApp {
+    /// Activa una herramienta del plano realista y limpia estados transitorios
+    /// de dibujo o cableado de la herramienta anterior.
+    pub(in crate::native) fn select_realistic_tool(&mut self, tool: RealisticTool) {
+        if self.realistic_tool != tool {
+            self.realistic_tool = tool;
+            self.realistic_draw_start = None;
+            if tool != RealisticTool::Cable {
+                self.port_pick = None;
+            }
+        }
+    }
+
+    /// Persiste un plano realista modificado por una herramienta del lienzo.
+    fn save_realistic_plan_edit(&mut self, plan: RealisticPlan, label: &'static str) {
+        if let Some(state) = &mut self.lab_state {
+            state.logical.realistic = plan.clone();
+        }
+        let Some(lab_id) = self.current_lab.clone() else {
+            return;
+        };
+        self.spawn_action(label, move |c| {
+            c.set_realistic_plan(&lab_id, &plan)?;
+            Ok(String::new())
+        });
+    }
+
     /// Vista principal del laboratorio realista: plano 2D con sala, paredes,
     /// interferencias, equipos, rutas de cables y alertas de validación.
     pub(in crate::native) fn view_realistic_plan(&mut self, ui: &mut egui::Ui, lab: &LabState) {
         let mut plan = lab.logical.realistic.clone();
         let alerts = validate_realistic(&lab.logical);
-        let mut header_edit_plan = false;
-        let mut header_catalog = false;
         let mut header_export_plan = false;
         let mut header_import_plan = false;
 
         ui.horizontal(|ui| {
-            ui.heading("Plano 2D realista");
+            ui.heading("Plano realista");
             ui.separator();
-            let zoom_out = ui.button("−").on_hover_text("Alejar (Ctrl+-)");
-            help::note(ui, &zoom_out, "Alejar (Ctrl+-)");
-            if help::clicked(
-                ui,
-                &zoom_out,
-                "Alejar",
-                "Alejar (Ctrl+-)",
-                "Reduce el zoom del lienzo para ver más parte de la topología.",
-            ) {
-                self.topo_zoom = (self.topo_zoom * 0.85).max(0.4);
+            let is_3d = self.realistic_view_3d;
+            let toggle_2d = ui.selectable_label(!is_3d, "2D");
+            help::note(ui, &toggle_2d, "Ver y editar el plano 2D a escala");
+            if toggle_2d.clicked() && is_3d {
+                self.realistic_view_3d = false;
+                self.realistic_camera_key = None;
             }
-            let zoom_in = ui.button("+").on_hover_text("Acercar (Ctrl++)");
-            help::note(ui, &zoom_in, "Acercar (Ctrl++)");
-            if help::clicked(
-                ui,
-                &zoom_in,
-                "Acercar",
-                "Acercar (Ctrl++)",
-                "Aumenta el zoom del lienzo para inspeccionar nodos y cables con más detalle.",
-            ) {
-                self.topo_zoom = (self.topo_zoom * 1.15).min(2.4);
+            let toggle_3d = ui.selectable_label(is_3d, "3D");
+            help::note(ui, &toggle_3d, "Ver el plano en 3D con cámara orbital");
+            if toggle_3d.clicked() && !is_3d {
+                self.realistic_view_3d = true;
+                self.realistic_camera_preset = CameraPreset::Isometric;
+                self.realistic_camera_key = None;
             }
-            let center = ui.button("Centrar").on_hover_text("Centrar vista (Ctrl+0)");
-            help::note(ui, &center, "Centrar vista (Ctrl+0)");
-            if help::clicked(
-                ui,
-                &center,
-                "Centrar vista",
-                "Centrar vista (Ctrl+0)",
-                "Restablece el zoom al 100 % y el desplazamiento al origen del lienzo.",
-            ) {
-                self.topo_zoom = 1.0;
-                self.topo_pan = Vec2::ZERO;
-            }
-            let edit_plan = ui.button("Editar plano…");
-            help::note(ui, &edit_plan, "Editar escala, sala, paredes, interferencias y costes");
-            if help::clicked(
-                ui,
-                &edit_plan,
-                "Editar plano…",
-                "Editar escala, sala, paredes, interferencias y costes",
-                "Abre el editor del plano 2D realista: escala, dimensiones, paredes, puertas, bandejas, zonas EMI y coste de cada equipo.",
-            ) {
-                header_edit_plan = true;
-            }
-            let catalog = ui.button("Catálogo de cables");
-            help::note(ui, &catalog, "Abrir el catálogo comparativo de cables y medios");
-            if help::clicked(
-                ui,
-                &catalog,
-                "Catálogo de cables",
-                "Abrir el catálogo comparativo de cables y medios",
-                "Muestra velocidad, alcance, EMI, conectores y costes de todos los medios disponibles, con su ficha técnica.",
-            ) {
-                header_catalog = true;
-            }
+            ui.separator();
             let export_plan = ui.button("Exportar plano…");
             help::note(ui, &export_plan, "Exportar el plano aislado como SVG o JSON");
             if help::clicked(
@@ -300,15 +312,42 @@ impl NativeApp {
                 .color(palette().muted),
             );
         });
-        if header_edit_plan {
-            self.realistic_plan_editor = Some(lab.logical.realistic.clone());
-            self.realistic_plan_undo.clear();
-            self.realistic_plan_redo.clear();
-            self.realistic_plan_force = false;
-            self.realistic_editor_last = Some(lab.logical.realistic.clone());
-        }
-        if header_catalog {
-            self.show_cable_catalog = true;
+        if self.realistic_view_3d {
+            let width_m = plan.room_width_m as f32;
+            let height_m = plan.room_height_m as f32;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Cámara 3D:").small().color(palette().muted));
+                for (preset, label, hint) in [
+                    (
+                        CameraPreset::Isometric,
+                        "Isométrica",
+                        "Vista isométrica desde el sureste",
+                    ),
+                    (CameraPreset::Top, "Superior", "Vista cenital del plano"),
+                    (CameraPreset::Front, "Frontal", "Vista frontal desde el sur"),
+                ] {
+                    let btn = ui.selectable_label(self.realistic_camera_preset == preset, label);
+                    help::note(ui, &btn, hint);
+                    if btn.clicked() {
+                        self.set_realistic_camera_preset(preset, width_m, height_m);
+                    }
+                }
+                let center = ui.button("Centrar");
+                help::note(ui, &center, "Centrar la sala y restablecer el zoom");
+                if center.clicked() {
+                    self.realistic_camera
+                        .center_on_room(width_m, height_m);
+                    self.topo_zoom = 1.0;
+                    self.topo_pan = Vec2::ZERO;
+                }
+                ui.label(
+                    egui::RichText::new(
+                        "Arrastra con el botón derecho para orbitar, botón central (o Mayús+derecho) para desplazar y rueda para zoom.",
+                    )
+                    .small()
+                    .color(palette().muted),
+                );
+            });
         }
         if header_export_plan {
             let lab_id = self.current_lab.clone().unwrap_or_default();
@@ -397,6 +436,11 @@ impl NativeApp {
         }
         ui.separator();
 
+        if self.realistic_view_3d {
+            self.view_realistic_plan_3d(ui, lab, &plan);
+            return;
+        }
+
         let size = egui::vec2(
             ui.available_width().max(200.0),
             ui.available_height().max(200.0),
@@ -405,10 +449,16 @@ impl NativeApp {
         if !ui.is_rect_visible(rect) {
             return;
         }
+        let active_tool = self.realistic_tool;
+        let response = if active_tool == RealisticTool::Select {
+            response
+        } else {
+            response.on_hover_cursor(egui::CursorIcon::Crosshair)
+        };
         help::note(
             ui,
             &response,
-            "Plano 2D: arrastra equipos, doble clic en un cable para añadir punto de ruta, clic derecho en un punto para eliminarlo, Ctrl+arrastra para conectar y rueda para zoom",
+            "Plano 2D: elige una herramienta en la cinta para dibujar paredes, puertas, bandejas, EMI o líneas eléctricas; en Seleccionar arrastra equipos, edita puntos de ruta con doble clic y conecta con Ctrl+arrastra",
         );
         let help_canvas_click = help::is_mode(ui.ctx()) && response.clicked();
         if help_canvas_click {
@@ -425,7 +475,7 @@ impl NativeApp {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll.abs() > 0.1 {
                 let old_zoom = self.topo_zoom;
-                let new_zoom = (old_zoom * (1.0 + scroll * 0.0015)).clamp(0.4, 2.4);
+                let new_zoom = (old_zoom * (1.0 + scroll * 0.0015)).clamp(0.25, 4.0);
                 if (new_zoom - old_zoom).abs() > f32::EPSILON {
                     let old_ppm = 40.0 / plan.scale_m_per_cell.clamp(0.05, 20.0) as f32 * old_zoom;
                     let m = screen_to_meters(rect, self.topo_pan, old_ppm, ptr);
@@ -480,6 +530,73 @@ impl NativeApp {
         let ptr_m = response
             .interact_pointer_pos()
             .map(|ptr| screen_to_meters(rect, pan, px_per_m, ptr));
+
+        // Herramientas de dibujo directo: pared/puerta/bandeja/línea y zona EMI.
+        if let Some(kind) = active_tool.wall_kind() {
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                if let Some(m) = ptr_m {
+                    self.realistic_draw_start =
+                        Some(clamp_to_room(&plan, snap_plan_point(&plan, m)));
+                }
+            }
+            if response.drag_stopped_by(egui::PointerButton::Primary) {
+                if let Some(start) = self.realistic_draw_start.take() {
+                    if let Some(m) = ptr_m {
+                        let end = clamp_to_room(&plan, snap_plan_point(&plan, m));
+                        let length = ((end.x - start.x).powi(2) + (end.y - start.y).powi(2)).sqrt();
+                        if length >= 0.1 {
+                            let (prefix, label) = match kind {
+                                PlanWallKind::Wall => ("wall", "Pared"),
+                                PlanWallKind::Partition => ("partition", "Tabique"),
+                                PlanWallKind::Door => ("door", "Puerta / paso"),
+                                PlanWallKind::CableTray => ("tray", "Bandeja"),
+                                PlanWallKind::PowerLine => ("power", "Línea eléctrica"),
+                            };
+                            let id =
+                                next_realistic_id(prefix, plan.walls.iter().map(|w| w.id.clone()));
+                            let count = plan.walls.iter().filter(|w| w.kind == kind).count();
+                            plan.walls.push(PlanWall {
+                                id,
+                                label: format!("{label} {}", count + 1),
+                                a: start,
+                                b: end,
+                                kind,
+                                capacity: 0,
+                                ..Default::default()
+                            });
+                            self.save_realistic_plan_edit(plan.clone(), "Dibujar en el plano");
+                        } else {
+                            self.toast("Arrastra en el plano para dibujar el elemento", true);
+                        }
+                    }
+                }
+            }
+        } else if active_tool == RealisticTool::Emi {
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                if let Some(m) = ptr_m {
+                    self.realistic_draw_start =
+                        Some(clamp_to_room(&plan, snap_plan_point(&plan, m)));
+                }
+            }
+            if response.drag_stopped_by(egui::PointerButton::Primary) {
+                if let Some(start) = self.realistic_draw_start.take() {
+                    let radius = ptr_m
+                        .map(|m| ((m.x - start.x).powi(2) + (m.y - start.y).powi(2)).sqrt())
+                        .filter(|r| *r >= 0.25)
+                        .unwrap_or(2.0)
+                        .clamp(0.25, 500.0);
+                    let id =
+                        next_realistic_id("emi", plan.interference.iter().map(|z| z.id.clone()));
+                    plan.interference.push(InterferenceZone {
+                        id,
+                        label: format!("Interferencia EMI {}", plan.interference.len() + 1),
+                        center: start,
+                        radius_m: radius,
+                    });
+                    self.save_realistic_plan_edit(plan.clone(), "Dibujar zona EMI");
+                }
+            }
+        }
 
         // Arrastre en curso de un punto de ruta (vértice intermedio) con ajuste
         // magnético a la cuadrícula y a los ejes de paredes.
@@ -546,7 +663,7 @@ impl NativeApp {
 
         // Doble clic cerca de un segmento de cable: inserta un punto de ruta
         // en ese segmento, respetando el snap activo de la cuadrícula/paredes.
-        if !help_canvas_click && response.double_clicked() {
+        if !help_canvas_click && active_tool == RealisticTool::Select && response.double_clicked() {
             if let (Some(ptr), Some(m)) = (response.interact_pointer_pos(), ptr_m) {
                 let nearest = cable_routes
                     .iter()
@@ -589,7 +706,10 @@ impl NativeApp {
         }
 
         // Clic derecho sobre un punto de ruta: lo elimina y guarda el plano.
-        if !help_canvas_click && response.secondary_clicked() {
+        if !help_canvas_click
+            && active_tool == RealisticTool::Select
+            && response.secondary_clicked()
+        {
             if let Some(ptr) = response.interact_pointer_pos() {
                 let hit =
                     hit_cable_waypoint(&cable_routes, self.selected_cable.as_deref(), ptr, 11.0);
@@ -666,7 +786,7 @@ impl NativeApp {
                             }
                         }
                     }
-                } else {
+                } else if active_tool == RealisticTool::Select {
                     let mut hit_cable = None;
                     for (id, _, screen) in &cable_routes {
                         if screen.len() >= 2 && point_polyline_distance(ptr, screen) <= 9.0 {
@@ -704,12 +824,17 @@ impl NativeApp {
 
         // Inicio de arrastre de un punto de ruta intermedio o de un equipo.
         // Con Ctrl sobre un equipo se inicia una conexión automática.
-        if response.drag_started_by(egui::PointerButton::Primary) {
+        if response.drag_started_by(egui::PointerButton::Primary)
+            && matches!(active_tool, RealisticTool::Select | RealisticTool::Cable)
+        {
             if let (Some(ptr), Some(m)) = (response.interact_pointer_pos(), ptr_m) {
                 // Prioridad a los vértices intermedios de la ruta del cable
                 // seleccionado (y si no, de cualquier cable).
-                let hit_waypoint =
-                    hit_cable_waypoint(&cable_routes, self.selected_cable.as_deref(), ptr, 11.0);
+                let hit_waypoint = if active_tool == RealisticTool::Select {
+                    hit_cable_waypoint(&cable_routes, self.selected_cable.as_deref(), ptr, 11.0)
+                } else {
+                    None
+                };
                 if let Some((cable_id, index)) = hit_waypoint {
                     self.selected_cable = Some(cable_id.clone());
                     self.selected_node = None;
@@ -736,7 +861,8 @@ impl NativeApp {
                             self.selected_node = Some(node_id.clone());
                             self.selected_cable = None;
                             self.hood_selected = None;
-                            let ctrl_held = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+                            let ctrl_held = active_tool == RealisticTool::Cable
+                                || ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
                             if ctrl_held {
                                 self.drag_connect = Some(node_id);
                                 self.drag_node = None;
@@ -917,6 +1043,33 @@ impl NativeApp {
                 FontId::proportional(9.5),
                 color,
             );
+        }
+
+        // Vista previa de la herramienta de dibujo activa.
+        if let Some(start) = self.realistic_draw_start {
+            let a = meters_to_screen(rect, pan, px_per_m, start);
+            if let Some(kind) = active_tool.wall_kind() {
+                let color = wall_color(kind);
+                if let Some(m) = ptr_m {
+                    let b = meters_to_screen(rect, pan, px_per_m, m);
+                    painter.line_segment([a, b], Stroke::new(2.5, color.gamma_multiply(0.7)));
+                    painter.circle_filled(a, 3.0, color);
+                    painter.circle_filled(b, 3.0, color);
+                }
+            } else if active_tool == RealisticTool::Emi {
+                let radius_px = ptr_m
+                    .map(|m| {
+                        ((m.x - start.x).powi(2) + (m.y - start.y).powi(2)).sqrt() as f32 * px_per_m
+                    })
+                    .filter(|r| *r >= 4.0)
+                    .unwrap_or(2.0 * px_per_m);
+                painter.circle_stroke(
+                    a,
+                    radius_px,
+                    Stroke::new(2.0, palette().warn.gamma_multiply(0.8)),
+                );
+                painter.circle_filled(a, 3.0, palette().warn);
+            }
         }
 
         // Cables.
@@ -1110,6 +1263,507 @@ impl NativeApp {
         }
     }
 
+    /// Fija un preset de cámara 3D y reinicia el encuadre para la sala actual.
+    fn set_realistic_camera_preset(&mut self, preset: CameraPreset, width_m: f32, height_m: f32) {
+        self.realistic_camera_preset = preset;
+        self.realistic_camera = Camera3D::from_preset(preset, width_m, height_m);
+        self.realistic_camera_key = None;
+        self.topo_zoom = 1.0;
+        self.topo_pan = Vec2::ZERO;
+    }
+
+    /// Visor 3D integrado del plano realista: cámara orbital con paneo/zoom,
+    /// picking de equipos y cables sincronizado con el inspector y dibujo
+    /// ordenado por profundidad (pintor).
+    fn view_realistic_plan_3d(&mut self, ui: &mut egui::Ui, lab: &LabState, plan: &RealisticPlan) {
+        let size = egui::vec2(
+            ui.available_width().max(200.0),
+            ui.available_height().max(200.0),
+        );
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        help::note(
+            ui,
+            &response,
+            "Vista 3D: botón derecho para orbitar, botón central o Mayús+derecho para desplazar, rueda para zoom y clic para seleccionar equipos o cables",
+        );
+        let help_canvas_click = help::is_mode(ui.ctx()) && response.clicked();
+        if help_canvas_click {
+            help::trigger(
+                ui.ctx(),
+                "Visor 3D del plano realista",
+                "Sala, paredes con huecos de puertas, equipos, bandejas, EMI y cables en tres dimensiones",
+                "Arrastra con el botón derecho para orbitar la cámara, con el botón central o Mayús+botón derecho para desplazar la vista y usa la rueda para acercar o alejar (zoom sincronizado con el plano 2D). Haz clic en un equipo o cable para seleccionarlo y editar su ficha en el inspector. Usa los botones Isométrica, Superior, Frontal y Centrar para recolocar la cámara.",
+            );
+        }
+
+        let scene = Scene3D::from_logical(&lab.logical);
+        let width_m = plan.room_width_m.max(0.5) as f32;
+        let height_m = plan.room_height_m.max(0.5) as f32;
+        let key = format!(
+            "{}:{width_m:.2}:{height_m:.2}",
+            self.current_lab.clone().unwrap_or_default()
+        );
+        if self.realistic_camera_key.as_deref() != Some(key.as_str()) {
+            self.realistic_camera =
+                Camera3D::from_preset(self.realistic_camera_preset, width_m, height_m);
+            self.realistic_camera_key = Some(key);
+        }
+
+        // Zoom con rueda compartido con el estado global del lienzo.
+        if let Some(_ptr) = response.hover_pos() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll.abs() > 0.1 {
+                let old_zoom = self.topo_zoom;
+                let new_zoom = (old_zoom * (1.0 + scroll * 0.0015)).clamp(0.25, 4.0);
+                if (new_zoom - old_zoom).abs() > f32::EPSILON {
+                    self.topo_zoom = new_zoom;
+                }
+            }
+        }
+
+        let fit = self
+            .realistic_camera
+            .fit_distance(scene.room_width_m, scene.room_height_m);
+        let mut camera = self.realistic_camera;
+        camera.distance = fit / self.topo_zoom.clamp(0.25, 4.0);
+
+        let shift = ui.input(|i| i.modifiers.shift);
+        let delta = response.drag_delta();
+        if response.dragged_by(egui::PointerButton::Middle)
+            || (shift && response.dragged_by(egui::PointerButton::Secondary))
+        {
+            camera.pan([delta.x, delta.y], rect.height());
+            self.realistic_camera = camera;
+        } else if response.dragged_by(egui::PointerButton::Secondary) {
+            camera.orbit([delta.x, delta.y]);
+            self.realistic_camera = camera;
+        }
+        camera.distance = fit / self.topo_zoom.clamp(0.25, 4.0);
+
+        // Picking con clic primario sincronizado con el inspector.
+        if !help_canvas_click && response.clicked() {
+            if let Some(ptr) = response.interact_pointer_pos() {
+                let ray = camera.ray_from_screen(ptr, rect);
+                match scene.pick(&ray) {
+                    Some(ScenePick::Equipment(id)) => {
+                        self.selected_node = Some(id);
+                        self.selected_cable = None;
+                        self.hood_selected = None;
+                        self.port_pick = None;
+                    }
+                    Some(ScenePick::Cable(id)) => {
+                        self.selected_cable = Some(id);
+                        self.selected_node = None;
+                        self.hood_selected = None;
+                        self.port_pick = None;
+                    }
+                    None => {
+                        self.selected_node = None;
+                        self.selected_cable = None;
+                        self.hood_selected = None;
+                    }
+                }
+            }
+        }
+
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, palette().canvas_deep);
+
+        let project = |p: Vec3| camera.project(p, rect);
+
+        // Suelo de la sala y rejilla métrica.
+        let corners = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(scene.room_width_m, 0.0, 0.0),
+            Vec3::new(scene.room_width_m, scene.room_height_m, 0.0),
+            Vec3::new(0.0, scene.room_height_m, 0.0),
+        ];
+        if let (Some(a), Some(b), Some(c), Some(d)) = (
+            project(corners[0]),
+            project(corners[1]),
+            project(corners[2]),
+            project(corners[3]),
+        ) {
+            painter.add(egui::Shape::convex_polygon(
+                vec![a.pos, b.pos, c.pos, d.pos],
+                with_alpha(palette().canvas_fill, 210),
+                Stroke::new(2.0, palette().border),
+            ));
+        }
+        let step = scene
+            .grid_step_m
+            .max(scene.room_width_m.max(scene.room_height_m) / 48.0);
+        if step > 0.01 {
+            let mut x = 0.0;
+            while x <= scene.room_width_m + 1e-4 {
+                if let (Some(a), Some(b)) = (
+                    project(Vec3::new(x, 0.0, 0.0)),
+                    project(Vec3::new(x, scene.room_height_m, 0.0)),
+                ) {
+                    painter.line_segment(
+                        [a.pos, b.pos],
+                        Stroke::new(1.0, with_alpha(palette().grid_line, 150)),
+                    );
+                }
+                x += step;
+            }
+            let mut y = 0.0;
+            while y <= scene.room_height_m + 1e-4 {
+                if let (Some(a), Some(b)) = (
+                    project(Vec3::new(0.0, y, 0.0)),
+                    project(Vec3::new(scene.room_width_m, y, 0.0)),
+                ) {
+                    painter.line_segment(
+                        [a.pos, b.pos],
+                        Stroke::new(1.0, with_alpha(palette().grid_line, 150)),
+                    );
+                }
+                y += step;
+            }
+        }
+
+        enum Prim3D {
+            Face {
+                depth: f32,
+                pts: Vec<Pos2>,
+                fill: Color32,
+                stroke: Stroke,
+            },
+            Line {
+                depth: f32,
+                a: Pos2,
+                b: Pos2,
+                stroke: Stroke,
+                dashed: bool,
+            },
+        }
+        let mut prims: Vec<Prim3D> = Vec::new();
+        let push_prism =
+            |prims: &mut Vec<Prim3D>, quads: &[[Vec3; 4]; 6], fill: Color32, stroke: Stroke| {
+                for face in quads {
+                    let mut pts = Vec::with_capacity(4);
+                    let mut depth = 0.0_f32;
+                    let mut visible = true;
+                    for point in face {
+                        match project(*point) {
+                            Some(p) => {
+                                pts.push(p.pos);
+                                depth += p.depth;
+                            }
+                            None => {
+                                visible = false;
+                                break;
+                            }
+                        }
+                    }
+                    if visible {
+                        prims.push(Prim3D::Face {
+                            depth: depth / 4.0,
+                            pts,
+                            fill,
+                            stroke,
+                        });
+                    }
+                }
+            };
+
+        // Zonas EMI translúcidas como cilindros bajos.
+        for zone in &scene.emi_zones {
+            let segments = 24;
+            let mut bottom = Vec::with_capacity(segments);
+            let mut top = Vec::with_capacity(segments);
+            let mut depth_sum = 0.0_f32;
+            let mut ok = true;
+            for i in 0..segments {
+                let angle = i as f32 / segments as f32 * std::f32::consts::TAU;
+                let x = zone.center.x + zone.radius_m * angle.cos();
+                let y = zone.center.y + zone.radius_m * angle.sin();
+                match (
+                    project(Vec3::new(x, y, 0.02)),
+                    project(Vec3::new(x, y, zone.height_m)),
+                ) {
+                    (Some(pb), Some(pt)) => {
+                        bottom.push(pb.pos);
+                        top.push(pt.pos);
+                        depth_sum += pb.depth + pt.depth;
+                    }
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                let depth = depth_sum / (segments as f32 * 2.0);
+                let sides: Vec<(Pos2, Pos2)> = (0..segments)
+                    .step_by(3)
+                    .map(|i| (bottom[i], top[i]))
+                    .collect();
+                let fill = with_alpha(palette().warn, 26);
+                let stroke = Stroke::new(1.0, with_alpha(palette().warn, 120));
+                prims.push(Prim3D::Face {
+                    depth: depth + zone.radius_m * 0.2,
+                    pts: bottom,
+                    fill,
+                    stroke,
+                });
+                prims.push(Prim3D::Face {
+                    depth,
+                    pts: top,
+                    fill: with_alpha(palette().warn, 20),
+                    stroke,
+                });
+                for (a, b) in sides {
+                    prims.push(Prim3D::Line {
+                        depth,
+                        a,
+                        b,
+                        stroke: Stroke::new(1.0, with_alpha(palette().warn, 90)),
+                        dashed: false,
+                    });
+                }
+            }
+        }
+
+        // Líneas eléctricas.
+        for line in &scene.power_lines {
+            if let (Some(a), Some(b)) = (project(line.a), project(line.b)) {
+                prims.push(Prim3D::Line {
+                    depth: (a.depth + b.depth) * 0.5,
+                    a: a.pos,
+                    b: b.pos,
+                    stroke: Stroke::new(2.4, palette().warn),
+                    dashed: true,
+                });
+            }
+        }
+
+        // Bandejas portacables.
+        for tray in &scene.trays {
+            if let Some(quads) = prism_quads(
+                tray.a,
+                tray.b,
+                tray.width_m,
+                tray.elevation_m - tray.thickness_m * 0.5,
+                tray.elevation_m + tray.thickness_m * 0.5,
+            ) {
+                push_prism(
+                    &mut prims,
+                    &quads,
+                    with_alpha(palette().muted, 120),
+                    Stroke::new(1.0, with_alpha(palette().text, 150)),
+                );
+            }
+        }
+
+        // Paredes y tabiques.
+        for wall in &scene.walls {
+            if let Some(quads) = prism_quads(wall.a, wall.b, wall.thickness_m, 0.0, wall.height_m) {
+                let fill = match wall.kind {
+                    WallKind3D::Wall => with_alpha(palette().border, 225),
+                    WallKind3D::Partition => with_alpha(palette().muted, 195),
+                };
+                push_prism(
+                    &mut prims,
+                    &quads,
+                    fill,
+                    Stroke::new(1.0, with_alpha(palette().text, 120)),
+                );
+            }
+        }
+
+        // Puertas: hueco libre hasta la altura de paso y dintel encima.
+        for door in &scene.doors {
+            if door.wall_height_m > door.opening_height_m + 0.02 {
+                if let Some(quads) = prism_quads(
+                    door.a,
+                    door.b,
+                    door.thickness_m,
+                    door.opening_height_m,
+                    door.wall_height_m,
+                ) {
+                    push_prism(
+                        &mut prims,
+                        &quads,
+                        with_alpha(palette().border, 220),
+                        Stroke::new(1.0, with_alpha(palette().text, 120)),
+                    );
+                }
+            }
+            // Marco inferior del hueco de paso.
+            if let (Some(a), Some(b)) = (
+                project(Vec3::new(door.a.x, door.a.y, 0.03)),
+                project(Vec3::new(door.b.x, door.b.y, 0.03)),
+            ) {
+                prims.push(Prim3D::Line {
+                    depth: (a.depth + b.depth) * 0.5,
+                    a: a.pos,
+                    b: b.pos,
+                    stroke: Stroke::new(2.0, palette().running),
+                    dashed: false,
+                });
+            }
+        }
+
+        // Equipos como volúmenes con color de estado y borde de selección.
+        for eq in &scene.equipment {
+            let node = lab.logical.nodes.iter().find(|n| n.id == eq.id);
+            let accent = node
+                .map(|n| NodeVisual::from_node(n).resolved_color(n.kind))
+                .unwrap_or_else(|| palette().border);
+            let selected = self.selected_node.as_deref() == Some(eq.id.as_str());
+            let base = blend(palette().topology_node_fill, accent, 0.35);
+            let status_color = match eq.status {
+                LinkState::Ok => palette().running,
+                LinkState::Degraded => palette().warn,
+                LinkState::Down => palette().err,
+            };
+            let stroke = if selected {
+                Stroke::new(2.6, palette().warn)
+            } else {
+                Stroke::new(1.4, status_color)
+            };
+            let quads = box_quads(eq.min, eq.max);
+            push_prism(&mut prims, &quads, with_alpha(base, 232), stroke);
+        }
+
+        // Cables con subidas verticales, color por medio y estado del enlace.
+        for cable in &scene.cables {
+            let selected = self.selected_cable.as_deref() == Some(cable.id.as_str());
+            let medium_color = self.cable_color(cable.medium);
+            let color = match cable.state {
+                LinkState::Ok => medium_color,
+                LinkState::Degraded => blend(medium_color, palette().warn, 0.45),
+                LinkState::Down => palette().err,
+            };
+            let dashed = cable.state == LinkState::Down;
+            for seg in cable.points.windows(2) {
+                let (Some(a), Some(b)) = (project(seg[0]), project(seg[1])) else {
+                    continue;
+                };
+                let depth = (a.depth + b.depth) * 0.5;
+                if selected {
+                    prims.push(Prim3D::Line {
+                        depth: depth - 0.001,
+                        a: a.pos,
+                        b: b.pos,
+                        stroke: Stroke::new(4.6, with_alpha(palette().warn, 150)),
+                        dashed: false,
+                    });
+                }
+                prims.push(Prim3D::Line {
+                    depth,
+                    a: a.pos,
+                    b: b.pos,
+                    stroke: Stroke::new(if selected { 2.6 } else { 2.1 }, color),
+                    dashed,
+                });
+            }
+        }
+
+        prims.sort_by(|a, b| {
+            let da = match a {
+                Prim3D::Face { depth, .. } | Prim3D::Line { depth, .. } => *depth,
+            };
+            let db = match b {
+                Prim3D::Face { depth, .. } | Prim3D::Line { depth, .. } => *depth,
+            };
+            db.total_cmp(&da)
+        });
+        for prim in prims {
+            match prim {
+                Prim3D::Face {
+                    pts, fill, stroke, ..
+                } => {
+                    if pts.len() >= 3 {
+                        painter.add(egui::Shape::convex_polygon(pts, fill, stroke));
+                    }
+                }
+                Prim3D::Line {
+                    a,
+                    b,
+                    stroke,
+                    dashed,
+                    ..
+                } => {
+                    if dashed {
+                        draw_dashed_polyline(&painter, &[a, b], stroke, 7.0, 5.0);
+                    } else {
+                        painter.line_segment([a, b], stroke);
+                    }
+                }
+            }
+        }
+
+        // Etiquetas de equipos con su estado y de zonas EMI.
+        for eq in &scene.equipment {
+            let top_center = Vec3::new(
+                (eq.min.x + eq.max.x) * 0.5,
+                (eq.min.y + eq.max.y) * 0.5,
+                eq.max.z,
+            );
+            if let Some(p) = project(top_center) {
+                let node = lab.logical.nodes.iter().find(|n| n.id == eq.id);
+                let (glyph, name) = match node {
+                    Some(n) => (NodeVisual::from_node(n).glyph(n.kind), n.name.clone()),
+                    None => ("", eq.label.clone()),
+                };
+                let selected = self.selected_node.as_deref() == Some(eq.id.as_str());
+                let color = if selected {
+                    palette().warn
+                } else {
+                    palette().topology_node_text
+                };
+                painter.text(
+                    p.pos - Vec2::new(0.0, 3.0),
+                    egui::Align2::CENTER_BOTTOM,
+                    format!("{glyph} {name}"),
+                    FontId::proportional(11.0),
+                    color,
+                );
+                let status_color = match eq.status {
+                    LinkState::Ok => palette().running,
+                    LinkState::Degraded => palette().warn,
+                    LinkState::Down => palette().err,
+                };
+                painter.text(
+                    p.pos + Vec2::new(0.0, 3.0),
+                    egui::Align2::CENTER_TOP,
+                    eq.status.label(),
+                    FontId::proportional(9.5),
+                    status_color,
+                );
+            }
+        }
+        for zone in &scene.emi_zones {
+            let label_pos = Vec3::new(zone.center.x, zone.center.y, zone.height_m + 0.25);
+            if let Some(p) = project(label_pos) {
+                if !zone.label.trim().is_empty() {
+                    painter.text(
+                        p.pos,
+                        egui::Align2::CENTER_CENTER,
+                        &zone.label,
+                        FontId::proportional(10.0),
+                        palette().warn,
+                    );
+                }
+            }
+        }
+
+        if lab.logical.nodes.is_empty() {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Sin equipos: vuelve a 2D para añadir y colocar equipos en el plano.",
+                FontId::proportional(14.0),
+                palette().empty_text,
+            );
+        }
+    }
+
     /// Ficha del cable seleccionado en el inspector: medio, longitud, ficha
     /// técnica, alertas y acceso al editor de ruta y al catálogo comparativo.
     pub(in crate::native) fn realistic_cable_inspector(
@@ -1135,10 +1789,48 @@ impl NativeApp {
                 self.cable_info = Some(install.medium);
             }
         });
+        let eval = evaluate_link(&lab.logical, cable);
+        let state_color = match eval.state {
+            LinkState::Ok => palette().running,
+            LinkState::Degraded => palette().warn,
+            LinkState::Down => palette().err,
+        };
         ui.label(
             egui::RichText::new(format!(
                 "Simulación en netns: {}",
-                simulation_summary(&install)
+                simulation_summary_for_eval(&eval)
+            ))
+            .small()
+            .color(state_color),
+        );
+        let observed: Vec<&LinkSimulation> = lab
+            .simulations
+            .iter()
+            .filter(|sim| sim.cable_id == cable.id)
+            .collect();
+        for sim in observed {
+            let detail = if sim.observed {
+                format!("netem observado en {}: {}", sim.iface, sim.qdisc)
+            } else {
+                format!("sin qdisc netem observado en {}", sim.iface)
+            };
+            ui.label(egui::RichText::new(detail).small().color(palette().muted));
+            if let Some(err) = &sim.error {
+                ui.label(
+                    egui::RichText::new(format!("Error de tc en {}: {err}", sim.iface))
+                        .small()
+                        .color(palette().err),
+                );
+            }
+        }
+        let cable_cost = length.unwrap_or(0.0)
+            * (1.0 + plan.cable_waste_percent / 100.0)
+            * spec.cost_per_meter_eur
+            + 2.0 * spec.connector_cost_eur;
+        ui.label(
+            egui::RichText::new(format!(
+                "Coste estimado del cable: {} · detalle en la pestaña «Presupuesto»",
+                format_eur(cable_cost)
             ))
             .small()
             .color(palette().muted),
@@ -1235,10 +1927,12 @@ impl NativeApp {
         });
     }
 
-    /// Panel del cajón inferior con el presupuesto (BOM) y acciones de
-    /// exportación a la biblioteca de recursos.
-    pub(in crate::native) fn realistic_budget_panel(&mut self, ui: &mut egui::Ui) {
+    /// Vista de documento «Presupuesto» para laboratorios realistas: desglose
+    /// completo, desperdicio/margen configurables, edición rápida de costos y
+    /// exportación CSV/JSON a la biblioteca de recursos.
+    pub(in crate::native) fn view_realistic_budget(&mut self, ui: &mut egui::Ui) {
         let Some(lab) = self.lab_state.clone() else {
+            ui.label(egui::RichText::new("Cargando laboratorio…").color(palette().muted));
             return;
         };
         if lab.lab_type != LabType::Realistic {
@@ -1248,48 +1942,148 @@ impl NativeApp {
             );
             return;
         }
-        let bom = calculate_bom(&lab.logical);
-        let alerts = validate_realistic(&lab.logical);
-        ui.horizontal(|ui| {
-            ui.heading("Presupuesto estimado");
+        let mut plan = lab.logical.realistic.clone();
+        let mut changed = false;
+        let mut commit = false;
+        let mut open_export: Option<&'static str> = None;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Presupuesto del laboratorio");
             ui.separator();
-            ui.strong(format!("Total: {}", format_eur(bom.total_eur)));
-            ui.label(
-                egui::RichText::new(format!(
-                    "{} cable(s) · {} conector(es) · {} equipo(s)",
-                    bom.cable_count,
-                    bom.connector_count,
-                    bom.equipment.len()
-                ))
-                .small()
-                .color(palette().muted),
-            );
+            let csv = ui.button("Exportar CSV…");
+            if csv.clicked() {
+                open_export = Some("csv");
+            }
+            let json = ui.button("Exportar JSON…");
+            if json.clicked() {
+                open_export = Some("json");
+            }
+            let alerts = validate_realistic(&lab.logical);
             if !alerts.is_empty() {
+                ui.separator();
                 ui.label(
                     egui::RichText::new(format!("{} alerta(s) de validación", alerts.len()))
                         .small()
                         .color(palette().warn),
                 );
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Exportar presupuesto…").clicked() {
-                    let lab_id = self.current_lab.clone().unwrap_or_default();
-                    let safe_id: String = lab_id
-                        .chars()
-                        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                        .collect();
-                    self.budget_export = Some(BudgetExportDialog {
-                        path: format!("presupuestos/presupuesto-{safe_id}.csv"),
-                        format: "csv".into(),
-                        overwrite: false,
-                    });
-                }
-            });
         });
+        if let Some(format) = open_export {
+            let lab_id = self.current_lab.clone().unwrap_or_default();
+            let safe_id: String = lab_id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            self.budget_export = Some(BudgetExportDialog {
+                path: format!("presupuestos/presupuesto-{safe_id}.{format}"),
+                format: format.into(),
+                overwrite: false,
+            });
+        }
         ui.separator();
+
         egui::ScrollArea::vertical()
-            .id_salt("realistic-budget-scroll")
+            .id_salt("realistic-budget-view-scroll")
             .show(ui, |ui| {
+                ui.strong("Parámetros económicos y desperdicio");
+                ui.add_space(SPACE_XS);
+                egui::Grid::new("realistic-budget-params")
+                    .striped(true)
+                    .num_columns(4)
+                    .spacing([18.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Desperdicio de cable (%)");
+                        let r = ui.add(
+                            egui::DragValue::new(&mut plan.cable_waste_percent)
+                                .speed(0.5)
+                                .range(0.0..=100.0)
+                                .suffix(" %"),
+                        );
+                        if r.changed() {
+                            changed = true;
+                            commit |= r.lost_focus() || r.drag_stopped();
+                        }
+                        ui.label("Margen comercial (%)");
+                        let r = ui.add(
+                            egui::DragValue::new(&mut plan.margin_percent)
+                                .speed(0.5)
+                                .range(0.0..=100.0)
+                                .suffix(" %"),
+                        );
+                        if r.changed() {
+                            changed = true;
+                            commit |= r.lost_focus() || r.drag_stopped();
+                        }
+                        ui.end_row();
+
+                        ui.label("Horas de mano de obra");
+                        let r = ui.add(
+                            egui::DragValue::new(&mut plan.labor_hours)
+                                .speed(0.25)
+                                .range(0.0..=1_000_000.0)
+                                .suffix(" h"),
+                        );
+                        if r.changed() {
+                            changed = true;
+                            commit |= r.lost_focus() || r.drag_stopped();
+                        }
+                        ui.label("Precio por hora (€)");
+                        let r = ui.add(
+                            egui::DragValue::new(&mut plan.labor_rate_eur)
+                                .speed(0.5)
+                                .range(0.0..=1_000_000.0)
+                                .suffix(" €/h"),
+                        );
+                        if r.changed() {
+                            changed = true;
+                            commit |= r.lost_focus() || r.drag_stopped();
+                        }
+                        ui.end_row();
+
+                        ui.label("Descuento comercial (%)");
+                        let r = ui.add(
+                            egui::DragValue::new(&mut plan.discount_percent)
+                                .speed(0.5)
+                                .range(0.0..=100.0)
+                                .suffix(" %"),
+                        );
+                        if r.changed() {
+                            changed = true;
+                            commit |= r.lost_focus() || r.drag_stopped();
+                        }
+                        ui.label("Impuesto (%)");
+                        let r = ui.add(
+                            egui::DragValue::new(&mut plan.tax_percent)
+                                .speed(0.5)
+                                .range(0.0..=100.0)
+                                .suffix(" %"),
+                        );
+                        if r.changed() {
+                            changed = true;
+                            commit |= r.lost_focus() || r.drag_stopped();
+                        }
+                        ui.end_row();
+                    });
+
+                if changed {
+                    if let Some(state) = &mut self.lab_state {
+                        state.logical.realistic = plan.clone();
+                    }
+                }
+                let mut logical_for_bom = lab.logical.clone();
+                logical_for_bom.realistic = plan.clone();
+                let bom = calculate_bom(&logical_for_bom);
+
+                ui.add_space(SPACE_SM);
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(format!("Materiales: {}", format_eur(bom.materials_total_eur)));
+                    ui.separator();
+                    ui.strong(format!("Mano de obra: {}", format_eur(bom.labor_cost_eur)));
+                    ui.separator();
+                    ui.strong(format!("TOTAL: {}", format_eur(bom.total_eur)));
+                });
+                ui.add_space(SPACE_SM);
+                ui.strong("Desglose de cables y conectores");
                 if bom.lines.is_empty() {
                     ui.label(
                         egui::RichText::new(
@@ -1300,12 +2094,14 @@ impl NativeApp {
                 } else {
                     egui::Grid::new("realistic-bom-lines")
                         .striped(true)
-                        .num_columns(7)
+                        .num_columns(8)
+                        .spacing([14.0, 4.0])
                         .show(ui, |ui| {
                             ui.strong("Medio");
                             ui.strong("Metros");
                             ui.strong("Cables");
                             ui.strong("Conectores");
+                            ui.strong("Metros con desperdicio");
                             ui.strong("Coste cable");
                             ui.strong("Coste conectores");
                             ui.strong("Total");
@@ -1315,6 +2111,7 @@ impl NativeApp {
                                 ui.label(format_meters(line.meters));
                                 ui.label(line.cable_count.to_string());
                                 ui.label(line.connector_count.to_string());
+                                ui.label(format_meters(line.billed_meters));
                                 ui.label(format_eur(line.cable_cost_eur));
                                 ui.label(format_eur(line.connector_cost_eur));
                                 ui.strong(format_eur(line.total_eur));
@@ -1322,53 +2119,122 @@ impl NativeApp {
                             }
                         });
                 }
+
+                ui.add_space(SPACE_SM);
+                ui.strong("Equipos (edición rápida del coste unitario)");
+                if bom.equipment.is_empty() {
+                    ui.label(egui::RichText::new("Sin equipos.").color(palette().muted));
+                } else {
+                    egui::Grid::new("realistic-bom-equipment")
+                        .striped(true)
+                        .num_columns(3)
+                        .spacing([18.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.strong("Equipo");
+                            ui.strong("Coste unitario");
+                            ui.strong("Total");
+                            ui.end_row();
+                            for item in &bom.equipment {
+                                let cost = plan
+                                    .equipment_costs
+                                    .entry(item.node_id.clone())
+                                    .or_insert(0.0);
+                                ui.label(&item.name);
+                                let r = ui.add(
+                                    egui::DragValue::new(cost)
+                                        .speed(1.0)
+                                        .range(0.0..=10_000_000.0)
+                                        .suffix(" €"),
+                                );
+                                if r.changed() {
+                                    changed = true;
+                                    commit |= r.lost_focus() || r.drag_stopped();
+                                }
+                                ui.label(format_eur(*cost));
+                                ui.end_row();
+                            }
+                        });
+                }
+
+                ui.add_space(SPACE_SM);
+                ui.strong("Resumen económico");
+                egui::Grid::new("realistic-bom-summary")
+                    .striped(true)
+                    .num_columns(2)
+                    .spacing([18.0, 4.0])
+                    .show(ui, |ui| {
+                        let rows = [
+                            ("Cables", format_eur(bom.cable_total_eur)),
+                            ("Conectores", format_eur(bom.connector_total_eur)),
+                            ("Equipos", format_eur(bom.equipment_total_eur)),
+                            (
+                                "Margen comercial",
+                                format!(
+                                    "{} % → {}",
+                                    number_es(bom.margin_percent),
+                                    format_eur(bom.margin_eur)
+                                ),
+                            ),
+                            (
+                                "Desperdicio de cable",
+                                format!("{} %", number_es(bom.cable_waste_percent)),
+                            ),
+                            ("Materiales", format_eur(bom.materials_total_eur)),
+                            (
+                                "Descuento",
+                                format!(
+                                    "{} % → -{}",
+                                    number_es(bom.discount_percent),
+                                    format_eur(bom.discount_eur)
+                                ),
+                            ),
+                            (
+                                "Mano de obra",
+                                format!(
+                                    "{} h × {}/h → {}",
+                                    number_es(bom.labor_hours),
+                                    format_eur(bom.labor_rate_eur),
+                                    format_eur(bom.labor_cost_eur)
+                                ),
+                            ),
+                            ("Base imponible", format_eur(bom.tax_base_eur)),
+                            (
+                                "Impuesto",
+                                format!(
+                                    "{} % → {}",
+                                    number_es(bom.tax_percent),
+                                    format_eur(bom.tax_eur)
+                                ),
+                            ),
+                        ];
+                        for (label, value) in rows {
+                            ui.label(label);
+                            ui.label(value);
+                            ui.end_row();
+                        }
+                        ui.strong("TOTAL");
+                        ui.strong(format_eur(bom.total_eur));
+                        ui.end_row();
+                    });
                 ui.add_space(SPACE_XS);
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong("Costos y resumen económico");
-                    ui.label(format!(
-                        "Cables: {} · Conectores: {} · Equipos: {} · Materiales: {}",
-                        format_eur(bom.cable_total_eur),
-                        format_eur(bom.connector_total_eur),
-                        format_eur(bom.equipment_total_eur),
-                        format_eur(bom.materials_total_eur)
-                    ));
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(format!(
-                        "Descuento ({} %): -{} · Mano de obra ({} h × {}/h): {}",
-                        number_es(bom.discount_percent),
-                        format_eur(bom.discount_eur),
-                        number_es(bom.labor_hours),
-                        format_eur(bom.labor_rate_eur),
-                        format_eur(bom.labor_cost_eur)
-                    ));
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(format!(
-                        "Base imponible: {} · Impuesto ({} %): {} · TOTAL: {}",
-                        format_eur(bom.tax_base_eur),
-                        number_es(bom.tax_percent),
-                        format_eur(bom.tax_eur),
-                        format_eur(bom.total_eur)
-                    ));
-                });
                 ui.label(
                     egui::RichText::new(
-                        "Costes de equipos, mano de obra, descuento e impuesto ajustables en «Editar plano…»",
+                        "Los cambios se guardan automáticamente al confirmar o soltar el control. \
+                         Los costes por metro y conector de cada medio se definen en el catálogo/editor del plano.",
                     )
                     .small()
                     .color(palette().muted),
                 );
-                if bom.equipment.is_empty() {
-                    ui.label(egui::RichText::new("Sin equipos.").color(palette().muted));
-                } else {
-                    ui.horizontal_wrapped(|ui| {
-                        for item in &bom.equipment {
-                            ui.label(format!("{}: {}", item.name, format_eur(item.cost_eur)));
-                        }
-                    });
-                }
             });
+
+        if changed {
+            if let Some(state) = &mut self.lab_state {
+                state.logical.realistic = plan.clone();
+            }
+            if commit {
+                self.save_realistic_plan_edit(plan, "Editar presupuesto");
+            }
+        }
     }
 }
 

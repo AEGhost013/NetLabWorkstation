@@ -5,7 +5,7 @@
 //! ni archivos.
 
 use crate::protocol::{
-    CableInstall, CableMedium, ConnectorKind, CustomCableSpec, EmiResistance, PlanPoint,
+    CableInstall, CableMedium, ConnectorKind, CustomCableSpec, EmiResistance, LinkState, PlanPoint,
     PlanWallKind, RealisticPlan,
 };
 
@@ -262,6 +262,160 @@ pub fn connector_max_speed_mbps(kind: ConnectorKind) -> u64 {
     }
 }
 
+/// Perfil físico por defecto de un tipo de equipo para el visor 3D y el plano.
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct EquipmentProfile {
+    /// Clave interna del subtipo.
+    pub key: &'static str,
+    /// Etiqueta legible en español.
+    pub label: &'static str,
+    /// Ancho de la huella en metros (eje X del plano).
+    pub width_m: f64,
+    /// Fondo de la huella en metros (eje Y del plano).
+    pub depth_m: f64,
+    /// Altura del volumen en metros.
+    pub height_m: f64,
+    /// Conector por defecto de sus puertos (si el perfil lo fija).
+    pub default_connector: Option<ConnectorKind>,
+    /// Unidades de rack orientativas (si aplica).
+    pub rack_units: Option<u8>,
+}
+
+/// Catálogo de perfiles de equipo con huella, altura y conector por defecto.
+pub const EQUIPMENT_PROFILES: [EquipmentProfile; 8] = [
+    EquipmentProfile {
+        key: "pc",
+        label: "PC de escritorio",
+        width_m: 0.20,
+        depth_m: 0.45,
+        height_m: 0.45,
+        default_connector: Some(ConnectorKind::Rj45),
+        rack_units: None,
+    },
+    EquipmentProfile {
+        key: "server",
+        label: "Servidor de torre",
+        width_m: 0.22,
+        depth_m: 0.50,
+        height_m: 0.48,
+        default_connector: Some(ConnectorKind::Rj45),
+        rack_units: None,
+    },
+    EquipmentProfile {
+        key: "cloud",
+        label: "Servidor cloud",
+        width_m: 0.44,
+        depth_m: 0.50,
+        height_m: 0.09,
+        default_connector: Some(ConnectorKind::Rj45),
+        rack_units: Some(2),
+    },
+    EquipmentProfile {
+        key: "alpine",
+        label: "Servidor Alpine",
+        width_m: 0.44,
+        depth_m: 0.40,
+        height_m: 0.09,
+        default_connector: Some(ConnectorKind::Rj45),
+        rack_units: Some(2),
+    },
+    EquipmentProfile {
+        key: "switch",
+        label: "Switch",
+        width_m: 0.44,
+        depth_m: 0.25,
+        height_m: 0.044,
+        default_connector: None,
+        rack_units: Some(1),
+    },
+    EquipmentProfile {
+        key: "router",
+        label: "Router",
+        width_m: 0.44,
+        depth_m: 0.30,
+        height_m: 0.044,
+        default_connector: None,
+        rack_units: Some(1),
+    },
+    EquipmentProfile {
+        key: "firewall",
+        label: "Firewall",
+        width_m: 0.44,
+        depth_m: 0.30,
+        height_m: 0.044,
+        default_connector: Some(ConnectorKind::Rj45),
+        rack_units: Some(1),
+    },
+    EquipmentProfile {
+        key: "ap",
+        label: "Punto de acceso",
+        width_m: 0.20,
+        depth_m: 0.20,
+        height_m: 0.04,
+        default_connector: Some(ConnectorKind::Rj45),
+        rack_units: None,
+    },
+];
+
+/// Devuelve el perfil físico correspondiente a un subtipo (con alias habituales).
+pub fn equipment_profile(subtype: &str) -> &'static EquipmentProfile {
+    let key = subtype.trim().to_ascii_lowercase();
+    let normalized = match key.as_str() {
+        "bridge" | "switch_vm" | "netns" => "switch",
+        "router_vm" => "router",
+        "wap" | "access_point" => "ap",
+        _ => key.as_str(),
+    };
+    EQUIPMENT_PROFILES
+        .iter()
+        .find(|profile| profile.key == normalized)
+        .unwrap_or(&EQUIPMENT_PROFILES[0])
+}
+
+/// Conector por defecto que un perfil aplica a los puertos nuevos de un nodo.
+///
+/// Los switches/routers multi-medio devuelven `None` para conservar puertos
+/// sin declarar (compatibilidad con planos y exportaciones anteriores).
+pub fn default_connector_for_node(
+    kind: crate::protocol::NodeKind,
+    subtype: &str,
+) -> Option<ConnectorKind> {
+    use crate::protocol::NodeKind;
+    match kind {
+        NodeKind::Equipment => {
+            let key = subtype.trim().to_ascii_lowercase();
+            let profile = equipment_profile(if key.is_empty() { "pc" } else { &key });
+            profile.default_connector
+        }
+        NodeKind::Switch | NodeKind::Router => None,
+        NodeKind::Internet => None,
+    }
+}
+
+/// Huella y altura efectivas de un nodo en el plano: personalizadas si existen
+/// o las del perfil de su subtipo.
+#[allow(dead_code)] // lo consume el visor 3D nativo (bloque B)
+pub fn effective_equipment_size(
+    plan: &RealisticPlan,
+    node: &crate::protocol::LogicalNode,
+) -> crate::protocol::EquipmentSize {
+    if let Some(size) = plan.equipment_sizes.get(&node.id) {
+        return *size;
+    }
+    let profile = equipment_profile(if node.kind == crate::protocol::NodeKind::Switch {
+        "switch"
+    } else if node.kind == crate::protocol::NodeKind::Router {
+        "router"
+    } else {
+        &node.subtype
+    });
+    crate::protocol::EquipmentSize {
+        width_m: profile.width_m,
+        depth_m: profile.depth_m,
+        height_m: profile.height_m,
+    }
+}
+
 /// Ficha efectiva de una instalación concreta (catálogo o personalizada).
 #[derive(Debug, Clone)]
 pub struct EffectiveCableSpec {
@@ -411,7 +565,10 @@ pub struct BomLine {
     pub medium: CableMedium,
     pub label: String,
     pub cable_count: usize,
+    /// Metros físicos instalados en el plano.
     pub meters: f64,
+    /// Metros presupuestados con el desperdicio configurado.
+    pub billed_meters: f64,
     pub connector_count: usize,
     pub cable_cost_eur: f64,
     pub connector_cost_eur: f64,
@@ -436,7 +593,12 @@ pub struct Bom {
     pub cable_total_eur: f64,
     pub connector_total_eur: f64,
     pub equipment_total_eur: f64,
-    /// Suma de cables, conectores y equipos antes de descuento y mano de obra.
+    /// Desperdicio de cable aplicado al presupuesto (0–100 %).
+    pub cable_waste_percent: f64,
+    /// Margen comercial aplicado sobre los materiales (0–100 %).
+    pub margin_percent: f64,
+    pub margin_eur: f64,
+    /// Suma de cables, conectores, equipos y margen antes de descuento y mano de obra.
     pub materials_total_eur: f64,
     pub labor_hours: f64,
     pub labor_rate_eur: f64,
@@ -502,6 +664,18 @@ pub fn validate_plan(plan: &RealisticPlan) -> Result<(), String> {
                 wall.label
             ));
         }
+        if !finite(wall.thickness_m) || !(0.0..=5.0).contains(&wall.thickness_m) {
+            return Err(format!(
+                "el grosor de la pared «{}» debe estar entre 0 y 5 metros",
+                wall.label
+            ));
+        }
+        if !finite(wall.height_m) || !(0.01..=100.0).contains(&wall.height_m) {
+            return Err(format!(
+                "la altura de la pared «{}» debe estar entre 0,01 y 100 metros",
+                wall.label
+            ));
+        }
     }
     if plan.interference.len() > 64 {
         return Err("el plano admite como máximo 64 zonas de interferencia".into());
@@ -557,6 +731,25 @@ pub fn validate_plan(plan: &RealisticPlan) -> Result<(), String> {
             validate_custom_cable(cable, custom)?;
         }
     }
+    if plan.equipment_sizes.len() > 512 {
+        return Err("el plano admite como máximo 512 dimensiones de equipo".into());
+    }
+    for (node, size) in &plan.equipment_sizes {
+        if node.is_empty() || node.len() > 128 {
+            return Err("id de equipo inválido en las dimensiones".into());
+        }
+        if !finite(size.width_m)
+            || !finite(size.depth_m)
+            || !finite(size.height_m)
+            || !(0.05..=20.0).contains(&size.width_m)
+            || !(0.05..=20.0).contains(&size.depth_m)
+            || !(0.05..=5.0).contains(&size.height_m)
+        {
+            return Err(format!(
+                "dimensiones inválidas para el equipo «{node}» (ancho/fondo 0,05–20 m, altura 0,05–5 m)"
+            ));
+        }
+    }
     if plan.equipment_costs.len() > 512 {
         return Err("el plano admite como máximo 512 costos de equipo".into());
     }
@@ -581,6 +774,12 @@ pub fn validate_plan(plan: &RealisticPlan) -> Result<(), String> {
     }
     if !finite(plan.tax_percent) || !(0.0..=100.0).contains(&plan.tax_percent) {
         return Err("el impuesto debe estar entre 0 y 100 %".into());
+    }
+    if !finite(plan.cable_waste_percent) || !(0.0..=100.0).contains(&plan.cable_waste_percent) {
+        return Err("el desperdicio de cable debe estar entre 0 y 100 %".into());
+    }
+    if !finite(plan.margin_percent) || !(0.0..=100.0).contains(&plan.margin_percent) {
+        return Err("el margen comercial debe estar entre 0 y 100 %".into());
     }
     Ok(())
 }
@@ -1036,6 +1235,199 @@ pub fn validate_realistic(logical: &crate::protocol::LogicalConfig) -> Vec<Cable
     alerts
 }
 
+/// Evaluación física de un enlace del laboratorio realista.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LinkEvaluation {
+    pub cable_id: String,
+    pub state: LinkState,
+    pub length_m: Option<f64>,
+    pub bandwidth_kbit: u64,
+    /// Retardo base del medio más el retardo por longitud del cable.
+    pub delay_ms: f64,
+    /// Jitter añadido por interferencias o líneas eléctricas.
+    pub jitter_ms: f64,
+    /// Pérdida base más penalizaciones; 100 % cuando el enlace está caído.
+    pub loss_percent: f64,
+    pub blocking_errors: Vec<String>,
+    pub degradations: Vec<String>,
+}
+
+/// Estima el retardo adicional de propagación/relación longitud-retardo.
+pub const LINK_DELAY_MS_PER_M: f64 = 0.005;
+
+/// Evalúa todos los enlaces del laboratorio con una sola pasada de alertas.
+pub fn evaluate_links(logical: &crate::protocol::LogicalConfig) -> Vec<LinkEvaluation> {
+    let alerts = validate_realistic(logical);
+    logical
+        .cables
+        .iter()
+        .map(|cable| {
+            let mine: Vec<&CableAlert> = alerts
+                .iter()
+                .filter(|alert| alert.cable_id == cable.id)
+                .collect();
+            evaluate_link_with_alerts(logical, cable, &mine)
+        })
+        .collect()
+}
+
+/// Evalúa el estado físico (`Ok`/`Degraded`/`Down`) de un cable concreto.
+pub fn evaluate_link(
+    logical: &crate::protocol::LogicalConfig,
+    cable: &crate::protocol::LogicalCable,
+) -> LinkEvaluation {
+    let alerts = validate_realistic(logical);
+    let mine: Vec<&CableAlert> = alerts
+        .iter()
+        .filter(|alert| alert.cable_id == cable.id)
+        .collect();
+    evaluate_link_with_alerts(logical, cable, &mine)
+}
+
+fn evaluate_link_with_alerts(
+    logical: &crate::protocol::LogicalConfig,
+    cable: &crate::protocol::LogicalCable,
+    alerts: &[&CableAlert],
+) -> LinkEvaluation {
+    let plan = &logical.realistic;
+    let install = plan.cables.get(&cable.id).cloned().unwrap_or_default();
+    let spec = effective_spec(&install);
+    let mut blocking_errors = Vec::new();
+    let mut degradations = Vec::new();
+    for alert in alerts {
+        match alert.severity {
+            AlertSeverity::Error => blocking_errors.push(alert.message.clone()),
+            AlertSeverity::Warning => {
+                if alert.kind != AlertKind::MissingPosition {
+                    degradations.push(alert.message.clone());
+                }
+            }
+        }
+    }
+    let route = cable_route(plan, cable, &install);
+    if route.is_none() && blocking_errors.is_empty() {
+        blocking_errors.push("Falta la posición de un extremo; no hay ruta física.".into());
+    }
+    if !blocking_errors.is_empty() || route.is_none() {
+        return LinkEvaluation {
+            cable_id: cable.id.clone(),
+            state: LinkState::Down,
+            length_m: route.as_ref().map(|r| route_length_m(r, install.slack_m)),
+            bandwidth_kbit: spec.bandwidth_kbit,
+            delay_ms: 0.0,
+            jitter_ms: 0.0,
+            loss_percent: 100.0,
+            blocking_errors,
+            degradations,
+        };
+    }
+    let route = route.unwrap_or_default();
+    let length_m = route_length_m(&route, install.slack_m);
+    let mut delay_ms = spec.delay_ms + length_m * LINK_DELAY_MS_PER_M;
+    let mut loss_percent = spec.loss_percent;
+    let mut jitter_ms = 0.0;
+    let emi_count = alerts
+        .iter()
+        .filter(|alert| alert.kind == AlertKind::NearInterference)
+        .count();
+    let power_count = alerts
+        .iter()
+        .filter(|alert| alert.kind == AlertKind::NearPowerLine)
+        .count();
+    if emi_count > 0 {
+        let (loss, jitter) = match spec.emi_resistance {
+            EmiResistance::Low => (2.0, 1.5),
+            EmiResistance::Medium => (0.8, 0.5),
+            EmiResistance::High => (0.0, 0.0),
+        };
+        loss_percent += loss * emi_count as f64;
+        jitter_ms += jitter * emi_count as f64;
+        delay_ms *= 1.0 + 0.05 * emi_count as f64;
+    }
+    if power_count > 0 {
+        let (loss, jitter) = match spec.emi_resistance {
+            EmiResistance::Low => (1.5, 1.0),
+            EmiResistance::Medium => (0.5, 0.3),
+            EmiResistance::High => (0.0, 0.0),
+        };
+        loss_percent += loss * power_count as f64;
+        jitter_ms += jitter * power_count as f64;
+    }
+    loss_percent = loss_percent.min(99.0);
+    let degraded = loss_percent > spec.loss_percent + 1e-9 || jitter_ms > 1e-9;
+    LinkEvaluation {
+        cable_id: cable.id.clone(),
+        state: if degraded {
+            LinkState::Degraded
+        } else {
+            LinkState::Ok
+        },
+        length_m: Some(length_m),
+        bandwidth_kbit: spec.bandwidth_kbit,
+        delay_ms,
+        jitter_ms,
+        loss_percent,
+        blocking_errors,
+        degradations,
+    }
+}
+
+/// Argumentos `tc qdisc replace ... netem` efectivos según la evaluación del
+/// enlace. Un enlace caído aplica pérdida del 100 % (sin tráfico útil).
+pub fn link_shaping_args(eval: &LinkEvaluation) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        "qdisc".into(),
+        "replace".into(),
+        "root".into(),
+        "netem".into(),
+    ];
+    if eval.state == LinkState::Down {
+        args.push("loss".into());
+        args.push("100.00%".into());
+        return args;
+    }
+    if eval.bandwidth_kbit > 0 {
+        args.push("rate".into());
+        args.push(format!("{}kbit", eval.bandwidth_kbit));
+    }
+    if eval.delay_ms > 0.0 {
+        args.push("delay".into());
+        args.push(format!("{:.2}ms", eval.delay_ms));
+        if eval.jitter_ms > 0.0 {
+            args.push(format!("{:.2}ms", eval.jitter_ms));
+        }
+    }
+    if eval.loss_percent > 0.0 {
+        args.push("loss".into());
+        args.push(format!("{:.2}%", eval.loss_percent));
+    }
+    args
+}
+
+/// Resumen legible de la simulación efectiva de un enlace.
+pub fn simulation_summary_for_eval(eval: &LinkEvaluation) -> String {
+    if eval.state == LinkState::Down {
+        format!("{} · sin tráfico (loss 100 %)", eval.state.label())
+    } else if eval.state == LinkState::Degraded {
+        format!(
+            "{} · rate {} kbit/s · delay {:.2} ms (jitter {:.2} ms) · loss {:.2} %",
+            eval.state.label(),
+            eval.bandwidth_kbit,
+            eval.delay_ms,
+            eval.jitter_ms,
+            eval.loss_percent
+        )
+    } else {
+        format!(
+            "{} · rate {} kbit/s · delay {:.2} ms · loss {:.2} %",
+            eval.state.label(),
+            eval.bandwidth_kbit,
+            eval.delay_ms,
+            eval.loss_percent
+        )
+    }
+}
+
 /// Calcula el presupuesto (BOM): metros y conectores por medio, costos de
 /// cables y equipos editables, descuento, mano de obra, impuestos y total.
 pub fn calculate_bom(logical: &crate::protocol::LogicalConfig) -> Bom {
@@ -1053,6 +1445,7 @@ pub fn calculate_bom(logical: &crate::protocol::LogicalConfig) -> Bom {
     let mut connector_count = 0usize;
     let mut cable_total_eur = 0.0;
     let mut connector_total_eur = 0.0;
+    let waste_multiplier = 1.0 + plan.cable_waste_percent / 100.0;
     for cable in &logical.cables {
         let install = plan.cables.get(&cable.id).cloned().unwrap_or_default();
         let spec = effective_spec(&install);
@@ -1061,7 +1454,7 @@ pub fn calculate_bom(logical: &crate::protocol::LogicalConfig) -> Bom {
             .unwrap_or(0.0);
         let cables = 1usize;
         let connectors = 2usize;
-        let cable_cost = meters * spec.cost_per_meter_eur;
+        let cable_cost = meters * waste_multiplier * spec.cost_per_meter_eur;
         let connector_cost = connectors as f64 * spec.connector_cost_eur;
         cable_count += cables;
         connector_count += connectors;
@@ -1088,13 +1481,15 @@ pub fn calculate_bom(logical: &crate::protocol::LogicalConfig) -> Bom {
         .into_iter()
         .map(|group| {
             let connectors = group.count * 2;
-            let cable_cost = group.meters * group.cost_m;
+            let billed_meters = group.meters * waste_multiplier;
+            let cable_cost = billed_meters * group.cost_m;
             let connector_cost = connectors as f64 * group.cost_c;
             BomLine {
                 medium: group.medium,
                 label: group.label,
                 cable_count: group.count,
                 meters: group.meters,
+                billed_meters,
                 connector_count: connectors,
                 cable_cost_eur: cable_cost,
                 connector_cost_eur: connector_cost,
@@ -1112,7 +1507,9 @@ pub fn calculate_bom(logical: &crate::protocol::LogicalConfig) -> Bom {
         })
         .collect();
     let equipment_total_eur: f64 = equipment.iter().map(|line| line.cost_eur).sum();
-    let materials_total_eur = cable_total_eur + connector_total_eur + equipment_total_eur;
+    let base_materials_eur = cable_total_eur + connector_total_eur + equipment_total_eur;
+    let margin_eur = base_materials_eur * plan.margin_percent / 100.0;
+    let materials_total_eur = base_materials_eur + margin_eur;
     let discount_eur = materials_total_eur * plan.discount_percent / 100.0;
     let labor_cost_eur = plan.labor_hours * plan.labor_rate_eur;
     let tax_base_eur = (materials_total_eur - discount_eur + labor_cost_eur).max(0.0);
@@ -1125,6 +1522,9 @@ pub fn calculate_bom(logical: &crate::protocol::LogicalConfig) -> Bom {
         cable_total_eur,
         connector_total_eur,
         equipment_total_eur,
+        cable_waste_percent: plan.cable_waste_percent,
+        margin_percent: plan.margin_percent,
+        margin_eur,
         materials_total_eur,
         labor_hours: plan.labor_hours,
         labor_rate_eur: plan.labor_rate_eur,
@@ -1157,25 +1557,27 @@ pub fn budget_csv(lab_name: &str, bom: &Bom) -> String {
     out.push_str(&format!("Laboratorio;{}\n", csv_field(lab_name)));
     out.push_str("Moneda;EUR\n\n");
     out.push_str(
-        "Tipo;Metros;Cables;Conectores;Coste cable (EUR);Coste conectores (EUR);Total (EUR)\n",
+        "Tipo;Metros;Cables;Conectores;Metros con desperdicio;Coste cable (EUR);Coste conectores (EUR);Total (EUR)\n",
     );
     for line in &bom.lines {
         out.push_str(&format!(
-            "{};{};{};{};{};{};{}\n",
+            "{};{};{};{};{};{};{};{}\n",
             csv_field(&line.label),
             number_es(line.meters),
             line.cable_count,
             line.connector_count,
+            number_es(line.billed_meters),
             number_es(line.cable_cost_eur),
             number_es(line.connector_cost_eur),
             number_es(line.total_eur)
         ));
     }
     out.push_str(&format!(
-        "\nTotales cables;{};{};{};{};{};{}\n",
+        "\nTotales cables;{};{};{};{};{};{};{}\n",
         number_es(bom.lines.iter().map(|l| l.meters).sum()),
         bom.cable_count,
         bom.connector_count,
+        number_es(bom.lines.iter().map(|l| l.billed_meters).sum::<f64>()),
         number_es(bom.cable_total_eur),
         number_es(bom.connector_total_eur),
         number_es(bom.cable_total_eur + bom.connector_total_eur)
@@ -1190,12 +1592,16 @@ pub fn budget_csv(lab_name: &str, bom: &Bom) -> String {
         ));
     }
     out.push_str(&format!(
-        "\nTotal cables;{}\nTotal conectores;{}\nTotal equipos;{}\nMateriales;{}\n\
+        "\nTotal cables;{}\nTotal conectores;{}\nTotal equipos;{}\nDesperdicio de cable ({} %);-\n\
+         Margen comercial ({} %);{}\nMateriales;{}\n\
          Descuento ({} %);-{}\nMano de obra ({} h × {} €/h);{}\nBase imponible;{}\n\
          Impuesto ({} %);{}\nTOTAL;{}\n",
         number_es(bom.cable_total_eur),
         number_es(bom.connector_total_eur),
         number_es(bom.equipment_total_eur),
+        number_es(bom.cable_waste_percent),
+        number_es(bom.margin_percent),
+        number_es(bom.margin_eur),
         number_es(bom.materials_total_eur),
         number_es(bom.discount_percent),
         number_es(bom.discount_eur),
@@ -1217,26 +1623,28 @@ pub fn budget_markdown(lab_name: &str, bom: &Bom) -> String {
     out.push_str("Moneda: EUR\n\n");
     out.push_str("## Cables y conectores\n\n");
     out.push_str(
-        "| Medio | Metros | Cables | Conectores | Coste cable | Coste conectores | Total |\n",
+        "| Medio | Metros | Cables | Conectores | Metros con desperdicio | Coste cable | Coste conectores | Total |\n",
     );
-    out.push_str("|---|---:|---:|---:|---:|---:|---:|\n");
+    out.push_str("|---|---:|---:|---:|---:|---:|---:|---:|\n");
     for line in &bom.lines {
         out.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
             line.label,
             number_es(line.meters),
             line.cable_count,
             line.connector_count,
+            number_es(line.billed_meters),
             format_eur(line.cable_cost_eur),
             format_eur(line.connector_cost_eur),
             format_eur(line.total_eur)
         ));
     }
     out.push_str(&format!(
-        "| **Totales** | **{}** | **{}** | **{}** | **{}** | **{}** | **{}** |\n\n",
+        "| **Totales** | **{}** | **{}** | **{}** | **{}** | **{}** | **{}** | **{}** |\n\n",
         number_es(bom.lines.iter().map(|l| l.meters).sum::<f64>()),
         bom.cable_count,
         bom.connector_count,
+        number_es(bom.lines.iter().map(|l| l.billed_meters).sum::<f64>()),
         format_eur(bom.cable_total_eur),
         format_eur(bom.connector_total_eur),
         format_eur(bom.cable_total_eur + bom.connector_total_eur)
@@ -1253,6 +1661,8 @@ pub fn budget_markdown(lab_name: &str, bom: &Bom) -> String {
     out.push_str(&format!(
         "\n**Total equipos:** {}\n\n## Resumen económico\n\n\
          | Concepto | Importe |\n|---|---:|\n\
+         | Desperdicio de cable ({} %) | incluido en cables |\n\
+         | Margen comercial ({} %) | {} |\n\
          | Materiales | {} |\n\
          | Descuento ({} %) | -{} |\n\
          | Mano de obra ({} h × {}/h) | {} |\n\
@@ -1260,6 +1670,9 @@ pub fn budget_markdown(lab_name: &str, bom: &Bom) -> String {
          | Impuesto ({} %) | {} |\n\
          | **TOTAL:** | **{}** |\n",
         format_eur(bom.equipment_total_eur),
+        number_es(bom.cable_waste_percent),
+        number_es(bom.margin_percent),
+        format_eur(bom.margin_eur),
         format_eur(bom.materials_total_eur),
         number_es(bom.discount_percent),
         format_eur(bom.discount_eur),
@@ -1289,6 +1702,9 @@ pub fn budget_json(lab_name: &str, bom: &Bom) -> serde_json::Value {
         "cable_total_eur": bom.cable_total_eur,
         "connector_total_eur": bom.connector_total_eur,
         "equipment_total_eur": bom.equipment_total_eur,
+        "cable_waste_percent": bom.cable_waste_percent,
+        "margin_percent": bom.margin_percent,
+        "margin_eur": bom.margin_eur,
         "materials_total_eur": bom.materials_total_eur,
         "labor_hours": bom.labor_hours,
         "labor_rate_eur": bom.labor_rate_eur,
@@ -1304,13 +1720,26 @@ pub fn budget_json(lab_name: &str, bom: &Bom) -> serde_json::Value {
 
 /// Calcula puntos de paso automáticos que rodean paredes y tabiques.
 ///
-/// Usa una rejilla adaptada al tamaño de la sala (como máximo ~80×80 celdas)
-/// y busca el camino más corto con giros suaves. Devuelve una lista vacía si
-/// no hay ruta posible o si ambos extremos ya están en la misma celda.
+/// Usa una rejilla adaptada al tamaño de la sala (como máximo ~80×80 celdas),
+/// prefiere atravesar puertas (menor coste), evita zonas EMI y líneas
+/// eléctricas cuando el cobre es sensible y suaviza los codos en fibra.
+/// Devuelve una lista vacía si no hay ruta posible o si ambos extremos ya
+/// están en la misma celda.
 pub fn auto_route_waypoints(
     plan: &RealisticPlan,
     from: PlanPoint,
     to: PlanPoint,
+) -> Vec<PlanPoint> {
+    auto_route_waypoints_for(plan, from, to, Some(CableMedium::UtpCat6))
+}
+
+/// Variante de [`auto_route_waypoints`] que tiene en cuenta el medio del cable
+/// (inmunidad EMI y suavizado de codos para fibra).
+pub fn auto_route_waypoints_for(
+    plan: &RealisticPlan,
+    from: PlanPoint,
+    to: PlanPoint,
+    medium: Option<CableMedium>,
 ) -> Vec<PlanPoint> {
     let walls: Vec<(PlanPoint, PlanPoint)> = plan
         .walls
@@ -1345,6 +1774,64 @@ pub fn auto_route_waypoints(
     if (sc, sr) == (tc, tr) {
         return Vec::new();
     }
+
+    let emi_resistance = medium
+        .map(|m| cable_spec(m).emi_resistance)
+        .unwrap_or(EmiResistance::Medium);
+    let is_fiber = medium.is_some_and(|m| {
+        matches!(
+            m,
+            CableMedium::FiberMultimode | CableMedium::FiberSinglemode
+        )
+    });
+    let doors: Vec<(PlanPoint, PlanPoint)> = plan
+        .walls
+        .iter()
+        .filter(|w| w.kind == PlanWallKind::Door)
+        .map(|w| (w.a, w.b))
+        .collect();
+    let clearances = cell * 0.75;
+    // Factor de coste por recorrer cada celda: puertas baratas, EMI y potencia
+    // caras para medios sensibles, y ligera preferencia por no rozar paredes.
+    let point_factor = |p: PlanPoint| -> f64 {
+        let mut factor = 1.0f64;
+        if doors
+            .iter()
+            .any(|(a, b)| point_segment_distance(p, *a, *b) <= clearances + 0.35)
+        {
+            factor = 0.55;
+        }
+        if emi_resistance != EmiResistance::High {
+            let emi_weight = match emi_resistance {
+                EmiResistance::Low => 4.5,
+                EmiResistance::Medium => 2.5,
+                EmiResistance::High => 0.0,
+            };
+            for zone in &plan.interference {
+                let dist = point_segment_distance(zone.center, p, p);
+                if dist <= zone.radius_m + cell * 0.5 {
+                    factor += emi_weight;
+                }
+            }
+            for wall in &plan.walls {
+                if wall.kind != PlanWallKind::PowerLine {
+                    continue;
+                }
+                if segment_distance(p, p, wall.a, wall.b) <= clearances + 0.2 {
+                    factor += 2.5;
+                }
+            }
+        }
+        if plan
+            .walls
+            .iter()
+            .any(|w| w.kind.blocks_cables() && segment_distance(p, p, w.a, w.b) <= cell * 0.45)
+        {
+            factor += 0.25;
+        }
+        factor
+    };
+
     let idx = |c: usize, r: usize| r * cols + c;
     let total = cols * rows;
     let mut dist = vec![u64::MAX; total];
@@ -1357,7 +1844,9 @@ pub fn auto_route_waypoints(
     let heuristic = |c: usize, r: usize| -> u64 {
         let dx = c.abs_diff(tc) as f64;
         let dy = r.abs_diff(tr) as f64;
-        (dx * dx + dy * dy).sqrt().mul_add(1000.0, 0.0) as u64
+        // Admisible: distancia euclídea en metros por el coste mínimo posible
+        // por metro (0,5 al atravesar una puerta con descuento).
+        ((dx * dx + dy * dy).sqrt() * cell * 1000.0 * 0.5) as u64
     };
     let dirs: [(isize, isize); 8] = [
         (1, 0),
@@ -1390,8 +1879,13 @@ pub fn auto_route_waypoints(
             if blocked(cur_p, np) {
                 continue;
             }
+            let mid = PlanPoint {
+                x: (cur_p.x + np.x) / 2.0,
+                y: (cur_p.y + np.y) / 2.0,
+            };
             let step = (cur_p.x - np.x).hypot(cur_p.y - np.y);
-            let next_cost = cost + (step * 1000.0).round() as u64;
+            let factor = 0.5 * (point_factor(mid) + point_factor(np));
+            let next_cost = cost + (step * 1000.0 * factor).round() as u64;
             let ni = idx(nc, nr);
             if next_cost < dist[ni] {
                 dist[ni] = next_cost;
@@ -1448,14 +1942,46 @@ pub fn auto_route_waypoints(
         }
         simplified.push(p);
     }
-    if simplified.len() <= 2 {
+    let route = if is_fiber {
+        // Chaikin selectivo en los codos para respetar el radio de curvatura
+        // de la fibra sin alejar la ruta del pasillo encontrado.
+        let bend_m = (cable_spec(CableMedium::FiberMultimode).bend_radius_mm / 1000.0).max(0.03);
+        let mut smooth = vec![simplified[0]];
+        for win in simplified.windows(3) {
+            let (prev, cur, next) = (win[0], win[1], win[2]);
+            let d1 = (cur.x - prev.x).hypot(cur.y - prev.y);
+            let d2 = (next.x - cur.x).hypot(next.y - cur.y);
+            let cut = (d1.min(d2) * 0.3).min((bend_m * 6.0).max(0.15));
+            if d1 > 1e-6 && d2 > 1e-6 && cut > 1e-6 {
+                smooth.push(PlanPoint {
+                    x: cur.x + (prev.x - cur.x) / d1 * cut,
+                    y: cur.y + (prev.y - cur.y) / d1 * cut,
+                });
+                smooth.push(PlanPoint {
+                    x: cur.x + (next.x - cur.x) / d2 * cut,
+                    y: cur.y + (next.y - cur.y) / d2 * cut,
+                });
+            } else {
+                smooth.push(cur);
+            }
+        }
+        if let Some(last) = simplified.last() {
+            smooth.push(*last);
+        }
+        smooth
+    } else {
+        simplified
+    };
+    if route.len() <= 2 {
         Vec::new()
     } else {
-        simplified[1..simplified.len() - 1].to_vec()
+        route[1..route.len() - 1].to_vec()
     }
 }
 
-/// Argumentos de `tc qdisc replace ... netem` para simular un cable realista.
+/// Argumentos base de `tc qdisc replace ... netem` para simular un cable
+/// realista sin geometría (compatibilidad y pruebas del catálogo).
+#[allow(dead_code)]
 pub fn simulation_qdisc_args(install: &CableInstall) -> Vec<String> {
     let spec = effective_spec(install);
     let mut args: Vec<String> = vec![
@@ -1773,6 +2299,7 @@ mod tests {
             b: PlanPoint { x: 30.0, y: 0.0 },
             kind: crate::protocol::PlanWallKind::Wall,
             capacity: 0,
+            ..Default::default()
         });
         assert!(validate_plan(&bad)
             .unwrap_err()
@@ -1851,6 +2378,7 @@ mod tests {
             b: PlanPoint { x: 2.0, y: 5.0 },
             kind: crate::protocol::PlanWallKind::Wall,
             capacity: 0,
+            ..Default::default()
         });
         let alerts = validate_realistic(&logical);
         assert!(alerts.iter().any(|a| a.kind == AlertKind::NearInterference));
@@ -1903,6 +2431,316 @@ mod tests {
         assert_eq!(bom.connector_count, 2);
         assert_eq!(bom.cable_count, 1);
         assert_eq!(bom.equipment.len(), 2);
+    }
+
+    #[test]
+    fn bom_aplica_desperdicio_de_cable_y_margen_comercial() {
+        let mut logical = logical_two_nodes(CableMedium::UtpCat6);
+        logical.realistic.cable_waste_percent = 10.0;
+        logical.realistic.margin_percent = 20.0;
+        let bom = calculate_bom(&logical);
+        let spec = cable_spec(CableMedium::UtpCat6);
+        let line = &bom.lines[0];
+        assert!((line.meters - 3.0).abs() < 1e-9);
+        assert!((line.billed_meters - 3.3).abs() < 1e-9);
+        assert!((line.cable_cost_eur - 3.3 * spec.cost_per_meter_eur).abs() < 1e-9);
+        let base = bom.cable_total_eur + bom.connector_total_eur + bom.equipment_total_eur;
+        assert!((bom.margin_eur - base * 0.20).abs() < 1e-9);
+        assert!((bom.materials_total_eur - base * 1.20).abs() < 1e-9);
+        assert!(budget_json("Lab", &bom)["margin_eur"].as_f64().is_some());
+
+        logical.realistic.cable_waste_percent = 101.0;
+        assert!(validate_realistic(&logical).is_empty());
+        assert!(validate_plan(&logical.realistic).is_err());
+        logical.realistic.cable_waste_percent = 0.0;
+        logical.realistic.margin_percent = -1.0;
+        assert!(validate_plan(&logical.realistic).is_err());
+    }
+
+    #[test]
+    fn modelo_retrocompatible_de_paredes_equipos_y_perfiles() {
+        // JSON antiguo sin grosor/altura ni dimensiones de equipo.
+        let wall: crate::protocol::PlanWall = serde_json::from_str(
+            r#"{"id":"w1","label":"Pared","a":{"x":0,"y":0},"b":{"x":3,"y":0},"kind":"wall","capacity":0}"#,
+        )
+        .unwrap();
+        assert!((wall.thickness_m - 0.15).abs() < 1e-9);
+        assert!((wall.height_m - 2.7).abs() < 1e-9);
+        let plan: RealisticPlan =
+            serde_json::from_str(r#"{"room_width_m":10,"room_height_m":8}"#).unwrap();
+        assert!(plan.equipment_sizes.is_empty());
+
+        let mut bad = plan.clone();
+        bad.walls.push(crate::protocol::PlanWall {
+            id: "w1".into(),
+            label: "Pared".into(),
+            a: PlanPoint { x: 0.0, y: 0.0 },
+            b: PlanPoint { x: 3.0, y: 0.0 },
+            kind: PlanWallKind::Wall,
+            capacity: 0,
+            thickness_m: 9.0,
+            ..Default::default()
+        });
+        assert!(validate_plan(&bad).unwrap_err().contains("grosor"));
+        bad.walls[0].thickness_m = 0.15;
+        bad.walls[0].height_m = 0.0;
+        assert!(validate_plan(&bad).unwrap_err().contains("altura"));
+        let mut bad = plan.clone();
+        bad.equipment_sizes.insert(
+            "n1".into(),
+            crate::protocol::EquipmentSize {
+                width_m: 0.0,
+                depth_m: 0.4,
+                height_m: 0.2,
+            },
+        );
+        assert!(validate_plan(&bad).unwrap_err().contains("dimensiones"));
+
+        assert_eq!(equipment_profile("PC").key, "pc");
+        assert_eq!(equipment_profile("bridge").key, "switch");
+        assert_eq!(
+            default_connector_for_node(crate::protocol::NodeKind::Equipment, "pc"),
+            Some(ConnectorKind::Rj45)
+        );
+        assert_eq!(
+            default_connector_for_node(crate::protocol::NodeKind::Switch, "bridge"),
+            None
+        );
+        assert_eq!(
+            equipment_profile("server").default_connector,
+            Some(ConnectorKind::Rj45)
+        );
+        assert!(equipment_profile("switch").rack_units.is_some());
+
+        let logical = logical_two_nodes(CableMedium::UtpCat6);
+        let pc = &logical.nodes[0];
+        let default_size = effective_equipment_size(&logical.realistic, pc);
+        assert!((default_size.width_m - 0.20).abs() < 1e-9);
+        assert!((default_size.height_m - 0.45).abs() < 1e-9);
+        let mut custom = logical.realistic.clone();
+        custom.equipment_sizes.insert(
+            "n1".into(),
+            crate::protocol::EquipmentSize {
+                width_m: 0.8,
+                depth_m: 0.6,
+                height_m: 1.2,
+            },
+        );
+        let overridden = effective_equipment_size(&custom, pc);
+        assert!((overridden.width_m - 0.8).abs() < 1e-9);
+        assert!((overridden.height_m - 1.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ruta_automatica_prefiere_puerta_evita_emi_y_suaviza_fibra() {
+        let mut plan = RealisticPlan {
+            room_width_m: 12.0,
+            room_height_m: 8.0,
+            scale_m_per_cell: 0.25,
+            ..Default::default()
+        };
+        let a = PlanPoint { x: 1.0, y: 4.0 };
+        let b = PlanPoint { x: 11.0, y: 4.0 };
+        plan.interference.push(crate::protocol::InterferenceZone {
+            id: "emi".into(),
+            label: "Motor".into(),
+            center: PlanPoint { x: 6.0, y: 4.0 },
+            radius_m: 1.5,
+        });
+        let utp = auto_route_waypoints_for(&plan, a, b, Some(CableMedium::UtpCat6));
+        let mut route = vec![a];
+        route.extend(utp.iter().copied());
+        route.push(b);
+        assert!(route_interference_zones(&plan, &route).is_empty());
+        assert!(!utp.is_empty());
+        // Fibra inmune: puede atravesar la zona EMI en línea recta.
+        let fiber = auto_route_waypoints_for(&plan, a, b, Some(CableMedium::FiberMultimode));
+        let mut fiber_route = vec![a];
+        fiber_route.extend(fiber.iter().copied());
+        fiber_route.push(b);
+        assert!(!route_interference_zones(&plan, &fiber_route).is_empty());
+
+        // Línea eléctrica en el pasillo directo: el cobre se desvía.
+        let mut power_plan = RealisticPlan {
+            room_width_m: 12.0,
+            room_height_m: 8.0,
+            scale_m_per_cell: 0.25,
+            ..Default::default()
+        };
+        power_plan.walls.push(crate::protocol::PlanWall {
+            id: "p".into(),
+            label: "Potencia".into(),
+            a: PlanPoint { x: 0.0, y: 4.05 },
+            b: PlanPoint { x: 12.0, y: 4.05 },
+            kind: PlanWallKind::PowerLine,
+            capacity: 0,
+            ..Default::default()
+        });
+        let mut power_route = vec![a];
+        power_route.extend(auto_route_waypoints_for(
+            &power_plan,
+            a,
+            b,
+            Some(CableMedium::UtpCat6),
+        ));
+        power_route.push(b);
+        // Los extremos distan 5 cm de la línea, así que se ignoran el primer y
+        // último tramo; el resto de la ruta debe separarse del tendido.
+        let segments: Vec<_> = power_route.windows(2).collect();
+        let interior_near = segments
+            .iter()
+            .skip(1)
+            .take(segments.len().saturating_sub(2))
+            .any(|seg| {
+                segment_distance(seg[0], seg[1], power_plan.walls[0].a, power_plan.walls[0].b)
+                    <= 0.25
+            });
+        assert!(
+            !interior_near,
+            "la ruta de cobre debe separarse de la línea eléctrica"
+        );
+        assert!(
+            power_route.len() >= 4,
+            "la ruta debe rodear la línea eléctrica"
+        );
+
+        // Tabique con puerta: la ruta la atraviesa y la fibra suaviza codos.
+        let mut door_plan = RealisticPlan {
+            room_width_m: 12.0,
+            room_height_m: 8.0,
+            scale_m_per_cell: 0.25,
+            ..Default::default()
+        };
+        door_plan.walls.push(crate::protocol::PlanWall {
+            id: "w1".into(),
+            label: "Tabique norte".into(),
+            a: PlanPoint { x: 6.0, y: 0.0 },
+            b: PlanPoint { x: 6.0, y: 3.0 },
+            kind: PlanWallKind::Wall,
+            capacity: 0,
+            ..Default::default()
+        });
+        door_plan.walls.push(crate::protocol::PlanWall {
+            id: "w2".into(),
+            label: "Tabique sur".into(),
+            a: PlanPoint { x: 6.0, y: 4.0 },
+            b: PlanPoint { x: 6.0, y: 8.0 },
+            kind: PlanWallKind::Wall,
+            capacity: 0,
+            ..Default::default()
+        });
+        door_plan.walls.push(crate::protocol::PlanWall {
+            id: "d1".into(),
+            label: "Puerta".into(),
+            a: PlanPoint { x: 6.0, y: 3.0 },
+            b: PlanPoint { x: 6.0, y: 4.0 },
+            kind: PlanWallKind::Door,
+            capacity: 0,
+            ..Default::default()
+        });
+        let start = PlanPoint { x: 2.0, y: 1.0 };
+        let end = PlanPoint { x: 10.0, y: 1.0 };
+        let mut door_route = vec![start];
+        door_route.extend(auto_route_waypoints_for(
+            &door_plan,
+            start,
+            end,
+            Some(CableMedium::UtpCat6),
+        ));
+        door_route.push(end);
+        assert!(route_wall_crossings(&door_plan, &door_route).is_empty());
+        let crosses_door = door_route.windows(2).any(|seg| {
+            segments_intersect(seg[0], seg[1], door_plan.walls[2].a, door_plan.walls[2].b)
+        });
+        assert!(crosses_door, "la ruta debe cruzar por la puerta");
+        let fiber_waypoints =
+            auto_route_waypoints_for(&door_plan, start, end, Some(CableMedium::FiberMultimode));
+        let diagonal = fiber_waypoints
+            .windows(2)
+            .any(|seg| (seg[0].x - seg[1].x).abs() > 1e-3 && (seg[0].y - seg[1].y).abs() > 1e-3);
+        assert!(
+            diagonal,
+            "la fibra debe suavizar los codos con tramos diagonales"
+        );
+    }
+
+    #[test]
+    fn evaluacion_fisica_ok_degradado_y_caido_con_netem() {
+        // Enlace correcto: retardo base + longitud.
+        let logical = logical_two_nodes(CableMedium::UtpCat6);
+        let eval = evaluate_link(&logical, &logical.cables[0]);
+        assert_eq!(eval.state, LinkState::Ok);
+        assert!((eval.delay_ms - (0.5 + 3.0 * LINK_DELAY_MS_PER_M)).abs() < 1e-9);
+        assert!((eval.loss_percent - 0.0).abs() < 1e-9);
+        let args = link_shaping_args(&eval);
+        assert!(args.windows(2).any(|w| w[0] == "delay" && w[1] == "0.52ms"));
+        assert!(!args.contains(&"jitter".to_string()));
+
+        // EMI + línea eléctrica en cobre Cat6 (resistencia media): degradado.
+        let mut degraded = logical_two_nodes(CableMedium::UtpCat6);
+        degraded
+            .realistic
+            .interference
+            .push(crate::protocol::InterferenceZone {
+                id: "z1".into(),
+                label: "Motor".into(),
+                center: PlanPoint { x: 2.0, y: 1.0 },
+                radius_m: 0.5,
+            });
+        degraded.realistic.walls.push(crate::protocol::PlanWall {
+            id: "p1".into(),
+            label: "Potencia".into(),
+            a: PlanPoint { x: 1.0, y: 1.05 },
+            b: PlanPoint { x: 4.0, y: 1.05 },
+            kind: PlanWallKind::PowerLine,
+            capacity: 0,
+            ..Default::default()
+        });
+        let eval = evaluate_link(&degraded, &degraded.cables[0]);
+        assert_eq!(eval.state, LinkState::Degraded);
+        assert!(eval.loss_percent > 1.0);
+        assert!(eval.jitter_ms > 0.5);
+        let args = link_shaping_args(&eval);
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "loss" && w[1].ends_with('%')));
+        assert!(args.iter().any(|a| a.ends_with("ms")));
+
+        // Fibra inmune: sigue Ok pese a la EMI y la línea eléctrica.
+        let mut fiber = degraded.clone();
+        fiber.nodes[0].ports[0].connector = Some(ConnectorKind::SfpPlus);
+        fiber.realistic.cables.get_mut("c1").unwrap().medium = CableMedium::FiberMultimode;
+        let eval = evaluate_link(&fiber, &fiber.cables[0]);
+        assert_eq!(eval.state, LinkState::Ok);
+        assert_eq!(eval.loss_percent, 0.0);
+
+        // Pared bloqueante: Down y netem con pérdida total.
+        let mut down = logical_two_nodes(CableMedium::UtpCat6);
+        down.realistic.walls.push(crate::protocol::PlanWall {
+            id: "w1".into(),
+            label: "Pared".into(),
+            a: PlanPoint { x: 2.5, y: 0.0 },
+            b: PlanPoint { x: 2.5, y: 5.0 },
+            kind: PlanWallKind::Wall,
+            capacity: 0,
+            ..Default::default()
+        });
+        let eval = evaluate_link(&down, &down.cables[0]);
+        assert_eq!(eval.state, LinkState::Down);
+        assert!(!eval.blocking_errors.is_empty());
+        let args = link_shaping_args(&eval);
+        assert!(args.windows(2).any(|w| w[0] == "loss" && w[1] == "100.00%"));
+        // Conector incompatible también tumba el enlace.
+        let mut mismatch = logical_two_nodes(CableMedium::DacTwinax);
+        let eval = evaluate_link(&mismatch, &mismatch.cables[0]);
+        assert_eq!(eval.state, LinkState::Down);
+        // Evaluación conjunta devuelve todos los cables.
+        mismatch.realistic.cables.clear();
+        mismatch
+            .realistic
+            .cables
+            .insert("c1".into(), CableInstall::default());
+        assert_eq!(evaluate_links(&mismatch).len(), 1);
     }
 
     #[test]
@@ -2029,6 +2867,7 @@ mod tests {
             b: PlanPoint { x: 4.0, y: 1.05 },
             kind: crate::protocol::PlanWallKind::PowerLine,
             capacity: 0,
+            ..Default::default()
         });
         let alerts = validate_realistic(&logical);
         assert!(alerts.iter().any(|a| a.kind == AlertKind::NearPowerLine));
@@ -2054,6 +2893,7 @@ mod tests {
             b: PlanPoint { x: 4.0, y: 1.0 },
             kind: crate::protocol::PlanWallKind::CableTray,
             capacity: 0,
+            ..Default::default()
         });
         assert!(!validate_realistic(&tray)
             .iter()
@@ -2105,6 +2945,7 @@ mod tests {
             b: PlanPoint { x: 2.5, y: 2.0 },
             kind: crate::protocol::PlanWallKind::Wall,
             capacity: 0,
+            ..Default::default()
         });
         let a = PlanPoint { x: 1.0, y: 1.0 };
         let b = PlanPoint { x: 4.0, y: 1.0 };

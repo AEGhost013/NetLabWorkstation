@@ -251,6 +251,27 @@ error) se registra como evento `uplink` en la auditoría del laboratorio.
 - Las instantáneas de topología usan el mismo camino y crean un laboratorio
   nuevo.
 
+## Simulación física de enlaces realistas
+
+- `realistic::evaluate_link`/`evaluate_links` calcula por cable
+  `LinkState` (`ok`/`degraded`/`down`), longitud real, retardo base más
+  propagación (`0,005 ms/m`), jitter y pérdida adicionales por EMI/línea
+  eléctrica, penalización por curvatura y bloqueo con pérdida del 100 % cuando
+  hay errores bloqueantes (conector incompatible, pared sin paso, distancia
+  máxima, etc.). `link_shaping_args` traduce la evaluación a argumentos
+  `tc qdisc replace ... netem` y `shaping_signature` resume geometría, zonas,
+  paredes, medios y conectores para decidir si hace falta reaplicar.
+- El supervisor ejecuta `tc` dentro del netns del lab (`netns::tc_show` y
+  `nsenter_tc_show`), registra los errores de `tc` como avisos y los expone por
+  extremo; `LabState.simulations` (`simulations_snapshot`) incluye los qdiscs
+  `netem` realmente observados en `tc qdisc show`, sus parámetros, `observed` y
+  el último `error`. Al desconectar un cable se limpia su qdisc.
+- `set_realistic_plan` reaplica la simulación cuando cambia la firma;
+  `set_port_connector` revalida el enlace y reaplica `tc netem` (por ejemplo,
+  pasar de `rj45` a `sfp_plus` puede llevar el enlace a `down` con 100 % de
+  pérdida). La UI muestra el estado físico, el qdisc observado y los errores en
+  el inspector del cable.
+
 ## Limitaciones del supervisor
 
 - Un bridge con puertos no se elimina hasta vaciarlo.

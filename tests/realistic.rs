@@ -468,3 +468,146 @@ fn plano_realista_forzar_exportar_importar_e_inferir_medio() {
     let (status, _) = server.api("DELETE", &format!("/api/labs/{id}"), None);
     assert_eq!(status, 200);
 }
+
+#[test]
+fn netem_real_observado_y_reaplicado_al_cambiar_conector() {
+    if !userns_available() {
+        eprintln!("omitido: unshare -Urnm no está disponible en este entorno");
+        return;
+    }
+    if Command::new("tc")
+        .arg("-V")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_err()
+    {
+        eprintln!("omitido: tc no está disponible en este entorno");
+        return;
+    }
+
+    let server = Server::start("realistic-netem");
+    let id = create_realistic_lab(&server, "Netem real");
+    for name in ["sw1", "sw2"] {
+        let (status, node) = server.api(
+            "POST",
+            &format!("/api/labs/{id}/nodes"),
+            Some(json!({
+                "name": name, "kind": "switch", "backend": "bridge", "ports": 2
+            })),
+        );
+        assert_eq!(status, 200, "crear {name}: {node}");
+    }
+    // Conectores RJ45 compatibles con cobre UTP Cat6.
+    for node in ["br:sw1", "br:sw2"] {
+        let (status, updated) = server.api(
+            "POST",
+            &format!(
+                "/api/labs/{id}/nodes/{}/ports/p1/connector",
+                node.replace(':', "%3A")
+            ),
+            Some(json!({ "connector": "rj45" })),
+        );
+        assert_eq!(status, 200, "conector {node}: {updated}");
+    }
+    let (status, cable) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/cables"),
+        Some(json!({
+            "a": { "node": "br:sw1", "port": "p1" },
+            "b": { "node": "br:sw2", "port": "p1" }
+        })),
+    );
+    assert_eq!(status, 200, "cable: {cable}");
+    let cable_id = cable["id"].as_str().unwrap().to_string();
+    let if_a = cable["if_a"].as_str().expect("if_a del cable").to_string();
+    let if_b = cable["if_b"].as_str().expect("if_b del cable").to_string();
+
+    // Plano largo con zona EMI: el enlace queda degradado y aplica netem real.
+    let plan = json!({
+        "scale_m_per_cell": 0.5,
+        "room_width_m": 20.0,
+        "room_height_m": 8.0,
+        "interference": [
+            { "id": "emi1", "label": "Motor", "center": { "x": 5.0, "y": 1.0 }, "radius_m": 1.0 }
+        ],
+        "equipment": {
+            "br:sw1": { "x": 1.0, "y": 1.0 },
+            "br:sw2": { "x": 15.0, "y": 1.0 }
+        },
+        "cables": {
+            cable_id.clone(): { "medium": "utp_cat6", "waypoints": [], "slack_m": 0.0 }
+        }
+    });
+    let (status, saved) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/realistic/plan"),
+        Some(json!({ "plan": plan })),
+    );
+    assert_eq!(status, 200, "guardar plano: {saved}");
+
+    let state = server.wait_lab(&id, "netem aplicado y observado", |s| {
+        let sims = s["simulations"].as_array();
+        sims.is_some_and(|sims| {
+            sims.len() >= 2
+                && sims.iter().all(|sim| sim["observed"] == true)
+                && sims.iter().all(|sim| sim["cable_id"] == cable_id)
+                && sims.iter().any(|sim| sim["state"] == "degraded")
+                && sims.iter().all(|sim| sim["error"].is_null())
+        })
+    });
+    assert!(
+        state["simulations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|sim| sim["qdisc"].as_str().is_some_and(|q| q.contains("netem"))),
+        "qdisc observado: {}",
+        state["simulations"]
+    );
+    let ifaces: Vec<&str> = state["simulations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|sim| sim["iface"].as_str())
+        .collect();
+    assert!(
+        ifaces.contains(&if_a.as_str()) && ifaces.contains(&if_b.as_str()),
+        "ifaces: {ifaces:?}"
+    );
+
+    // La lectura observada proviene de `tc qdisc show` real dentro del netns
+    // del laboratorio: debe incluir la línea netem con la pérdida aplicada.
+    assert!(
+        state["simulations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|sim| sim["qdisc"].as_str().is_some_and(|q| q.contains("loss"))),
+        "qdisc observado con pérdida: {}",
+        state["simulations"]
+    );
+
+    // Conector incompatible (SFP+ en cobre): el enlace pasa a caído y se
+    // reaplica netem con pérdida del 100 %.
+    let (status, updated) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/nodes/br%3Asw1/ports/p1/connector"),
+        Some(json!({ "connector": "sfp_plus" })),
+    );
+    assert_eq!(status, 200, "cambiar conector: {updated}");
+    let state = server.wait_lab(&id, "netem caído tras conector incompatible", |s| {
+        s["simulations"].as_array().is_some_and(|sims| {
+            sims.len() >= 2
+                && sims.iter().all(|sim| sim["state"] == "down")
+                && sims.iter().all(|sim| sim["observed"] == true)
+                && sims
+                    .iter()
+                    .all(|sim| sim["qdisc"].as_str().is_some_and(|q| q.contains("100%")))
+        })
+    });
+    assert_eq!(state["simulations"][0]["loss_percent"], 100.0);
+
+    let (status, _) = server.api("DELETE", &format!("/api/labs/{id}"), None);
+    assert_eq!(status, 200);
+}

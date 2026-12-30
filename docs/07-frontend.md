@@ -98,7 +98,11 @@ netlab-workstation gui --connect-only --port 8787
     de Inicio y la barra de estado muestran una insignia con el tipo del laboratorio y
     adaptan el inventario y los títulos («Equipos»/«Puertos»/«Enlaces» en alto nivel;
     «Recursos Linux»/«Interfaces»/«Veth y enlaces» y VMs QEMU, bridges, netns en bajo
-    nivel). El resumen del inspector (sin nodo seleccionado) muestra el nombre y la
+    nivel). La barra de estado reserva ancho fijo a la derecha (tema, zoom,
+    versión y carpeta) y trunca la ayuda contextual con elipsis junto a `INFO`;
+    el zoom activo (`-`, porcentaje clicable con presets 25–200 % y entrada
+    exacta 25–400 %, `+`, ajustar) es único y se retiró de ribbon/plano. El
+    resumen del inspector (sin nodo seleccionado) muestra el nombre y la
     insignia del modo y cambia según la pestaña central activa: en Topología/Inicio
     ofrece tres mini-bloques (VMs, bridges e interfaces) con listas planas de ancho
     completo para equipos (LED de estado, icono, nombre y tipo/subtipo) y enlaces
@@ -126,9 +130,21 @@ netlab-workstation gui --connect-only --port 8787
   el icono y el color elegidos. La terminología del lienzo, leyenda, menús y vacíos se
   adapta al tipo de laboratorio; en alto nivel «Bajo el capó» queda como inspección
   técnica secundaria en Diagnóstico y el cajón. En un laboratorio realista,
-  `view_topology` delega en el plano 2D de `views/realistic.rs`; el inspector del
-  cable muestra su ficha y alertas, y el inspector de nodo incluye un selector de
-  conector físico por puerto (`set_port_connector`).
+  `view_topology` delega en `views/realistic.rs`: plano 2D editable y visor 3D
+  conmutable (`2D | 3D`) con cámara orbital (arrastre derecho), paneo (botón
+  central o `Mayús`+derecho), zoom de rueda compartido con el 2D, botones
+  **Isométrica**/**Superior**/**Frontal**/**Centrar** y picking de equipos/cables
+  sincronizado con el inspector. El ribbon de Topología actúa como barra
+  unificada de herramientas (`Seleccionar/Mover`, `Dibujar cable`, `Dibujar
+  pared`, `Colocar puerta/paso`, `Dibujar bandeja`, `Dibujar interferencia EMI`,
+  `Dibujar línea eléctrica`, catálogo y editor de plano) con atajos `V`, `C`,
+  `W`, `D`, `B`, `E`, `L`; arrastrar en el lienzo dibuja el elemento activo. El
+  inspector del cable muestra ficha, estado físico (`Correcto`/`Degradado`/
+  `Caído`), alertas, qdisc `netem` observado/error, y el inspector de nodo incluye
+  un selector de conector físico por puerto (`set_port_connector`). El documento
+  **Presupuesto** (no una pestaña del cajón) muestra el desglose completo con
+  desperdicio configurable, margen comercial, edición rápida de costos y
+  exportación CSV/JSON/Markdown.
 - `views/`: un archivo por vista — `hood.rs` (vista «Bajo el capó»: bridges, VMs, taps,
   veth/VLAN, disposición automática o `hood_positions` con arrastre, zoom/paneo, guardado
   `POST /layout` `view: "hood"`, inspector con acciones de VM, NIC, master L2, backup de
@@ -143,8 +159,14 @@ netlab-workstation gui --connect-only --port 8787
   `plugins.rs` (objetivos, acciones, ejecuciones y cancelar), `resources.rs`
   (explorador clásico de la biblioteca: árbol lateral, cuadrícula responsive de
   tarjetas, panel de detalles/acciones y ribbon contextual con navegación, filtrado y
-  acciones), `settings.rs` (preflight y datos de ajustes) y `views/mod.rs`
+  acciones), `realistic.rs` (plano 2D y visor 3D orbital con picking, inspector de
+  cable y presupuesto), `settings.rs` (preflight y datos de ajustes) y `views/mod.rs`
   (helper de estado de carga compartido).
+- `scene3d.rs`: módulo puro del visor 3D realista con `Vec3`, `Camera3D` y presets,
+  proyección perspectiva, picking rayo-caja/rayo-segmento, generación de quads de
+  cajas/prismas y escena (`Scene3D`) con suelo/rejilla, paredes con huecos de
+  puertas, bandejas, líneas eléctricas, zonas EMI, equipos con estado y cables con
+  subidas verticales. No accede a HTTP ni a egui salvo `Pos2`/`Rect`.
 - `dialogs/`: `lab.rs` (alta de laboratorio con selector en tarjetas de los tres tipos,
   explicando diferencias y terminología antes de crear), `vm.rs` (VM, instantáneas, ISO y
   carpetas compartidas virtio-9p; los formularios validan en tiempo real con
@@ -224,7 +246,8 @@ netlab-workstation gui --connect-only --port 8787
   Ajustes, `Ctrl+R` Recursos, `Ctrl+F` enfocar búsqueda de Recursos o Inicio,
   `Ctrl+RePág`/`Ctrl+AvPág` documento anterior/siguiente, `Ctrl+1..5` documento directo,
   `F5`/`Shift+F5` iniciar/detener todas las VMs, `Ctrl++`/`Ctrl+-`/`Ctrl+0` zoom del
-  lienzo activo, `Supr` eliminar la selección con confirmación, `F2` renombrar recurso,
+  lienzo activo, `V`/`C`/`W`/`D`/`B`/`E`/`L` herramientas del plano realista,
+  `Supr` eliminar la selección con confirmación, `F2` renombrar recurso,
   `Ctrl+Mayús+T` siguiente tema, `Shift+F1` activar/desactivar el modo «¿Qué es esto?»
   y `Esc` cancelar cableado, salir del modo ayuda, cerrar un menú/diálogo o
   deseleccionar. Los atajos no se disparan mientras se escribe en un campo, terminal o
@@ -335,9 +358,10 @@ netlab-workstation gui --connect-only --port 8787
 #### Ayuda contextual, manual integrado y fichas de cables
 
 - **Ayuda contextual**: `NativeApp::status_hint` se limpia al inicio de cada frame y
-  recoge el aviso breve del control bajo el cursor; la barra de estado lo muestra junto
-  al icono `INFO`. Ribbon, cabecera, menús, explorador, inspector, controles del lienzo
-  (topología lógica y plano realista) y botones de catálogo registran su descripción.
+  recoge el aviso breve del control bajo el cursor; la barra de estado lo trunca con
+  elipsis junto al icono `INFO` (con el texto completo al pasar el ratón). Ribbon,
+  cabecera, menús, explorador, inspector, controles del lienzo (topología lógica, plano
+  2D y visor 3D realista) y botones de catálogo registran su descripción.
   La insignia del tipo de laboratorio en la barra de estado separa icono y etiqueta
   usando un glifo Phosphor válido (sin el glifo roto `▯`).
 - **Modo «¿Qué es esto?» (`Shift+F1` o Ayuda → ¿Qué es esto?)**: cambia el cursor a
@@ -363,6 +387,9 @@ netlab-workstation gui --connect-only --port 8787
 - Cubre la paridad funcional: labs, topología lógica, «Bajo el capó», VMs/snapshots, red
   L2, VNC nativo, terminal VT/ANSI, subida de ISOs, descarga/subida de discos con
   ventanas nativas de selección de archivos, auditoría, plugins y ajustes/preflight.
+- El visor 3D realista es un pintor de primitivas sin sombras, texturas ni mallas
+  complejas (suficiente para plano, paredes, equipos, zonas y cables con picking); no
+  sustituye al editor 2D, que sigue siendo la vía para dibujar y mover elementos.
 - El emulador de terminal es deliberadamente mínimo: cubre shell, editores y programas
   con colores/cursor/pantalla alternativa, pero no implementa todos los modos DEC/xterm
   (ratón en la aplicación, bracketed paste, reflow al redimensionar, etc.).

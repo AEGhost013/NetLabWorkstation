@@ -99,6 +99,7 @@ pub fn run(lab_id: String, socket: PathBuf, dir: PathBuf, parent_pid: u32) -> Re
         vlans: Vec::new(),
         logical: LogicalConfig::default(),
         routers: HashMap::new(),
+        shaping_errors: HashMap::new(),
     }));
     {
         if let Ok(mut s) = sup.lock() {
@@ -380,6 +381,8 @@ struct Sup {
     vlans: Vec<VlanSpec>,
     logical: LogicalConfig,
     routers: HashMap<String, RouterRuntime>,
+    /// Último error de `tc` por extremo (`cable_id:iface`), visible en el estado.
+    shaping_errors: HashMap<String, String>,
 }
 
 /// Proceso persistente y socket de shell de un router `netns`.
@@ -554,6 +557,7 @@ impl Sup {
             bridges,
             vms,
             logical,
+            simulations: self.simulations_snapshot(),
             events: self.events.iter().cloned().collect(),
             generated_at: now_secs(),
         };

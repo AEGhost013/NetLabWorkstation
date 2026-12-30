@@ -40,7 +40,6 @@ impl NativeApp {
                     DrawerTab::Terminal => self.view_terminal(ui),
                     DrawerTab::Audit => self.view_audit(ui),
                     DrawerTab::Hood => self.view_hood(ui),
-                    DrawerTab::Budget => self.realistic_budget_panel(ui),
                 }
             });
     }
