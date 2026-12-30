@@ -397,6 +397,15 @@ impl VmForm {
     }
 }
 
+/// Formulario de edición de recursos de una VM existente (RAM, vCPU y disco).
+#[derive(Clone)]
+pub(in crate::native) struct VmConfigForm {
+    pub(in crate::native) vm: String,
+    pub(in crate::native) memory_mb: u32,
+    pub(in crate::native) cpus: u32,
+    pub(in crate::native) disk_gb: u32,
+}
+
 #[derive(Clone)]
 pub(in crate::native) struct NodeForm {
     pub(in crate::native) kind: String,
@@ -795,6 +804,7 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) iso_edit_value: String,
     pub(in crate::native) shared_edit_vm: Option<String>,
     pub(in crate::native) shared_edit_folders: Vec<crate::protocol::SharedFolder>,
+    pub(in crate::native) vm_config_edit: Option<VmConfigForm>,
     pub(in crate::native) confirm: Option<ConfirmDialog>,
 }
 
@@ -976,6 +986,7 @@ impl NativeApp {
             iso_edit_value: String::new(),
             shared_edit_vm: None,
             shared_edit_folders: Vec::new(),
+            vm_config_edit: None,
             confirm: None,
         }
     }

@@ -746,3 +746,107 @@ fn settings_apariencia_y_compatibilidad_iso() {
     assert_eq!(saved["theme"], json!("light"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn vm_config_update_ram_cpus_y_disco() {
+    if !userns_available() {
+        eprintln!("omitido: unshare -Urnm no está disponible en este entorno");
+        return;
+    }
+    if !has_bin("qemu-img") {
+        eprintln!("omitido: qemu-img no está instalado");
+        return;
+    }
+    let server = Server::start("vm-config");
+    let id = server.create_lab("Integración configuración de VM");
+    server.wait_lab(&id, "bridge lab0", |s| {
+        s["bridges"]
+            .as_array()
+            .map(|b| b.iter().any(|x| x["name"] == "lab0"))
+            .unwrap_or(false)
+    });
+    let (status, vm) = server.api(
+        "POST",
+        &format!("/api/labs/{id}/vms"),
+        Some(json!({
+            "name": "vm-config",
+            "memory_mb": 128,
+            "cpus": 1,
+            "disk_gb": 1,
+            "offline": true,
+            "nics": []
+        })),
+    );
+    assert_eq!(status, 200, "crear VM: {vm}");
+    let disk = PathBuf::from(vm["disk"].as_str().unwrap());
+
+    // Cambio parcial: memoria y vCPU conservan el disco actual.
+    let (status, updated) = server.api(
+        "PUT",
+        &format!("/api/labs/{id}/vms/vm-config/config"),
+        Some(json!({ "memory_mb": 256, "cpus": 2 })),
+    );
+    assert_eq!(status, 200, "actualizar RAM/vCPU: {updated}");
+    assert_eq!(updated["memory_mb"], 256);
+    assert_eq!(updated["cpus"], 2);
+    assert_eq!(updated["disk_gb"], 1);
+
+    // Ampliar el disco redimensiona el qcow2 real.
+    let (status, updated) = server.api(
+        "PUT",
+        &format!("/api/labs/{id}/vms/vm-config/config"),
+        Some(json!({ "disk_gb": 2 })),
+    );
+    assert_eq!(status, 200, "ampliar disco: {updated}");
+    assert_eq!(updated["memory_mb"], 256);
+    assert_eq!(updated["cpus"], 2);
+    assert_eq!(updated["disk_gb"], 2);
+    let info = Command::new("qemu-img")
+        .args(["info", "--output=json"])
+        .arg(&disk)
+        .output()
+        .expect("qemu-img info");
+    assert!(info.status.success(), "qemu-img info falló");
+    let info: Value = serde_json::from_slice(&info.stdout).expect("json qemu-img");
+    assert_eq!(
+        info["virtual-size"].as_u64(),
+        Some(2 * 1024 * 1024 * 1024),
+        "tamaño virtual tras ampliar: {info}"
+    );
+
+    // Validaciones: rangos, vacío, reducción de disco y VM inexistente.
+    for body in [
+        json!({}),
+        json!({ "memory_mb": 64 }),
+        json!({ "cpus": 0 }),
+        json!({ "disk_gb": 513 }),
+        json!({ "disk_gb": 1 }),
+    ] {
+        let (status, err) = server.api(
+            "PUT",
+            &format!("/api/labs/{id}/vms/vm-config/config"),
+            Some(body.clone()),
+        );
+        assert_eq!(status, 400, "debe rechazar {body}: {err}");
+    }
+    let (status, _) = server.api(
+        "PUT",
+        &format!("/api/labs/{id}/vms/noexiste/config"),
+        Some(json!({ "memory_mb": 256 })),
+    );
+    assert_eq!(status, 400, "VM inexistente");
+
+    // Persistencia en lab.json y proyección en el estado.
+    let state = server.wait_lab(&id, "configuración persistida", |s| {
+        s["vms"][0]["memory_mb"] == 256 && s["vms"][0]["cpus"] == 2 && s["vms"][0]["disk_gb"] == 2
+    });
+    assert_eq!(state["vms"][0]["memory_mb"], 256);
+    let record = std::fs::read_to_string(server.home.join("labs").join(&id).join("lab.json"))
+        .expect("lab.json");
+    assert!(record.contains("\"memory_mb\": 256"), "lab.json: {record}");
+    assert!(record.contains("\"cpus\": 2"), "lab.json: {record}");
+    assert!(record.contains("\"disk_gb\": 2"), "lab.json: {record}");
+
+    let (status, _) = server.api("DELETE", &format!("/api/labs/{id}"), None);
+    assert_eq!(status, 200);
+}

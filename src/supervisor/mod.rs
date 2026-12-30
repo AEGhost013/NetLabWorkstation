@@ -280,6 +280,10 @@ fn dispatch(s: &mut Sup, req: Request) -> (String, Result<Value>, bool) {
             let action = format!("vm-shared-folders:{name}");
             (action, s.set_vm_shared_folders(&name, folders), false)
         }
+        Request::SetVmConfig { name, config } => {
+            let action = format!("vm-config:{name}");
+            (action, s.set_vm_config(&name, config), false)
+        }
         Request::SnapshotVm { name, snapshot } => {
             let action = format!("vm-snapshot:{name}:{snapshot}");
             (action, s.snapshot_vm(&name, &snapshot), false)

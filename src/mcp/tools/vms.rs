@@ -56,6 +56,17 @@ pub(super) fn schemas() -> Vec<Value> {
             }), &["lab_id", "name"])
         }),
         json!({
+            "name": "netlab_set_vm_config",
+            "description": "Actualiza RAM (memory_mb, 128–65536), vCPUs (cpus, 1–64) o tamaño de disco (disk_gb, 1–512) de una VM detenida. Los campos omitidos conservan su valor; el disco solo puede ampliarse (qemu-img resize).",
+            "inputSchema": schema(json!({
+                "lab_id": lab_id,
+                "name": vm_name,
+                "memory_mb": { "type": "integer", "minimum": 128, "maximum": 65536, "description": "Memoria RAM en MiB" },
+                "cpus": { "type": "integer", "minimum": 1, "maximum": 64, "description": "Número de vCPUs" },
+                "disk_gb": { "type": "integer", "minimum": 1, "maximum": 512, "description": "Tamaño de disco en GiB (solo ampliar)" }
+            }), &["lab_id", "name"])
+        }),
+        json!({
             "name": "netlab_set_vm_shared_folders",
             "description": "Reemplaza las carpetas del host compartidas con una VM mediante virtio-9p. Cada carpeta se expone como etiqueta netlab_<name> (read_only=true por defecto). Si la VM está en marcha, los cambios se aplican al reiniciarla. En el invitado: sudo mkdir -p /mnt/<name> && sudo mount -t 9p -o trans=virtio,version=9p2000.L[,ro] netlab_<name> /mnt/<name>.",
             "inputSchema": schema(json!({
@@ -237,6 +248,15 @@ pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, To
                 "POST",
                 format!("/api/labs/{}/vms/{}/iso", enc(&lab), enc(&vm)),
                 Some(json!({ "iso": iso })),
+            )
+        }
+        "netlab_set_vm_config" => {
+            let lab = req_str(args, "lab_id")?;
+            let vm = req_str(args, "name")?;
+            api.call(
+                "PUT",
+                format!("/api/labs/{}/vms/{}/config", enc(&lab), enc(&vm)),
+                Some(body_without(args, &["lab_id", "name"])),
             )
         }
         "netlab_set_vm_shared_folders" => {

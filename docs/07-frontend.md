@@ -168,7 +168,8 @@ netlab-workstation gui --connect-only --port 8787
   puertas, bandejas, líneas eléctricas, zonas EMI, equipos con estado y cables con
   subidas verticales. No accede a HTTP ni a egui salvo `Pos2`/`Rect`.
 - `dialogs/`: `lab.rs` (alta de laboratorio con selector en tarjetas de los tres tipos,
-  explicando diferencias y terminología antes de crear), `vm.rs` (VM, instantáneas, ISO y
+  explicando diferencias y terminología antes de crear), `vm.rs` (VM, instantáneas, ISO,
+  configuración de recursos RAM/vCPU/disco con ampliación de disco y
   carpetas compartidas virtio-9p; los formularios validan en tiempo real con
   `crate::validate` y muestran el motivo concreto (nombres de lab/VM/nodo/instantánea);
   los toasts de error permanecen más tiempo que los informativos; el alta de VM y el diálogo «Carpetas compartidas…»
@@ -233,7 +234,8 @@ netlab-workstation gui --connect-only --port 8787
   - **Bajo el capó**: VM, bridge, interfaz (aplicar/quitar master y eliminar veth/VLAN)
     y fondo (crear bridge/veth/VLAN, centrar y restablecer disposición).
   - **Máquinas**: tarjeta de VM (arrancar/detener/forzar, consola serial, VNC,
-    instantáneas, cambiar ISO, carpetas compartidas y eliminar con confirmación).
+    instantáneas, configuración de RAM/vCPU/disco con la VM detenida, cambiar ISO,
+    carpetas compartidas y eliminar con confirmación).
   - **Red**: fila de bridge (eliminar) y de interfaz (aplicar/quitar master y eliminar
     veth/VLAN); loopback no ofrece acciones destructivas.
   - **Recursos**: tarjetas y nodos del árbol (abrir carpeta, descargar, acciones de

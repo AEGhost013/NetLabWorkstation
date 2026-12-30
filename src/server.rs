@@ -220,6 +220,10 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/labs/{id}/vms/{name}/attach", post(attach_vm))
         .route("/api/labs/{id}/vms/{name}/iso", post(set_vm_iso))
         .route(
+            "/api/labs/{id}/vms/{name}/config",
+            axum::routing::put(set_vm_config),
+        )
+        .route(
             "/api/labs/{id}/vms/{name}/shared-folders",
             get(vm_shared_folders).put(set_vm_shared_folders),
         )
@@ -2157,6 +2161,19 @@ async fn set_vm_iso(
             app.manager.remember_iso(path).await;
         }
     }
+    Ok(Json(value))
+}
+
+async fn set_vm_config(
+    State(app): State<Arc<AppState>>,
+    Path((id, name)): Path<(String, String)>,
+    Json(config): Json<crate::protocol::VmConfigUpdate>,
+) -> ApiResult<Json<Value>> {
+    require_id(&id)?;
+    let value = app
+        .manager
+        .request(&id, Request::SetVmConfig { name, config }, ACTION_TIMEOUT)
+        .await?;
     Ok(Json(value))
 }
 

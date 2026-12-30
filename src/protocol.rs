@@ -69,6 +69,12 @@ pub enum Request {
         name: String,
         folders: Vec<SharedFolder>,
     },
+    /// Actualiza RAM, vCPUs o disco de una VM detenida. El disco solo puede
+    /// crecer (`qemu-img resize`); los campos omitidos conservan su valor.
+    SetVmConfig {
+        name: String,
+        config: VmConfigUpdate,
+    },
     /* ---------- instantáneas (snapshots) de VM ---------- */
     SnapshotVm {
         name: String,
@@ -305,6 +311,18 @@ fn default_cpus() -> u32 {
 }
 fn default_disk() -> u32 {
     8
+}
+
+/// Cambios parciales de configuración de una VM existente (`memory_mb`,
+/// `cpus`, `disk_gb`). Los campos omitidos conservan su valor actual.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct VmConfigUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mb: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpus: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_gb: Option<u32>,
 }
 
 /// Tipo de nodo en la vista lógica.

@@ -960,6 +960,13 @@ impl NativeApp {
                 self.open_snapshots(&vm.name);
             }
             if ui
+                .add_enabled(!running, egui::Button::new("Configuración"))
+                .on_disabled_hover_text("Detén la VM para cambiar RAM, vCPU o disco")
+                .clicked()
+            {
+                self.open_vm_config_editor(&vm.name);
+            }
+            if ui
                 .add_enabled(!running, egui::Button::new("Cambiar ISO"))
                 .on_disabled_hover_text("Detén la VM para cambiar su ISO de arranque")
                 .clicked()
