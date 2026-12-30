@@ -229,6 +229,32 @@ fn cubic_polyline(points: [Pos2; 4], steps: usize) -> Vec<Pos2> {
         .collect()
 }
 
+pub(in crate::native) fn draw_dashed_polyline(
+    painter: &egui::Painter,
+    points: &[Pos2],
+    stroke: Stroke,
+    dash_length: f32,
+    gap_length: f32,
+) {
+    for segment in points.windows(2) {
+        let delta = segment[1] - segment[0];
+        let length = delta.length();
+        if length <= f32::EPSILON {
+            continue;
+        }
+        let direction = delta / length;
+        let mut start = 0.0;
+        while start < length {
+            let end = (start + dash_length.max(1.0)).min(length);
+            painter.line_segment(
+                [segment[0] + direction * start, segment[0] + direction * end],
+                stroke,
+            );
+            start = end + gap_length.max(0.0);
+        }
+    }
+}
+
 fn point_cubic_distance(point: Pos2, curve: [Pos2; 4]) -> f32 {
     cubic_polyline(curve, 24)
         .windows(2)
@@ -268,6 +294,39 @@ pub(in crate::native) fn cable_is_up(cable: &LogicalCable, lab: &LabState) -> bo
                 .is_some_and(|iface| iface.state == "up")
         });
     endpoints_up && interfaces_up
+}
+
+fn connect_cable_with_medium(
+    client: &crate::native::api::ApiClient,
+    lab_id: &str,
+    a: &CableEndpoint,
+    b: &CableEndpoint,
+    medium: Option<CableMedium>,
+) -> Result<String, String> {
+    client.connect_cable(lab_id, a, b)?;
+    let Some(medium) = medium else {
+        return Ok(String::new());
+    };
+
+    let state = client.lab_state(lab_id)?;
+    let cable = state
+        .logical
+        .cables
+        .iter()
+        .find(|cable| (cable.a == *a && cable.b == *b) || (cable.a == *b && cable.b == *a));
+    let Some(cable) = cable else {
+        return Err("No se encontró el cable recién creado para aplicar el medio".into());
+    };
+    let cable_id = cable.id.clone();
+    let mut plan = state.logical.realistic;
+    let install = plan.cables.entry(cable_id).or_default();
+    install.medium = medium;
+    install.custom = None;
+    client.set_realistic_plan_with_force(lab_id, &plan, true)?;
+    Ok(format!(
+        "medio {} aplicado",
+        crate::realistic::cable_spec(medium).label
+    ))
 }
 
 fn world_positions(lab: &LabState) -> HashMap<String, Pos2> {
@@ -543,9 +602,9 @@ impl NativeApp {
                             if let Some(lab_id) = self.current_lab.clone() {
                                 let a = pick.clone();
                                 let b = endpoint.clone();
-                                self.spawn_action("Conectar cable", move |c| {
-                                    c.connect_cable(&lab_id, &a, &b)?;
-                                    Ok(String::new())
+                                let medium = self.pending_cable_medium;
+                                self.spawn_action("Conectar cable", move |client| {
+                                    connect_cable_with_medium(&client, &lab_id, &a, &b, medium)
                                 });
                             }
                         }
@@ -785,6 +844,8 @@ impl NativeApp {
         }
 
         // Cables.
+        let mut cable_hover = None;
+        let pointer = response.hover_pos();
         for cable in &lab.logical.cables {
             let pa = port_screen(&lab, &geoms, &cable.a);
             let pb = port_screen(&lab, &geoms, &cable.b);
@@ -792,21 +853,49 @@ impl NativeApp {
                 let selected = self.selected_cable.as_deref() == Some(cable.id.as_str());
                 let active = cable_is_up(cable, &lab);
                 let curve = cable_curve(a, b, zoom);
-                let color = if selected {
-                    palette().warn
-                } else if active {
-                    palette().running
+                let medium = cable_medium(&lab, cable);
+                let over_range = cable_exceeds_medium_range(&lab, cable);
+                let base_color = if over_range {
+                    palette().err
                 } else {
-                    palette().topology_link_idle
+                    self.cable_color(medium)
                 };
-                painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                    curve,
-                    false,
-                    Color32::TRANSPARENT,
-                    Stroke::new(if selected { 3.0 } else { 2.0 }, color),
-                ));
+                let [r, g, b, _] = base_color.to_array();
+                let color = if active {
+                    base_color
+                } else {
+                    Color32::from_rgba_unmultiplied(r, g, b, 112)
+                };
+                let points = cubic_polyline(curve, 32);
+                if selected {
+                    painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                        curve,
+                        false,
+                        Color32::TRANSPARENT,
+                        Stroke::new(5.0, palette().canvas_deep),
+                    ));
+                }
+                let stroke = Stroke::new(if selected { 3.2 } else { 2.2 }, color);
+                if active {
+                    painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                        curve,
+                        false,
+                        Color32::TRANSPARENT,
+                        stroke,
+                    ));
+                } else {
+                    draw_dashed_polyline(&painter, &points, stroke, 7.0, 5.0);
+                }
                 painter.circle_filled(cubic_point(curve, 0.5), 3.5, color);
+                if cable_hover.is_none()
+                    && pointer.is_some_and(|ptr| point_cubic_distance(ptr, curve) <= 8.0)
+                {
+                    cable_hover = Some(cable_hover_label(&lab, cable));
+                }
             }
+        }
+        if let Some(label) = cable_hover {
+            let _ = response.clone().on_hover_text(label);
         }
 
         // Nodos.
@@ -1794,9 +1883,9 @@ impl NativeApp {
             Ok((a, b)) => {
                 self.port_pick = None;
                 if let Some(lab_id) = self.current_lab.clone() {
-                    self.spawn_action("Conectar cable", move |c| {
-                        c.connect_cable(&lab_id, &a, &b)?;
-                        Ok(String::new())
+                    let medium = self.pending_cable_medium;
+                    self.spawn_action("Conectar cable", move |client| {
+                        connect_cable_with_medium(&client, &lab_id, &a, &b, medium)
                     });
                 }
             }

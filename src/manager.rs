@@ -170,6 +170,7 @@ impl LabManager {
             .transpose()?;
         let mut guard = self.settings.lock().await;
         let mut next = guard.clone();
+        next.cable_colors = settings::load(&self.home).cable_colors;
         if let Some(dir) = new_dir {
             next.iso_dir = dir;
         }
@@ -237,6 +238,7 @@ impl LabManager {
         let mut guard = self.settings.lock().await;
         let mut next = guard.clone();
         settings::remember_iso(&mut next, path);
+        next.cable_colors = settings::load(&self.home).cable_colors;
         if settings::save(&self.home, &next).is_ok() {
             *guard = next;
         }

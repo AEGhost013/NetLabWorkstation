@@ -781,6 +781,58 @@ impl NativeApp {
         ctx.request_repaint_after(Duration::from_millis(400));
     }
 
+    pub(in crate::native) fn cable_color(
+        &self,
+        medium: crate::protocol::CableMedium,
+    ) -> egui::Color32 {
+        let rgba = self
+            .cable_colors
+            .get(&medium)
+            .copied()
+            .unwrap_or_else(|| crate::settings::default_cable_color(medium));
+        egui::Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
+    }
+
+    pub(in crate::native) fn set_cable_color(
+        &mut self,
+        medium: crate::protocol::CableMedium,
+        color: egui::Color32,
+    ) {
+        let mut settings = crate::settings::load(&self.home);
+        settings.cable_colors.insert(medium, color.to_array());
+        settings.theme.clone_from(&self.theme_id);
+        settings.accent.clone_from(&self.theme_accent);
+        match crate::settings::save(&self.home, &settings) {
+            Ok(()) => self.cable_colors = settings.cable_colors,
+            Err(error) => {
+                self.toast(
+                    format!("No se pudo guardar el color del cable: {error}"),
+                    true,
+                );
+            }
+        }
+    }
+
+    pub(in crate::native) fn reset_cable_colors(&mut self) {
+        let colors = crate::settings::default_cable_colors();
+        let mut settings = crate::settings::load(&self.home);
+        settings.cable_colors = colors.clone();
+        settings.theme.clone_from(&self.theme_id);
+        settings.accent.clone_from(&self.theme_accent);
+        match crate::settings::save(&self.home, &settings) {
+            Ok(()) => {
+                self.cable_colors = colors;
+                self.toast("Colores de cable restaurados", false);
+            }
+            Err(error) => {
+                self.toast(
+                    format!("No se pudieron restaurar los colores: {error}"),
+                    true,
+                );
+            }
+        }
+    }
+
     /// Selecciona un tema integrado o personalizado.
     pub(in crate::native) fn choose_theme(&mut self, id: &str, ctx: &egui::Context) {
         if self.theme_id == id {

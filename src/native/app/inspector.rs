@@ -212,13 +212,35 @@ impl NativeApp {
         ui.add_space(SPACE_XS);
 
         // Enlaces / cables del laboratorio.
-        ui.strong(
-            if capabilities.raw_primitives && !capabilities.commercial_equipment {
-                "Veth y enlaces"
-            } else {
-                "Enlaces"
-            },
-        );
+        ui.horizontal(|ui| {
+            ui.strong(
+                if capabilities.raw_primitives && !capabilities.commercial_equipment {
+                    "Veth y enlaces"
+                } else {
+                    "Enlaces"
+                },
+            );
+            if lab.lab_type == LabType::Realistic {
+                let add = ui.button("+ Agregar cable");
+                help::note(
+                    ui,
+                    &add,
+                    "Elegir el medio y crear un cable entre dos puertos",
+                );
+                if help::clicked(
+                    ui,
+                    &add,
+                    "Agregar cable",
+                    "Elegir el medio y crear un cable entre dos puertos",
+                    "Abre el catálogo para seleccionar un medio. Después, haz clic en dos puertos del lienzo para crear el enlace.",
+                ) {
+                    self.selected_cable = None;
+                    self.pending_cable_medium = None;
+                    self.port_pick = None;
+                    self.show_cable_catalog = true;
+                }
+            }
+        });
         ui.add_space(SPACE_XS);
         if lab.logical.cables.is_empty() {
             ui.label(

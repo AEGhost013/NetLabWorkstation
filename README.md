@@ -229,7 +229,10 @@ El detalle de vistas y estructura interna del frontend nativo está en
   OM3/OM4, fibra monomodo OS2, DAC/Twinax y Serial/Consola, con velocidad máxima,
   distancia máxima, resistencia EMI, ventajas/desventajas, conectores compatibles
   (RJ45, SFP, SFP+, Serial) y coste por metro y por conector. Se consulta desde
-  *Catálogo de cables* en la vista realista o en el inspector de un cable.
+  *Catálogo de cables* en la vista realista o en el inspector de un cable; sus tarjetas
+  incluyen miniaturas y **Seleccionar** aplica el medio al cable activo o lo prepara
+  para un enlace nuevo. Los colores por medio se personalizan en **Ajustes** y se
+  guardan en `settings.json`.
 - **Plano 2D**: la vista dibuja la sala a escala configurable (`scale_m_per_cell`,
   `room_width_m`, `room_height_m`), con paredes/tabiques (bloquean cables), puertas,
   bandejas (con capacidad máxima configurable) y líneas eléctricas (`PowerLine`),

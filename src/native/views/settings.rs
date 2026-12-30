@@ -113,6 +113,28 @@ impl NativeApp {
                 }
             });
 
+            ui.add_space(SPACE_MD);
+            ui.heading("Colores por tipo de cable");
+            ui.label(
+                egui::RichText::new(
+                    "Se aplican a los enlaces en la topología y en el plano 2D realista.",
+                )
+                .small()
+                .color(palette().muted),
+            );
+            for medium in crate::protocol::CableMedium::ALL {
+                ui.horizontal(|ui| {
+                    ui.label(crate::realistic::cable_spec(medium).label);
+                    let mut color = self.cable_color(medium);
+                    if ui.color_edit_button_srgba(&mut color).changed() {
+                        self.set_cable_color(medium, color);
+                    }
+                });
+            }
+            if ui.button("Restaurar colores por defecto").clicked() {
+                self.reset_cable_colors();
+            }
+
             ui.add_space(SPACE_SM);
             ui.label(
                 egui::RichText::new("Vista previa")
