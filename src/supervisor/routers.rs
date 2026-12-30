@@ -125,6 +125,9 @@ impl Sup {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(|s| s.to_string());
+                if p.ipv4.is_some() {
+                    p.dhcp = false;
+                }
             }
         }
         if let Some(gw) = config.default_gateway.as_deref() {
@@ -155,6 +158,11 @@ impl Sup {
             let Some(ifname) = p.ifname.as_deref() else {
                 continue;
             };
+            if p.dhcp {
+                // La dirección y la ruta las gestiona el cliente DHCP del uplink.
+                let _ = nsenter_ip(pid, &["link", "set", ifname, "up"]);
+                continue;
+            }
             let _ = nsenter_ip(pid, &["addr", "flush", "dev", ifname]);
             if let Some(ipv4) = p.ipv4.as_deref().filter(|s| !s.is_empty()) {
                 nsenter_ip(pid, &["addr", "add", ipv4, "dev", ifname])
@@ -165,6 +173,7 @@ impl Sup {
         let cfg = node.router.clone().unwrap_or_default();
         let fwd = if cfg.forwarding { "1" } else { "0" };
         let _ = nsenter_sh(pid, &format!("echo {fwd} > /proc/sys/net/ipv4/ip_forward"));
+        let has_dhcp = node.ports.iter().any(|p| p.dhcp);
         if let Some(gw) = cfg
             .default_gateway
             .as_deref()
@@ -172,7 +181,7 @@ impl Sup {
             .filter(|s| !s.is_empty())
         {
             let _ = nsenter_ip(pid, &["route", "replace", "default", "via", gw]);
-        } else {
+        } else if !has_dhcp {
             let _ = nsenter_ip(pid, &["route", "del", "default"]);
         }
         let wan = cfg

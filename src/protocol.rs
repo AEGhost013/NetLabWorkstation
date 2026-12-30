@@ -156,6 +156,9 @@ pub enum Request {
     SetUplinkInfo {
         info: UplinkInfo,
     },
+    /// Desactiva el uplink: retira la configuración dinámica aplicada al
+    /// router/bridge/VM y deja el cable lógico listo para reautorizarse.
+    ClearUplink,
     /// Restaura la topología lógica completa (nodos, cables, posiciones y
     /// uplink) tras recrear VMs y bridges; si viene vacía, sintetiza los
     /// nodos y cables a partir de la topología L2 existente.
@@ -430,6 +433,9 @@ pub struct LogicalPort {
     /// Dirección IPv4 en notación CIDR (routers netns).
     #[serde(default)]
     pub ipv4: Option<String>,
+    /// El puerto obtiene su IPv4 por DHCP (cliente lanzado por el supervisor).
+    #[serde(default)]
+    pub dhcp: bool,
     /// MAC de la interfaz del puerto tal como la ve el host o el netns.
     #[serde(default)]
     pub mac: Option<String>,
@@ -522,15 +528,87 @@ pub struct LogicalCable {
     pub if_b: Option<String>,
 }
 
+/// Modo de salida del uplink autorizado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UplinkMode {
+    /// Veth host↔laboratorio con subred propia y NAT opcional hacia el host.
+    #[default]
+    Nat,
+    /// Macvlan sobre una interfaz física del host: L2 directo con esa red.
+    Bridge,
+}
+
+/// Prefijo IPv4 por defecto de la subred de un uplink en modo NAT.
+pub const fn default_uplink_prefix() -> u8 {
+    24
+}
+
 /// Datos del uplink L2 autorizado (se muestran en el inspector de Internet).
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+///
+/// En modo [`UplinkMode::Bridge`] `host_ip`, `lab_ip` y `subnet` pueden estar
+/// vacíos: la dirección la proporciona la red física o el DHCP externo.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UplinkInfo {
+    /// Interfaz del host: veth del lado host (NAT) o interfaz física (puente).
     pub host_if: String,
+    #[serde(default)]
     pub host_ip: String,
+    #[serde(default)]
     pub lab_ip: String,
+    #[serde(default)]
     pub subnet: String,
     #[serde(default)]
     pub nat: bool,
+    #[serde(default)]
+    pub mode: UplinkMode,
+    #[serde(default = "default_uplink_prefix")]
+    pub prefix: u8,
+    /// NetLab levanta un servidor DHCP (dnsmasq) en el extremo host del uplink.
+    #[serde(default)]
+    pub dhcp_server: bool,
+    /// El router netns conectado al nodo Internet pide su IP por DHCP.
+    #[serde(default)]
+    pub dhcp_client: bool,
+}
+
+impl Default for UplinkInfo {
+    fn default() -> Self {
+        Self {
+            host_if: String::new(),
+            host_ip: String::new(),
+            lab_ip: String::new(),
+            subnet: String::new(),
+            nat: false,
+            mode: UplinkMode::Nat,
+            prefix: default_uplink_prefix(),
+            dhcp_server: false,
+            dhcp_client: false,
+        }
+    }
+}
+
+/// Cuerpo de `POST /api/labs/{id}/uplink`.
+///
+/// Los campos opcionales mantienen compatibilidad con el contrato histórico
+/// (`nat`/`l2`); la UI actual envía siempre `mode`, `prefix` y los indicadores
+/// de DHCP.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct UplinkRequest {
+    #[serde(default)]
+    pub mode: Option<UplinkMode>,
+    #[serde(default)]
+    pub nat: Option<bool>,
+    #[serde(default)]
+    pub l2: Option<bool>,
+    #[serde(default)]
+    pub host_if: Option<String>,
+    #[serde(default)]
+    pub prefix: Option<u8>,
+    #[serde(default)]
+    pub dhcp_server: bool,
+    #[serde(default)]
+    pub dhcp_client: bool,
 }
 
 /// Punto del plano físico en metros (origen en la esquina superior izquierda).

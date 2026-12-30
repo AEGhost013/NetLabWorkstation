@@ -2,6 +2,7 @@
 
 use super::forms::*;
 use super::*;
+use crate::protocol::UplinkMode;
 use eframe::egui;
 
 impl NativeApp {
@@ -9,62 +10,219 @@ impl NativeApp {
         if !self.show_uplink {
             return;
         }
+        let existing = self
+            .lab_state
+            .as_ref()
+            .and_then(|lab| lab.logical.uplink.clone());
+        let has_existing = existing.is_some();
         let mut open = true;
         let mut cancel = false;
         let mut submit = false;
+        let mut disable_requested = false;
         let mut form = self.uplink_form.clone();
-        egui::Window::new("Autorizar uplink")
+        let title = if has_existing {
+            "Actualizar uplink"
+        } else {
+            "Autorizar uplink"
+        };
+        egui::Window::new(title)
             .movable(true)
             .collapsible(false)
             .resizable(false)
+            .default_width(520.0)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(
                     "Esta acción ejecuta el helper root autorizado mediante sudo para conectar \
-                     el laboratorio a una interfaz del host. Requiere confirmación explícita.",
+                     el laboratorio con el host. Requiere autorización explícita y la regla \
+                     sudoers instalada. Si ya existe un uplink, se retira y se reaplica con esta \
+                     configuración.",
                 );
+                if let Some(info) = &existing {
+                    ui.add_space(4.0);
+                    ui.group(|ui| {
+                        ui.strong("Uplink vigente");
+                        for line in uplink_lines(info) {
+                            ui.label(egui::RichText::new(line).small());
+                        }
+                    });
+                }
                 ui.add_space(4.0);
+                ui.strong("Modo de salida");
+                ui.radio_value(
+                    &mut form.mode,
+                    UplinkMode::Nat,
+                    "NAT al host (veth dedicado + subred propia)",
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "Crea un veth host↔laboratorio y asigna al lado host la puerta de enlace \
+                         de una subred 10.213.<octeto>.0/<prefijo>. Con NAT activado, enmascara la \
+                         salida a Internet por la ruta por defecto del host sin tocar las \
+                         interfaces físicas. Adecuado para aislar el laboratorio y controlar \
+                         direccionamiento y DHCP.",
+                    )
+                    .small()
+                    .color(palette().muted),
+                );
+                ui.radio_value(
+                    &mut form.mode,
+                    UplinkMode::Bridge,
+                    "Puente L2 sobre interfaz física (macvlan)",
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "Crea una macvlan en modo puente sobre una interfaz física existente del \
+                         host y la introduce en el laboratorio. El laboratorio queda en el mismo \
+                         segmento L2 que esa red: las IP las reparte el DHCP externo (o se \
+                         configuran estáticamente en las VMs). No modifica la IP, las rutas ni los \
+                         bridges del host.",
+                    )
+                    .small()
+                    .color(palette().muted),
+                );
+                ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label("Interfaz del host");
+                    ui.label(if form.mode == UplinkMode::Bridge {
+                        "Interfaz física del host"
+                    } else {
+                        "Interfaz veth del host (opcional)"
+                    });
                     ui.text_edit_singleline(&mut form.host_if);
                 });
-                ui.checkbox(
-                    &mut form.l2,
-                    "Modo L2 (sin IP ni ruta en el netns; cable al nodo Internet)",
+                ui.label(
+                    egui::RichText::new(if form.mode == UplinkMode::Bridge {
+                        "Obligatoria: nombre de una interfaz física existente (p. ej. eth0, enp3s0)."
+                    } else {
+                        "Vacío usa nluplink0; debe ser un nombre de interfaz del host no usado."
+                    })
+                    .small()
+                    .color(palette().muted),
                 );
-                // En modo L2 no se aplica NAT en el netns: se deshabilita con
-                // explicación para evitar configuraciones contradictorias.
-                ui.add_enabled_ui(!form.l2, |ui| {
-                    if form.l2 {
-                        form.nat = false;
+                ui.add_space(4.0);
+                match form.mode {
+                    UplinkMode::Nat => {
+                        ui.checkbox(
+                            &mut form.nat,
+                            "NAT hacia Internet (masquerade por la salida por defecto del host)",
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label("Prefijo IPv4 de la subred");
+                            ui.add(egui::DragValue::new(&mut form.prefix).range(24..=30));
+                            ui.label(format!(
+                                "10.213.<octeto>.0/{} ({} direcciones)",
+                                form.prefix,
+                                1u32 << (32 - u32::from(form.prefix))
+                            ));
+                        });
+                        ui.label(
+                            egui::RichText::new(
+                                "/24 permite 254 hosts; /29 y /30 son subredes pequeñas. El /30 \
+                                 no admite servidor DHCP (solo hay una IP útil para el router).",
+                            )
+                            .small()
+                            .color(palette().muted),
+                        );
+                        let can_dhcp = form.prefix != 30;
+                        ui.add_enabled_ui(can_dhcp, |ui| {
+                            ui.checkbox(
+                                &mut form.dhcp_server,
+                                "Servidor DHCP de NetLab (dnsmasq en el extremo host del veth)",
+                            );
+                        });
+                        ui.add_enabled_ui(can_dhcp && form.dhcp_server, |ui| {
+                            ui.checkbox(
+                                &mut form.dhcp_client,
+                                "El router del laboratorio pide su IP por DHCP al servidor de NetLab",
+                            );
+                        });
+                        ui.label(
+                            egui::RichText::new(
+                                "Si el servidor DHCP está activo, las VMs del segmento pueden pedir \
+                                 IP, puerta de enlace y DNS. Si el cliente DHCP del router está \
+                                 desactivado, el router usa la IP estática .2. En topologías con \
+                                 switch o VM el DHCP lo pide el sistema invitado.",
+                            )
+                            .small()
+                            .color(palette().muted),
+                        );
+                        if form.prefix == 30 {
+                            form.dhcp_server = false;
+                        }
+                        if !form.dhcp_server {
+                            form.dhcp_client = false;
+                        }
                     }
-                    ui.checkbox(&mut form.nat, "NAT (solo modo L3)")
-                        .on_disabled_hover_text("El modo L2 no usa NAT; desactívalo para NAT");
-                });
+                    UplinkMode::Bridge => {
+                        form.nat = false;
+                        form.dhcp_server = false;
+                        form.dhcp_client = true;
+                        ui.label(
+                            egui::RichText::new(
+                                "En modo puente el laboratorio no tiene subred propia: el router \
+                                 netns actúa como cliente DHCP de la red física y las VMs piden \
+                                 DHCP directamente en ese segmento. Las IP estáticas se configuran \
+                                 dentro de cada invitado.",
+                            )
+                            .small()
+                            .color(palette().muted),
+                        );
+                    }
+                }
+                if let Err(err) = uplink_form_request(&form) {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(err).color(palette().err));
+                }
                 if escape_pressed(ui) {
                     cancel = true;
                 }
-                let (footer_cancel, footer_submit) = dialog_actions(ui, "Autorizar uplink");
+                if has_existing {
+                    ui.add_space(4.0);
+                    if danger_button(ui, "Desactivar uplink").clicked() {
+                        disable_requested = true;
+                    }
+                }
+                let request = uplink_form_request(&form);
+                let (enabled, hint) = match &request {
+                    Ok(_) => (true, String::new()),
+                    Err(err) => (false, err.clone()),
+                };
+                let action_label = if has_existing {
+                    "Reaplicar uplink"
+                } else {
+                    "Autorizar uplink"
+                };
+                let (footer_cancel, footer_submit) =
+                    dialog_actions_enabled(ui, action_label, enabled, &hint);
                 cancel |= footer_cancel;
                 submit |= footer_submit;
             });
         self.uplink_form = form.clone();
-        if submit && !cancel {
+        if disable_requested && !cancel {
             if let Some(lab_id) = self.current_lab.clone() {
-                let host_if = non_empty(&form.host_if);
-                let nat = form.nat;
-                let l2 = form.l2;
-                self.spawn_action("Autorizar uplink", move |c| {
-                    let res = c.create_uplink(&lab_id, nat, host_if, l2)?;
-                    Ok(res
-                        .get("detail")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("uplink creado")
-                        .to_string())
-                });
+                self.confirm_action(ConfirmAction::DisableUplink { lab: lab_id });
             }
             self.show_uplink = false;
+        } else if submit && !cancel {
+            if let Some(lab_id) = self.current_lab.clone() {
+                if let Ok(req) = uplink_form_request(&form) {
+                    let action_label = if has_existing {
+                        "Reaplicar uplink"
+                    } else {
+                        "Autorizar uplink"
+                    };
+                    self.spawn_action(action_label, move |c| {
+                        let res = c.create_uplink(&lab_id, &req)?;
+                        Ok(res
+                            .get("detail")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("uplink autorizado")
+                            .to_string())
+                    });
+                    self.show_uplink = false;
+                }
+            }
         } else if !open || cancel {
             self.show_uplink = false;
         }

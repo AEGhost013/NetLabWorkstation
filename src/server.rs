@@ -179,7 +179,10 @@ fn router(state: Arc<AppState>) -> Router {
             "/api/labs/{id}/topology-snapshots/{name}/restore",
             post(restore_topology_snapshot),
         )
-        .route("/api/labs/{id}/uplink", post(create_uplink))
+        .route(
+            "/api/labs/{id}/uplink",
+            post(create_uplink).delete(delete_uplink),
+        )
         .route("/api/labs/{id}/nodes", post(create_node))
         .route("/api/labs/{id}/nodes/{node}", delete_route(delete_node))
         .route(
@@ -1526,25 +1529,14 @@ async fn restore_topology_snapshot(
     Ok(Json(json!({ "lab": summary, "warnings": warnings })))
 }
 
-#[derive(Deserialize)]
-struct UplinkBody {
-    #[serde(default)]
-    nat: bool,
-    host_if: Option<String>,
-    /// Modo L2 (por defecto se conserva el flujo L3 histórico).
-    #[serde(default)]
-    l2: bool,
-}
-
 async fn create_uplink(
     State(app): State<Arc<AppState>>,
     Path(id): Path<String>,
-    Json(body): Json<UplinkBody>,
+    Json(body): Json<UplinkRequest>,
 ) -> ApiResult<Json<Value>> {
     app.auth.touch();
     require_id(&id)?;
-    let nat = body.nat;
-    match app.manager.uplink(&id, nat, body.host_if, body.l2).await {
+    match app.manager.uplink(&id, body).await {
         Ok(detail) => {
             let _ = app
                 .manager
@@ -1576,6 +1568,28 @@ async fn create_uplink(
             Err(err.into())
         }
     }
+}
+
+async fn delete_uplink(
+    State(app): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    app.auth.touch();
+    require_id(&id)?;
+    let detail = app.manager.disable_uplink(&id).await?;
+    let _ = app
+        .manager
+        .request(
+            &id,
+            Request::Record {
+                action: "uplink-disable".into(),
+                ok: true,
+                detail: detail.clone(),
+            },
+            Duration::from_secs(4),
+        )
+        .await;
+    Ok(Json(json!({ "ok": true, "detail": detail })))
 }
 
 /* ---------------- topología lógica, cables y routers ---------------- */

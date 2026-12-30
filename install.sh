@@ -139,6 +139,9 @@ check_dependencies() {
   if ! command -v iptables >/dev/null 2>&1; then
     echo "Aviso: no se encontró iptables; el NAT del uplink y de los routers netns no funcionará." >&2
   fi
+  if ! command -v dnsmasq >/dev/null 2>&1; then
+    echo "Aviso: no se encontró dnsmasq; el servidor DHCP del uplink en modo NAT no estará disponible." >&2
+  fi
   if ! command -v modprobe >/dev/null 2>&1; then
     echo "Aviso: no se encontró modprobe; asegúrate de tener cargados bridge, tun, veth y 8021q." >&2
   fi

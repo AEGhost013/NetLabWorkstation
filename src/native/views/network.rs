@@ -165,14 +165,20 @@ impl NativeApp {
                 self.vlan_id = 10;
                 self.show_new_vlan = true;
             }
-            if ui.button("Uplink autorizado…").clicked() {
-                self.uplink_form.host_if = lab
-                    .logical
-                    .uplink
-                    .as_ref()
-                    .map(|u| u.host_if.clone())
-                    .unwrap_or_default();
+            let has_uplink = lab.logical.uplink.is_some();
+            let uplink_button = if has_uplink {
+                "Actualizar uplink…"
+            } else {
+                "Autorizar uplink…"
+            };
+            if ui.button(uplink_button).clicked() {
+                self.uplink_form = UplinkForm::from_info(lab.logical.uplink.as_ref());
                 self.show_uplink = true;
+            }
+            if has_uplink && ui.button("Desactivar uplink").clicked() {
+                if let Some(lab_id) = self.current_lab.clone() {
+                    self.confirm_action(ConfirmAction::DisableUplink { lab: lab_id });
+                }
             }
         });
         ui.separator();
@@ -306,14 +312,9 @@ impl NativeApp {
             if let Some(uplink) = &lab.logical.uplink {
                 ui.separator();
                 ui.strong("Uplink autorizado");
-                ui.label(format!(
-                    "host_if {} · IP host {} · IP lab {} · subred {} · NAT {}",
-                    uplink.host_if,
-                    uplink.host_ip,
-                    uplink.lab_ip,
-                    uplink.subnet,
-                    if uplink.nat { "sí" } else { "no" }
-                ));
+                for line in uplink_lines(uplink) {
+                    ui.label(line);
+                }
             }
         });
     }

@@ -385,7 +385,7 @@ mod tests {
     #[test]
     fn catalogo_tiene_todas_las_herramientas_sin_duplicados() {
         let tools = tools::catalog();
-        assert_eq!(tools.len(), 47);
+        assert_eq!(tools.len(), 48);
         let mut names = std::collections::HashSet::new();
         for tool in &tools {
             let name = tool["name"].as_str().expect("nombre");

@@ -30,13 +30,22 @@ pub(super) fn schemas() -> Vec<Value> {
         }),
         json!({
             "name": "netlab_create_uplink",
-            "description": "Crea el uplink autorizado del laboratorio (veth host↔netns y NAT opcional) mediante el helper sudo. Requiere autorización explícita del usuario y la regla sudoers instalada.",
+            "description": "Autoriza o actualiza el uplink del laboratorio mediante el helper sudo: modo nat (veth + subred propia y NAT opcional) o bridge (macvlan L2 sobre interfaz física), prefijo configurable y DHCP servidor/cliente. Requiere autorización explícita del usuario y la regla sudoers instalada.",
             "inputSchema": schema(json!({
                 "lab_id": lab_id,
-                "nat": { "type": "boolean", "description": "Activar NAT (masquerade) del laboratorio" },
-                "host_if": { "type": "string", "description": "Interfaz del host para el uplink (opcional)" },
-                "l2": { "type": "boolean", "description": "Modo L2: sin IP ni ruta dentro del lab; el supervisor coloca el extremo según el cable del nodo Internet (por defecto false, flujo L3 histórico)" }
+                "mode": { "type": "string", "enum": ["nat", "bridge"], "description": "nat: veth host↔lab con subred 10.213.<octeto>.0/<prefijo> y NAT opcional; bridge: macvlan L2 sobre interfaz física (sin tocar la red del host)" },
+                "host_if": { "type": "string", "description": "Interfaz del host: nombre del veth en modo nat (por defecto nluplink0) o interfaz física existente en modo bridge (obligatoria)" },
+                "nat": { "type": "boolean", "description": "Activar masquerade hacia Internet en modo nat (por defecto true)" },
+                "prefix": { "type": "integer", "minimum": 24, "maximum": 30, "description": "Prefijo IPv4 de la subred del uplink en modo nat (por defecto 24)" },
+                "dhcp_server": { "type": "boolean", "description": "Servidor DHCP de NetLab (dnsmasq) en el extremo host del uplink en modo nat; requiere /29 o mayor" },
+                "dhcp_client": { "type": "boolean", "description": "El router netns obtiene su IP por DHCP (cliente integrado) en lugar de la IP estática .2" },
+                "l2": { "type": "boolean", "description": "Compatibilidad: modo L2 sin IP en el netns raíz; con mode presente se conecta siempre al nodo Internet" }
             }), &["lab_id"])
+        }),
+        json!({
+            "name": "netlab_disable_uplink",
+            "description": "Desactiva el uplink autorizado: retira la configuración de red del laboratorio y elimina veth/macvlan, NAT y DHCP del host mediante el helper sudo. Acción con impacto en red: confirmar con el usuario.",
+            "inputSchema": schema(json!({ "lab_id": lab_id }), &["lab_id"])
         }),
         json!({
             "name": "netlab_create_node",
@@ -175,18 +184,25 @@ pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, To
         }
         "netlab_create_uplink" => {
             let lab = req_str(args, "lab_id")?;
-            let mut body = json!({
-                "nat": opt_bool(args, "nat", false),
-                "l2": opt_bool(args, "l2", false)
-            });
-            if let Some(host_if) = args.get("host_if").and_then(Value::as_str) {
-                body["host_if"] = json!(host_if);
+            let body = body_without(args, &["lab_id"]);
+            for (field, allowed) in [("mode", &["nat", "bridge"][..])] {
+                if let Some(value) = body.get(field).and_then(Value::as_str) {
+                    if !allowed.contains(&value) {
+                        return Err(ToolError::Failed(format!(
+                            "valor inválido para {field}: {value} (usa nat o bridge)"
+                        )));
+                    }
+                }
             }
             api.call(
                 "POST",
                 format!("/api/labs/{}/uplink", enc(&lab)),
                 Some(body),
             )
+        }
+        "netlab_disable_uplink" => {
+            let lab = req_str(args, "lab_id")?;
+            api.call("DELETE", format!("/api/labs/{}/uplink", enc(&lab)), None)
         }
         "netlab_create_node" => {
             let lab = req_str(args, "lab_id")?;

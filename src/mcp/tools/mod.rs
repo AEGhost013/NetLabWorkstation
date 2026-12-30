@@ -56,6 +56,7 @@ pub(super) fn call(name: &str, args: &Value, api: &Api<'_>) -> Result<String, To
         | "netlab_save_topology_snapshot"
         | "netlab_restore_topology_snapshot"
         | "netlab_create_uplink"
+        | "netlab_disable_uplink"
         | "netlab_create_node"
         | "netlab_delete_node"
         | "netlab_set_node_appearance"

@@ -250,6 +250,60 @@ pub(super) fn build_node_request(form: &NodeForm) -> Result<NodeCreateRequest, S
     })
 }
 
+/// Valida el formulario de uplink y construye la petición al backend.
+///
+/// Reglas: prefijo /24–/30; modo `bridge` exige interfaz física válida y no
+/// admite NAT ni servidor DHCP de NetLab; modo `nat` con cliente DHCP exige
+/// servidor DHCP y el prefijo /30 no puede ofrecer DHCP.
+pub(super) fn uplink_form_request(form: &UplinkForm) -> Result<UplinkRequest, String> {
+    if !(24..=30).contains(&form.prefix) {
+        return Err("el prefijo IPv4 debe estar entre /24 y /30".to_string());
+    }
+    let host_if = non_empty(&form.host_if);
+    if let Some(name) = host_if.as_deref() {
+        crate::validate::validate_ifname(name)
+            .map_err(|_| format!("nombre de interfaz del host inválido: {name}"))?;
+    }
+    let mode = form.mode;
+    let (nat, dhcp_server, dhcp_client) = match mode {
+        UplinkMode::Nat => {
+            let dhcp_server = form.dhcp_server;
+            if dhcp_server && form.prefix == 30 {
+                return Err(
+                    "el prefijo /30 no permite el servidor DHCP del uplink; usa /29 o mayor"
+                        .to_string(),
+                );
+            }
+            let dhcp_client = form.dhcp_client;
+            if dhcp_client && !dhcp_server {
+                return Err(
+                    "para que el router use DHCP debes activar el servidor DHCP de NetLab"
+                        .to_string(),
+                );
+            }
+            (form.nat, dhcp_server, dhcp_client)
+        }
+        UplinkMode::Bridge => {
+            if host_if.is_none() {
+                return Err(
+                    "indica la interfaz física del host para el puente L2 (por ejemplo eth0)"
+                        .to_string(),
+                );
+            }
+            (false, false, true)
+        }
+    };
+    Ok(UplinkRequest {
+        mode: Some(mode),
+        nat: Some(nat),
+        l2: Some(true),
+        host_if,
+        prefix: Some(form.prefix),
+        dhcp_server,
+        dhcp_client,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,5 +446,74 @@ mod tests {
         assert!(build_node_request(&form)
             .unwrap_err()
             .contains("Nombre de nodo"));
+    }
+
+    #[test]
+    fn uplink_nat_por_defecto_es_valido_y_completo() {
+        let form = UplinkForm::default();
+        let req = uplink_form_request(&form).expect("formulario por defecto válido");
+        assert_eq!(req.mode, Some(UplinkMode::Nat));
+        assert_eq!(req.nat, Some(true));
+        assert_eq!(req.l2, Some(true));
+        assert_eq!(req.prefix, Some(24));
+        assert_eq!(req.host_if, None);
+        assert!(req.dhcp_server);
+        assert!(req.dhcp_client);
+    }
+
+    #[test]
+    fn uplink_nat_valida_prefijo_y_dhcp() {
+        let mut form = UplinkForm {
+            prefix: 23,
+            ..Default::default()
+        };
+        assert!(uplink_form_request(&form).unwrap_err().contains("prefijo"));
+
+        form.prefix = 30;
+        assert!(uplink_form_request(&form).unwrap_err().contains("/30"));
+
+        form.dhcp_server = false;
+        form.dhcp_client = true;
+        let err = uplink_form_request(&form).unwrap_err();
+        assert!(err.contains("servidor DHCP"), "{err}");
+
+        form.dhcp_client = false;
+        let req = uplink_form_request(&form).expect("/30 sin DHCP es válido");
+        assert_eq!(req.prefix, Some(30));
+        assert!(!req.dhcp_server);
+        assert!(!req.dhcp_client);
+
+        let form = UplinkForm {
+            host_if: "nluplink7".into(),
+            nat: false,
+            dhcp_server: true,
+            dhcp_client: false,
+            ..Default::default()
+        };
+        let req = uplink_form_request(&form).expect("NAT sin masquerade y router estático");
+        assert_eq!(req.host_if.as_deref(), Some("nluplink7"));
+        assert_eq!(req.nat, Some(false));
+        assert!(req.dhcp_server);
+        assert!(!req.dhcp_client);
+    }
+
+    #[test]
+    fn uplink_puente_exige_interfaz_fisica_y_usa_dhcp_cliente() {
+        let mut form = UplinkForm {
+            mode: UplinkMode::Bridge,
+            host_if: String::new(),
+            ..Default::default()
+        };
+        assert!(uplink_form_request(&form)
+            .unwrap_err()
+            .contains("interfaz física"));
+        form.host_if = "lo".into();
+        assert!(uplink_form_request(&form).unwrap_err().contains("interfaz"));
+        form.host_if = "eth0".into();
+        let req = uplink_form_request(&form).expect("puente válido");
+        assert_eq!(req.mode, Some(UplinkMode::Bridge));
+        assert_eq!(req.nat, Some(false));
+        assert!(!req.dhcp_server);
+        assert!(req.dhcp_client);
     }
 }

@@ -379,6 +379,11 @@ impl NativeApp {
                 format!("Se desconectará el cable lógico «{cable}» y se borrarán sus primitivas auxiliares."),
                 false,
             ),
+            ConfirmAction::DisableUplink { .. } => (
+                "Desactivar uplink",
+                "Se retirará la configuración de red del uplink en el laboratorio y el helper root eliminará el veth o macvlan, las reglas NAT y el servidor DHCP del host. El cable del nodo Internet se conserva para poder reautorizarlo.".to_string(),
+                false,
+            ),
             ConfirmAction::RestoreSnapshot { vm, snap, .. } => (
                 "Restaurar instantánea",
                 format!("Se restaurará la instantánea «{snap}» de «{vm}». El estado actual de la VM se perderá."),
@@ -458,6 +463,16 @@ impl NativeApp {
                 self.spawn_action("Desconectar cable", move |c| {
                     c.disconnect_cable(&lab, &cable)?;
                     Ok(String::new())
+                });
+            }
+            ConfirmAction::DisableUplink { lab } => {
+                self.spawn_action("Desactivar uplink", move |c| {
+                    let res = c.disable_uplink(&lab)?;
+                    Ok(res
+                        .get("detail")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("uplink desactivado")
+                        .to_string())
                 });
             }
             ConfirmAction::RestoreSnapshot { lab, vm, snap } => {
