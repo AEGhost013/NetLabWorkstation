@@ -35,7 +35,8 @@ control del supervisor:
 | `configure_router` | `name`, `config`, `ports` | Configurar router netns |
 | `set_master` | `iface`, `master?` | Esclavizar/liberar interfaz |
 | `add_node_port` / `del_node_port` | `node`, `port?` | Añadir/quitar puerto lógico |
-| `set_uplink_info` | `info: UplinkInfo` | Registrar uplink del nodo Internet |
+| `set_uplink_info` | `info: UplinkInfo` | Registrar uplink del nodo Internet y colocar su extremo |
+| `clear_uplink` | — | Desactivar uplink: detener DHCP cliente, devolver extremo y limpiar direcciones/rutas |
 | `restore_logical` | `logical: LogicalConfig` | Restaurar topología lógica; si viene vacía, sintetizarla desde L2 |
 | `config` | — | Exportar topología lógica |
 | `record` | `action`, `ok`, `detail` | Añadir evento de auditoría |
@@ -100,7 +101,7 @@ Alpine Tiny Cloud.
 `color` e `icon` son opcionales (cadena vacía = apariencia predeterminada del
 tipo de nodo); se persisten en `lab.json` y en las exportaciones.
 
-`LogicalPort`: `{ id, name, nic?, ifname?, ipv4?, mac?, addresses: [] }`.
+`LogicalPort`: `{ id, name, nic?, ifname?, ipv4?, mac?, addresses: [], dhcp }`; `dhcp: true` indica que la dirección la gestiona el cliente DHCP del router. `connector` (opcional) se documenta abajo.
 
 `RouterConfig`: `{ forwarding, nat, default_gateway?, wan_port? }`.
 
@@ -123,9 +124,23 @@ tipo de nodo); se persisten en `lab.json` y en las exportaciones.
 ### Uplink — `UplinkInfo`
 
 ```json
-{ "host_if": "nluplink0", "host_ip": "10.213.5.1",
-  "lab_ip": "10.213.5.2", "subnet": "10.213.5.0/30", "nat": true }
+{
+  "host_if": "nluplink0",
+  "host_ip": "10.213.5.1",
+  "lab_ip": "10.213.5.2",
+  "subnet": "10.213.5.0/24",
+  "nat": true,
+  "mode": "nat",
+  "prefix": 24,
+  "dhcp_server": true,
+  "dhcp_client": true
+}
 ```
+
+`mode` es `nat` o `bridge`. En `bridge`, `host_if` es la interfaz física del
+host y `host_ip`/`lab_ip`/`subnet` pueden venir vacíos porque la IP procede del
+DHCP externo. Los campos nuevos tienen valores por defecto compatibles con
+JSON antiguos (`mode: nat`, `prefix: 24`, DHCP desactivado).
 
 ### Topología lógica — `LogicalConfig`
 

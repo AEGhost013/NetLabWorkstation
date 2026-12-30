@@ -108,7 +108,8 @@ estado real del laboratorio (`lab` ignora el nombre). Lanzar un plugin registra
 | `GET` | `/api/labs/{id}/topology-snapshots` | — | `{snapshots: TopologySnapshotSummary[]}` |
 | `POST` | `/api/labs/{id}/topology-snapshots` | `{name}` | `TopologySnapshotSummary` |
 | `POST` | `/api/labs/{id}/topology-snapshots/{name}/restore` | — | `{lab, warnings}` (crea lab nuevo) |
-| `POST` | `/api/labs/{id}/uplink` | `{nat?: bool, host_if?: string, l2?: bool}` | `{ok: true, detail}`; registra evento `uplink` en auditoría |
+| `POST` | `/api/labs/{id}/uplink` | `UplinkRequest` (`mode?`, `host_if?`, `prefix?`, `nat?`, `dhcp_server?`, `dhcp_client?`, `l2?`) | `{ok: true, detail}`; autoriza o reaplica el uplink y registra `uplink` en auditoría |
+| `DELETE` | `/api/labs/{id}/uplink` | — | `{ok: true, detail}`; limpia la configuración del lab y los recursos del host; registra `uplink-disable` |
 
 ### Topología lógica, cables y routers
 
@@ -301,11 +302,32 @@ son retrocompatibles; `equipment_sizes` guarda la huella/altura propia de cada
 equipo y el resto usa el perfil de su subtipo. Todos los campos del plan tienen
 valores por defecto para compatibilidad.
 
-### `UplinkBody`
+### `UplinkRequest`
 
 ```json
-{ "nat": true, "host_if": "nluplink0", "l2": true }
+{
+  "mode": "nat",
+  "host_if": "nluplink0",
+  "prefix": 24,
+  "nat": true,
+  "dhcp_server": true,
+  "dhcp_client": true
+}
 ```
+
+- `mode`: `nat` (veth host↔lab con subred `10.213.<octeto>.0/<prefix>` y NAT
+  opcional) o `bridge` (macvlan L2 sobre `host_if`, sin NAT ni servidor DHCP de
+  NetLab; el router actúa como cliente DHCP de la red física).
+- `host_if`: opcional en `nat` (por defecto `nluplink0`); obligatoria en
+  `bridge` y debe ser una interfaz física existente del host.
+- `prefix`: `/24`–`/30` en modo `nat` (por defecto `24`).
+- `dhcp_server`: solo `nat`, requiere `/29` o mayor y `dnsmasq`; levanta el
+  servidor DHCP en el extremo host del veth.
+- `dhcp_client`: el router netns obtiene IP por DHCP (en `nat` exige
+  `dhcp_server`; en `bridge` siempre se usa DHCP externo).
+- `l2`/`nat` históricos se siguen aceptando; la UI y el MCP envían `mode`,
+  `prefix` y los indicadores DHCP. `POST` limpia el uplink anterior antes de
+  reaplicar; `DELETE` lo desactiva sin borrar el cable del nodo Internet.
 
 ## Errores y respuestas del supervisor
 

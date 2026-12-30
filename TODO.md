@@ -9,7 +9,7 @@
 - [x] Cliente HTTP y MCP: `create_uplink`/`disable_uplink` y herramientas `netlab_create_uplink` (nuevos parámetros) y `netlab_disable_uplink`.
 - [x] Frontend nativo: diálogo de uplink con selector de modo y descripciones, prefijo, NAT, DHCP servidor/cliente, reaplicar, desactivar con confirmación, y resúmenes en vista de red e inspector.
 - [x] Documentación sincronizada (`README.md`, `AGENTS.md`, `docs/`) y pruebas unitarias/E2E de validación y parseo.
-- [ ] Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release`, `bash -n install.sh plugins/wireshark/run`).
+- [x] Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release`, `bash -n install.sh plugins/wireshark/run`).
 
 ---
 

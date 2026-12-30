@@ -133,7 +133,8 @@ Identificadores de nodo lógico: `vm:<nombre>`, `rt:<nombre>`, `br:<nombre>`,
 
 | Herramienta | Argumentos | Uso |
 |---|---|---|
-| `netlab_create_uplink` | `lab_id`, `nat?`, `host_if?`, `l2?` | **Privilegiada**: veth host↔netns y NAT opcional mediante helper sudo; requiere autorización explícita y regla sudoers. `l2: true` no asigna IP/ruta y el supervisor coloca el extremo según el cable del nodo Internet |
+| `netlab_create_uplink` | `lab_id`, `mode?` (`nat`/`bridge`), `host_if?`, `prefix?` (`24`–`30`), `nat?`, `dhcp_server?`, `dhcp_client?`, `l2?` | **Privilegiada**: autoriza o reaplica el uplink mediante helper sudo. `nat`: veth host↔netns con subred `10.213.<octeto>.0/<prefix>`, NAT opcional y servidor DHCP `dnsmasq` opcional; `bridge`: macvlan L2 sobre interfaz física existente sin tocar la red del host, con DHCP externo o estático en las VMs. Requiere autorización explícita y regla sudoers |
+| `netlab_disable_uplink` | `lab_id` | **Privilegiada**: desactiva el uplink, limpia direcciones/rutas del lab y elimina veth/macvlan, NAT y DHCP del host mediante helper sudo |
 
 ### Plugins
 
@@ -150,7 +151,7 @@ Identificadores de nodo lógico: `vm:<nombre>`, `rt:<nombre>`, `br:<nombre>`,
 - El MCP hereda todas las validaciones y la auditoría de la API.
 - Las acciones destructivas o privilegiadas (`netlab_delete_lab`,
   `netlab_delete_vm`, `netlab_delete_bridge`, `netlab_delete_link`,
-  `netlab_delete_node`, `netlab_create_uplink`) solo deben invocarse con
+  `netlab_delete_node`, `netlab_create_uplink`, `netlab_disable_uplink`) solo deben invocarse con
   confirmación explícita del usuario; la descripción de cada herramienta se lo
   indica al modelo.
 - Los fallos de herramienta se devuelven como resultado MCP con `isError: true`
