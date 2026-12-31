@@ -146,7 +146,7 @@ fn resource_card(
         let painter = ui.painter_at(rect);
         painter.rect(
             rect,
-            egui::CornerRadius::same(4),
+            egui::CornerRadius::same(RADIUS_SM),
             fill,
             stroke,
             egui::StrokeKind::Inside,

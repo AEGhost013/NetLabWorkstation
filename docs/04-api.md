@@ -164,7 +164,10 @@ estado real del laboratorio (`lab` ignora el nombre). Lanzar un plugin registra
 ### WebSockets
 
 Todos exigen token por query (`?token=…`) y, salvo que se indique, el
-laboratorio existente. Los binarios/texto se reenvían tal cual.
+laboratorio existente. Los binarios/texto se reenvían tal cual. En los shells PTY
+(`/ws/.../shell`), un frame `Ping` con payload `netlab-resize:<cols>x<rows>` ajusta
+el `winsize` de la PTY; el backend traduce esa orden al protocolo de tramas con el
+socket Unix del supervisor (`shell.sock`).
 
 | Ruta | Uso | Errores |
 |---|---|---|

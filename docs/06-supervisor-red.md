@@ -81,6 +81,10 @@ su laboratorio.
   `serial.log` (buffer circular de 64 KiB), un buffer de historial y los
   clientes conectados a `term.sock` (WebSocket `/ws/.../serial`). Expone el log
   vía `GET .../serial?tail=`.
+- **Shell PTY**: la entrada cliente → `shell.sock` viaja en tramas con longitud
+  (datos de teclado/pegado y redimensionado `cols`/`rows`), de modo que el
+  supervisor aplica `TIOCSWINSZ` al maestro de la PTY y el kernel envía
+  `SIGWINCH` al shell.
 - **VNC**: QEMU escucha en `vnc.sock`; el backend hace de proxy WebSocket ↔
   socket Unix para el cliente VNC nativo.
 

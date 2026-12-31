@@ -413,6 +413,11 @@ impl NativeApp {
                     )
                 }
             }
+            ConfirmAction::Exit => (
+                "Cerrar NetLab Workstation",
+                "Se cerrará la aplicación y se cerrarán las ventanas de consolas abiertas. ¿Quieres salir?".to_string(),
+                false,
+            ),
         };
         self.confirm = Some(ConfirmDialog {
             title: title.to_string(),
@@ -507,6 +512,9 @@ impl NativeApp {
                     let name = path.rsplit('/').next().unwrap_or(&path).to_string();
                     Ok(name)
                 });
+            }
+            ConfirmAction::Exit => {
+                self.exit_confirmed = true;
             }
         }
     }

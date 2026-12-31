@@ -91,7 +91,14 @@ impl NativeApp {
                     "error" => palette().err,
                     _ => palette().muted,
                 };
-                ui.label(egui::RichText::new(format!("• {}", state_label(&vm.state))).color(color));
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} {}",
+                        egui_phosphor::regular::DOT,
+                        state_label(&vm.state)
+                    ))
+                    .color(color),
+                );
                 ui.label(
                     egui::RichText::new(format!(
                         "{} MiB · {} vCPU · {} GiB",

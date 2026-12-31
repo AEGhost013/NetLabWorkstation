@@ -28,6 +28,7 @@ impl eframe::App for NativeApp {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root_ui.ctx().clone();
         self.status_hint = None;
+        self.handle_exit_requests(&ctx);
         help::begin_frame(&ctx);
         help::sync_mode(&ctx, self.help_mode);
         while let Ok(msg) = self.rx.try_recv() {
@@ -36,8 +37,12 @@ impl eframe::App for NativeApp {
         self.sync_theme(&ctx);
         if !self.boot.booted {
             self.show_boot_screen(&ctx, 1.0);
+            self.dialog_confirm(&ctx);
             ctx.request_repaint_after(Duration::from_millis(80));
             return;
+        }
+        if self.view != View::Welcome {
+            self.welcome_visible_last_frame = false;
         }
         let now = Instant::now();
         let mut fade_alpha = 0.0;
@@ -132,10 +137,10 @@ impl eframe::App for NativeApp {
 }
 
 impl NativeApp {
-    /// Dibuja la pantalla de carga superpuesta a toda la ventana. Con
+    /// Dibuja la pantalla de carga centrada sobre toda la ventana. Con
     /// `opacity < 1.0` se usa como fundido de salida sobre la interfaz ya lista.
     fn show_boot_screen(&mut self, ctx: &egui::Context, opacity: f32) {
-        use crate::native::boot::{BootCommand, BootStepStatus};
+        use crate::native::boot::BootStepStatus;
 
         let steps = self.boot.steps.clone();
         let error = self.boot.error.clone();
@@ -160,43 +165,49 @@ impl NativeApp {
                     egui::Id::unique("boot-screen-block"),
                     egui::Sense::click(),
                 );
-                let card_width = (full.width() - 48.0).clamp(360.0, 680.0);
-                let top_space = (full.height() * 0.08).clamp(18.0, 72.0);
-                ui.vertical_centered(|ui| {
-                    ui.add_space(top_space);
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(card_width, 0.0),
-                        egui::Layout::top_down(egui::Align::LEFT),
-                        |ui| {
-                            egui::Frame::new()
-                                .fill(palette().panel_fill)
-                                .stroke(egui::Stroke::new(1.0, palette().border))
-                                .corner_radius(egui::CornerRadius::same(8))
-                                .inner_margin(egui::Margin::same(24))
-                                .show(ui, |ui| {
-                                    ui.set_width(card_width - 48.0);
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            egui::RichText::new(egui_phosphor::regular::NETWORK)
-                                                .size(28.0)
-                                                .color(palette().accent),
-                                        );
-                                        ui.vertical(|ui| {
-                                            ui.label(
-                                                egui::RichText::new("NetLab Workstation")
-                                                    .size(22.0)
-                                                    .strong(),
-                                            );
-                                            ui.label(
-                                                egui::RichText::new(
-                                                    "Laboratorios de red aislados",
-                                                )
-                                                .small()
-                                                .color(palette().muted),
-                                            );
-                                        });
-                                    });
-                                    ui.add_space(SPACE_LG);
+            });
+        let card_width = (rect.width() - 48.0).clamp(360.0, 680.0);
+        egui::Window::new("NetLab Workstation")
+            .id(egui::Id::unique("boot-screen-window"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .movable(true)
+            .collapsible(false)
+            .resizable(false)
+            .title_bar(false)
+            .frame(egui::Frame::new())
+            .show(ctx, |ui| {
+                ui.set_opacity(opacity);
+                egui::Frame::new()
+                    .fill(palette().panel_fill)
+                    .stroke(egui::Stroke::new(1.0, palette().border))
+                    .corner_radius(egui::CornerRadius::same(RADIUS_SM))
+                    .inner_margin(egui::Margin::same(24))
+                    .show(ui, |ui| {
+                        ui.set_width(card_width - 48.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(egui_phosphor::regular::NETWORK)
+                                    .size(28.0)
+                                    .color(palette().accent),
+                            );
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    egui::RichText::new("NetLab Workstation")
+                                        .size(22.0)
+                                        .strong(),
+                                );
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "v{} · Laboratorios de red aislados",
+                                        env!("CARGO_PKG_VERSION")
+                                    ))
+                                    .small()
+                                    .color(palette().muted),
+                                );
+                            });
+                        });
+                        ui.add_space(SPACE_LG);
 
                                     for (index, step) in steps.iter().enumerate() {
                                         ui.horizontal(|ui| {
@@ -393,10 +404,7 @@ impl NativeApp {
                                                 }
                                             });
                                     }
-                                });
-                        },
-                    );
-                });
+                    });
             });
 
         if retry {
@@ -410,8 +418,29 @@ impl NativeApp {
             }
         }
         if close {
-            let _ = self.boot_cmd.send(BootCommand::Shutdown);
+            self.confirm_action(ConfirmAction::Exit);
+        }
+    }
+
+    /// Intercepta el cierre de la ventana principal para pedir confirmación.
+    /// El cierre real solo se permite tras confirmar en el diálogo de salida.
+    fn handle_exit_requests(&mut self, ctx: &egui::Context) {
+        let close_requested = ctx.input(|input| input.viewport().close_requested());
+        if close_requested && !self.exit_confirmed {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.confirm.is_none() {
+                self.confirm_action(ConfirmAction::Exit);
+            }
+        }
+        if self.exit_confirmed {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Solicita la salida de la aplicación mostrando antes la confirmación.
+    pub(in crate::native) fn request_exit(&mut self) {
+        if self.confirm.is_none() {
+            self.confirm_action(ConfirmAction::Exit);
         }
     }
 

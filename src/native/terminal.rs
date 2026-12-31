@@ -12,6 +12,7 @@ use crate::native::api::{enc, ApiClient};
 use crate::native::app::{palette, DrawerTab, NativeApp, TermCmd, TermSelection, TerminalSession};
 use crate::native::term_emu::TermEmu;
 use crate::native::window_layout::WindowKind;
+use crate::protocol::encode_resize_ping;
 use eframe::egui::{self, Color32};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
@@ -19,8 +20,24 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const TERM_FONT_SIZE: f32 = 13.0;
-const CELL_W: f32 = 8.4;
-const CELL_H: f32 = 17.0;
+/// Rango de celdas que la rejilla puede adoptar al redimensionar la ventana.
+const MIN_TERM_COLS: usize = 20;
+const MIN_TERM_ROWS: usize = 5;
+const MAX_TERM_COLS: usize = 500;
+const MAX_TERM_ROWS: usize = 200;
+/// Margen interior del marco de la terminal (6 px por lado).
+const TERM_FRAME_PAD: f32 = 12.0;
+
+/// Avance real de la fuente monoespaciada y alto de fila en píxeles.
+fn terminal_cell_size(ui: &mut egui::Ui) -> (f32, f32) {
+    let font = egui::FontId::monospace(TERM_FONT_SIZE);
+    ui.fonts_mut(|fonts| {
+        (
+            fonts.glyph_width(&font, 'M').max(1.0),
+            fonts.row_height(&font).max(1.0),
+        )
+    })
+}
 
 /// Crea una sesión WebSocket de terminal y su hilo lector sin asociarla a
 /// ningún contenedor; la usan el cajón y las ventanas de consola serial.
@@ -51,6 +68,13 @@ pub(in crate::native) fn connect_terminal(
                         match cmd {
                             TermCmd::Data(data) => {
                                 if ws.send(Message::Text(data.into())).is_err() {
+                                    close = true;
+                                    break;
+                                }
+                            }
+                            TermCmd::Resize { cols, rows } => {
+                                let payload = encode_resize_ping(cols, rows);
+                                if ws.send(Message::Ping(payload.into())).is_err() {
                                     close = true;
                                     break;
                                 }
@@ -102,6 +126,7 @@ pub(in crate::native) fn connect_terminal(
         input,
         alive,
         focus_pending: AtomicBool::new(true),
+        paste_pending: AtomicBool::new(false),
         selection: Mutex::new(None),
     }
 }
@@ -173,9 +198,9 @@ pub(in crate::native) fn draw_terminal_session(
         ui.strong(&session.title);
         ui.label(
             egui::RichText::new(if alive {
-                "• conectada"
+                format!("{} conectada", egui_phosphor::regular::RECORD)
             } else {
-                "○ cerrada"
+                format!("{} cerrada", egui_phosphor::regular::CIRCLE)
             })
             .color(if alive {
                 crate::native::app::palette().accent
@@ -195,28 +220,49 @@ pub(in crate::native) fn draw_terminal_session(
             close = true;
         }
     });
-    let footer_height = 46.0;
-    let term_height = (ui.available_height() - footer_height).max(160.0);
+    let footer_height = if alive { 46.0 } else { 66.0 };
+    let (cell_w, cell_h) = terminal_cell_size(ui);
+    let term_height = (ui.available_height() - footer_height)
+        .max(MIN_TERM_ROWS as f32 * cell_h + 8.0 + TERM_FRAME_PAD);
     let input_id = ui.make_persistent_id(("terminal-input", &session.title));
     let focus_pending = session.focus_pending.swap(false, Ordering::SeqCst);
+    let force_paste = session.paste_pending.swap(false, Ordering::SeqCst);
     let mut typed: Vec<u8> = Vec::new();
+    let mut resized: Option<(usize, usize)> = None;
     egui::Frame::group(ui.style())
         .fill(palette().terminal_bg)
+        .inner_margin(egui::Margin::same(6))
         .show(ui, |ui| {
-            egui::ScrollArea::both()
-                .id_salt(("terminal-output", &session.title))
-                .max_height(term_height)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    typed = draw_terminal(
-                        ui,
-                        &session.screen,
-                        &session.selection,
-                        input_id,
-                        focus_pending,
-                    );
-                });
+            let avail_w = ui.available_width();
+            let avail_h = (term_height - TERM_FRAME_PAD).max(1.0);
+            let cols = (((avail_w - 8.0) / cell_w).floor().max(0.0) as usize)
+                .clamp(MIN_TERM_COLS, MAX_TERM_COLS);
+            let rows = (((avail_h - 8.0) / cell_h).floor().max(0.0) as usize)
+                .clamp(MIN_TERM_ROWS, MAX_TERM_ROWS);
+            let draw = draw_terminal(
+                ui,
+                session,
+                input_id,
+                focus_pending,
+                TerminalGrid {
+                    cols,
+                    rows,
+                    cell_w,
+                    cell_h,
+                },
+                force_paste,
+            );
+            typed = draw.bytes;
+            resized = draw.resized;
         });
+    if let Some((cols, rows)) = resized {
+        if alive {
+            let _ = session.input.send(TermCmd::Resize {
+                cols: cols as u16,
+                rows: rows as u16,
+            });
+        }
+    }
     if !typed.is_empty() && alive {
         let _ = session
             .input
@@ -242,6 +288,7 @@ pub(in crate::native) fn draw_terminal_session(
             quick_button_clicked = true;
         }
         if ui.button("Pegar").clicked() {
+            session.paste_pending.store(true, Ordering::SeqCst);
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             quick_button_clicked = true;
@@ -268,7 +315,7 @@ pub(in crate::native) fn draw_terminal_session(
         }
         ui.label(
             egui::RichText::new(
-                "Clic para enfocar · Arrastra para seleccionar · Ctrl+Shift+C/V copiar/pegar · \
+                "Clic para enfocar · Arrastra para seleccionar · Ctrl+V / Ctrl+Shift+V pegar · \
                  Tab y flechas directas.",
             )
             .color(crate::native::app::palette().muted)
@@ -290,9 +337,16 @@ pub(in crate::native) fn draw_terminal_session(
 
 const TERM_SEL_BG: Color32 = Color32::from_rgba_premultiplied(50, 95, 160, 140);
 
-fn pos_to_cell(pos: egui::Pos2, origin: egui::Pos2, rows: usize, cols: usize) -> (usize, usize) {
-    let col = ((pos.x - origin.x) / CELL_W).floor().max(0.0) as usize;
-    let row = ((pos.y - origin.y) / CELL_H).floor().max(0.0) as usize;
+fn pos_to_cell(
+    pos: egui::Pos2,
+    origin: egui::Pos2,
+    rows: usize,
+    cols: usize,
+    cell_w: f32,
+    cell_h: f32,
+) -> (usize, usize) {
+    let col = ((pos.x - origin.x) / cell_w).floor().max(0.0) as usize;
+    let row = ((pos.y - origin.y) / cell_h).floor().max(0.0) as usize;
     (
         row.min(rows.saturating_sub(1)),
         col.min(cols.saturating_sub(1)),
@@ -319,23 +373,55 @@ fn copy_terminal_selection(
     *sel_guard = None;
 }
 
-/// Dibuja la rejilla de la terminal, captura teclado y selección si tiene foco
-/// y devuelve los bytes que deben enviarse al PTY.
+/// Resultado de dibujar una terminal en un frame.
+struct TerminalDraw {
+    bytes: Vec<u8>,
+    resized: Option<(usize, usize)>,
+}
+
+/// Dibuja la rejilla de la terminal, la redimensiona al tamaño disponible,
+/// captura teclado y selección si tiene foco y devuelve los bytes que deben
+/// enviarse al PTY.
+struct TerminalGrid {
+    cols: usize,
+    rows: usize,
+    cell_w: f32,
+    cell_h: f32,
+}
+
 fn draw_terminal(
     ui: &mut egui::Ui,
-    screen: &Arc<Mutex<TermEmu>>,
-    selection: &Mutex<Option<TermSelection>>,
+    session: &TerminalSession,
     input_id: egui::Id,
     focus_pending: bool,
-) -> Vec<u8> {
+    grid: TerminalGrid,
+    force_paste: bool,
+) -> TerminalDraw {
+    let TerminalGrid {
+        cols,
+        rows,
+        cell_w,
+        cell_h,
+    } = grid;
+    let screen = &session.screen;
+    let selection = &session.selection;
+    let paste_pending = &session.paste_pending;
     let mut typed = Vec::new();
-    let Ok(emu) = screen.lock() else {
-        return typed;
+    let mut resized = None;
+    let Ok(mut emu) = screen.lock() else {
+        return TerminalDraw {
+            bytes: typed,
+            resized,
+        };
     };
+    if emu.cols != cols || emu.rows != rows {
+        emu.resize(cols, rows);
+        resized = Some((cols, rows));
+    }
     let font = egui::FontId::monospace(TERM_FONT_SIZE);
     let size = egui::vec2(
-        emu.cols as f32 * CELL_W + 8.0,
-        emu.rows as f32 * CELL_H + 8.0,
+        emu.cols as f32 * cell_w + 8.0,
+        emu.rows as f32 * cell_h + 8.0,
     );
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let response = ui.interact(rect, input_id, egui::Sense::click_and_drag());
@@ -345,14 +431,14 @@ fn draw_terminal(
     if let Ok(mut sel_guard) = selection.lock() {
         if response.double_clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
-                let (row, col) = pos_to_cell(pos, origin, emu.rows, emu.cols);
+                let (row, col) = pos_to_cell(pos, origin, emu.rows, emu.cols, cell_w, cell_h);
                 *sel_guard = emu
                     .word_range_at(row, col)
                     .map(|(anchor, head)| TermSelection { anchor, head });
             }
         } else if response.drag_started_by(egui::PointerButton::Primary) {
             if let Some(pos) = response.interact_pointer_pos() {
-                let cell = pos_to_cell(pos, origin, emu.rows, emu.cols);
+                let cell = pos_to_cell(pos, origin, emu.rows, emu.cols, cell_w, cell_h);
                 *sel_guard = Some(TermSelection {
                     anchor: cell,
                     head: cell,
@@ -360,7 +446,7 @@ fn draw_terminal(
             }
         } else if response.dragged_by(egui::PointerButton::Primary) {
             if let Some(pos) = response.interact_pointer_pos() {
-                let cell = pos_to_cell(pos, origin, emu.rows, emu.cols);
+                let cell = pos_to_cell(pos, origin, emu.rows, emu.cols, cell_w, cell_h);
                 if let Some(sel) = sel_guard.as_mut() {
                     sel.head = cell;
                 } else {
@@ -382,13 +468,13 @@ fn draw_terminal(
     painter.rect_filled(rect, 2.0, palette().terminal_bg);
     let origin = rect.min + egui::vec2(4.0, 4.0);
     for row in 0..emu.rows {
-        let y = origin.y + row as f32 * CELL_H;
+        let y = origin.y + row as f32 * cell_h;
         // Fondos de celda (SGR 40-47, 100-107 y 48;...).
         for col in 0..emu.cols {
             if let Some(bg) = emu.grid[row * emu.cols + col].bg {
                 let cell_rect = egui::Rect::from_min_size(
-                    egui::pos2(origin.x + col as f32 * CELL_W, y),
-                    egui::vec2(CELL_W, CELL_H),
+                    egui::pos2(origin.x + col as f32 * cell_w, y),
+                    egui::vec2(cell_w, cell_h),
                 );
                 painter.rect_filled(cell_rect, 0.0, bg);
             }
@@ -400,8 +486,8 @@ fn draw_terminal(
                 let col_end = if row == r1 { c1 } else { emu.cols - 1 };
                 if col_start <= col_end {
                     let sel_rect = egui::Rect::from_min_size(
-                        egui::pos2(origin.x + col_start as f32 * CELL_W, y),
-                        egui::vec2((col_end - col_start + 1) as f32 * CELL_W, CELL_H),
+                        egui::pos2(origin.x + col_start as f32 * cell_w, y),
+                        egui::vec2((col_end - col_start + 1) as f32 * cell_w, cell_h),
                     );
                     painter.rect_filled(sel_rect, 0.0, TERM_SEL_BG);
                 }
@@ -438,7 +524,7 @@ fn draw_terminal(
                 color
             };
             painter.text(
-                egui::pos2(origin.x + start as f32 * CELL_W, y),
+                egui::pos2(origin.x + start as f32 * cell_w, y),
                 egui::Align2::LEFT_TOP,
                 run,
                 font.clone(),
@@ -449,10 +535,10 @@ fn draw_terminal(
     if emu.cursor_visible && emu.cursor_row < emu.rows && emu.cursor_col < emu.cols {
         let cursor = egui::Rect::from_min_size(
             egui::pos2(
-                origin.x + emu.cursor_col as f32 * CELL_W,
-                origin.y + emu.cursor_row as f32 * CELL_H,
+                origin.x + emu.cursor_col as f32 * cell_w,
+                origin.y + emu.cursor_row as f32 * cell_h,
             ),
-            egui::vec2(CELL_W, CELL_H),
+            egui::vec2(cell_w, cell_h),
         );
         painter.rect_stroke(
             cursor,
@@ -470,7 +556,11 @@ fn draw_terminal(
     let cols = emu.cols;
     drop(emu);
 
-    if response.has_focus() {
+    let focused = response.has_focus();
+    if force_paste && !focused {
+        response.request_focus();
+    }
+    if focused || force_paste {
         ui.memory_mut(|memory| {
             memory.set_focus_lock_filter(
                 input_id,
@@ -484,19 +574,30 @@ fn draw_terminal(
         });
         let has_selection = current_selection.is_some();
         let actions = ui.input(|input| {
-            process_terminal_events(
-                &input.events,
-                input.modifiers,
-                cursor_keys_app,
-                bracketed_paste,
-                has_selection,
-            )
+            if focused {
+                process_terminal_events(
+                    &input.events,
+                    input.modifiers,
+                    cursor_keys_app,
+                    bracketed_paste,
+                    has_selection,
+                )
+            } else {
+                // El botón «Pegar» puede llegar en un frame sin foco de
+                // teclado: consume al menos el pegado pendiente sin reenviar
+                // otras teclas.
+                TerminalInputActions {
+                    bytes: paste_events_to_bytes(&input.events, bracketed_paste),
+                    ..TerminalInputActions::default()
+                }
+            }
         });
         typed = actions.bytes;
         if actions.copy {
             copy_terminal_selection(ui.ctx(), screen, selection);
         }
         if actions.paste_request {
+            paste_pending.store(true, Ordering::SeqCst);
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
         }
@@ -512,8 +613,9 @@ fn draw_terminal(
             ui.memory_mut(|m| m.request_focus(input_id));
             ui.close();
         }
-        if ui.button("Pegar (Ctrl+Shift+V)").clicked() {
+        if ui.button("Pegar (Ctrl+V / Ctrl+Shift+V)").clicked() {
             ui.memory_mut(|m| m.request_focus(input_id));
+            paste_pending.store(true, Ordering::SeqCst);
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             ui.close();
@@ -541,7 +643,37 @@ fn draw_terminal(
         }
     });
 
-    typed
+    TerminalDraw {
+        bytes: typed,
+        resized,
+    }
+}
+
+/// Extrae solo los eventos de pegado de la entrada (usado cuando el foco aún
+/// no está en la terminal pero hay un pegado solicitado por botón/menú).
+fn paste_events_to_bytes(events: &[egui::Event], bracketed_paste: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    for event in events {
+        if let egui::Event::Paste(text) = event {
+            out.extend_from_slice(&encode_pasted_text(text, bracketed_paste));
+        }
+    }
+    out
+}
+
+/// Normaliza saltos de línea y aplica `bracketed paste` si el emulador lo
+/// anunció.
+fn encode_pasted_text(text: &str, bracketed_paste: bool) -> Vec<u8> {
+    let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
+    if bracketed_paste {
+        let mut out = Vec::with_capacity(normalized.len() + 12);
+        out.extend_from_slice(b"\x1b[200~");
+        out.extend_from_slice(normalized.as_bytes());
+        out.extend_from_slice(b"\x1b[201~");
+        out
+    } else {
+        normalized.into_bytes()
+    }
 }
 
 /// Resultado de procesar los eventos de entrada de egui sobre la terminal.
@@ -628,6 +760,10 @@ pub(in crate::native) fn process_terminal_events(
                     actions.copy = true;
                     continue;
                 }
+                if ctrl && !modifiers.shift && !modifiers.alt && *key == egui::Key::V {
+                    actions.paste_request = true;
+                    continue;
+                }
                 if let Some(bytes) =
                     key_to_terminal_bytes_with_mode(*key, *modifiers, cursor_keys_app)
                 {
@@ -649,14 +785,9 @@ pub(in crate::native) fn process_terminal_events(
                     .extend_from_slice(text.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
             }
             egui::Event::Paste(text) => {
-                let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
-                if bracketed_paste {
-                    actions.bytes.extend_from_slice(b"\x1b[200~");
-                    actions.bytes.extend_from_slice(normalized.as_bytes());
-                    actions.bytes.extend_from_slice(b"\x1b[201~");
-                } else {
-                    actions.bytes.extend_from_slice(normalized.as_bytes());
-                }
+                actions
+                    .bytes
+                    .extend_from_slice(&encode_pasted_text(text, bracketed_paste));
             }
             egui::Event::Copy => {
                 if has_selection {
@@ -943,6 +1074,21 @@ mod tests {
     }
 
     #[test]
+    fn extrae_solo_pegado_cuando_no_hay_foco() {
+        use super::paste_events_to_bytes;
+        let events = vec![
+            key(egui::Key::A, egui::Modifiers::NONE),
+            egui::Event::Text("x".into()),
+            egui::Event::Paste("echo hola\r\necho 2".into()),
+        ];
+        assert_eq!(paste_events_to_bytes(&events, false), b"echo hola\recho 2");
+        assert_eq!(
+            paste_events_to_bytes(&events, true),
+            b"\x1b[200~echo hola\recho 2\x1b[201~"
+        );
+    }
+
+    #[test]
     fn gestiona_copiar_y_pegar_con_y_sin_seleccion() {
         use super::process_terminal_events;
         let ctrl_shift = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
@@ -958,9 +1104,18 @@ mod tests {
         assert!(res.copy);
         assert!(res.bytes.is_empty());
 
-        // Ctrl+Shift+V pide pegar sin enviar 0x16.
+        // Ctrl+Shift+V y Ctrl+V piden pegar sin enviar 0x16.
         let res = process_terminal_events(
             &[key(egui::Key::V, ctrl_shift)],
+            egui::Modifiers::NONE,
+            false,
+            false,
+            false,
+        );
+        assert!(res.paste_request);
+        assert!(res.bytes.is_empty());
+        let res = process_terminal_events(
+            &[key(egui::Key::V, egui::Modifiers::CTRL)],
             egui::Modifiers::NONE,
             false,
             false,

@@ -25,7 +25,10 @@ impl NativeApp {
             .show(ui, |ui| {
                 if self.selected_node.is_some() || self.selected_cable.is_some() {
                     ui.horizontal(|ui| {
-                        let back = ui.button("← Resumen del lab");
+                        let back = ui.button(format!(
+                            "{} Resumen del lab",
+                            egui_phosphor::regular::ARROW_LEFT
+                        ));
                         let back_short = "Volver al resumen general del laboratorio";
                         help::note(ui, &back, back_short);
                         if help::clicked(
@@ -40,7 +43,10 @@ impl NativeApp {
                             self.hood_selected = None;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let clear = ui.button("✕ Deseleccionar");
+                            let clear = ui.button(format!(
+                                "{} Deseleccionar",
+                                egui_phosphor::regular::X
+                            ));
                             let clear_short = "Quitar la selección actual del inspector";
                             help::note(ui, &clear, clear_short);
                             if help::clicked(
@@ -622,7 +628,7 @@ fn summary_metrics_row(ui: &mut egui::Ui, metrics: &[(&str, String)]) {
         );
         painter.rect(
             card,
-            egui::CornerRadius::same(4),
+            egui::CornerRadius::same(RADIUS_SM),
             p.card_fill,
             egui::Stroke::new(1.0, p.border),
             egui::StrokeKind::Inside,
@@ -709,7 +715,7 @@ fn summary_card(
         let painter = ui.painter();
         painter.rect(
             rect,
-            egui::CornerRadius::same(4),
+            egui::CornerRadius::same(RADIUS_SM),
             fill,
             stroke,
             egui::StrokeKind::Inside,

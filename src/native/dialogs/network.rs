@@ -57,7 +57,7 @@ impl NativeApp {
                 );
                 ui.label(
                     egui::RichText::new(
-                        "Crea un veth host↔laboratorio y asigna al lado host la puerta de enlace \
+                        "Crea un veth host-laboratorio y asigna al lado host la puerta de enlace \
                          de una subred 10.213.<octeto>.0/<prefijo>. Con NAT activado, enmascara la \
                          salida a Internet por la ruta por defecto del host sin tocar las \
                          interfaces físicas. Adecuado para aislar el laboratorio y controlar \

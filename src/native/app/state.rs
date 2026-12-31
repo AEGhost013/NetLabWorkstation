@@ -596,6 +596,7 @@ pub(in crate::native) enum ConfirmAction {
         name: String,
         is_dir: bool,
     },
+    Exit,
 }
 
 pub(in crate::native) struct ConfirmDialog {
@@ -626,12 +627,18 @@ impl ConfirmDialog {
                     "Eliminar archivo"
                 }
             }
+            ConfirmAction::Exit => "Cerrar programa",
         }
     }
 }
 
 pub(in crate::native) enum TermCmd {
     Data(String),
+    /// Cambia el tamaño (columnas, filas) de la terminal y avisa al PTY.
+    Resize {
+        cols: u16,
+        rows: u16,
+    },
     Close,
 }
 
@@ -649,6 +656,8 @@ pub(in crate::native) struct TerminalSession {
     pub(in crate::native) alive: Arc<AtomicBool>,
     /// Pide el foco de teclado en el primer dibujo de la sesión.
     pub(in crate::native) focus_pending: AtomicBool,
+    /// Hay una petición de pegado pendiente de recibir `Event::Paste`.
+    pub(in crate::native) paste_pending: AtomicBool,
     /// Selección activa con el ratón sobre la rejilla de la terminal.
     pub(in crate::native) selection: Mutex<Option<TermSelection>>,
 }
@@ -689,6 +698,9 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) ribbon_tab: RibbonTab,
     pub(in crate::native) drawer_tab: DrawerTab,
     pub(in crate::native) welcome_filter: String,
+    pub(in crate::native) welcome_labs_filter_seen: String,
+    pub(in crate::native) welcome_labs_reset_scroll: bool,
+    pub(in crate::native) welcome_visible_last_frame: bool,
     pub(in crate::native) explorer_visible: bool,
     pub(in crate::native) inspector_visible: bool,
     pub(in crate::native) bottom_drawer_visible: bool,
@@ -845,6 +857,7 @@ pub(in crate::native) struct NativeApp {
     pub(in crate::native) shared_edit_folders: Vec<crate::protocol::SharedFolder>,
     pub(in crate::native) vm_config_edit: Option<VmConfigForm>,
     pub(in crate::native) confirm: Option<ConfirmDialog>,
+    pub(in crate::native) exit_confirmed: bool,
 }
 
 impl NativeApp {
@@ -877,6 +890,9 @@ impl NativeApp {
             ribbon_tab: RibbonTab::Home,
             drawer_tab: DrawerTab::Terminal,
             welcome_filter: String::new(),
+            welcome_labs_filter_seen: String::new(),
+            welcome_labs_reset_scroll: true,
+            welcome_visible_last_frame: false,
             explorer_visible: true,
             inspector_visible: true,
             bottom_drawer_visible: false,
@@ -1023,6 +1039,7 @@ impl NativeApp {
             shared_edit_folders: Vec::new(),
             vm_config_edit: None,
             confirm: None,
+            exit_confirmed: false,
         }
     }
 }

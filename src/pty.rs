@@ -8,7 +8,7 @@
 use anyhow::{bail, Context, Result};
 use std::ffi::CStr;
 use std::fs::{File, OpenOptions};
-use std::os::fd::FromRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -18,6 +18,30 @@ use std::process::{Child, Command, Stdio};
 pub struct Pty {
     pub master: File,
     pub child: Child,
+}
+
+/// Ajusta el tamaño (filas y columnas) de una PTY. El kernel envía
+/// `SIGWINCH` al grupo de procesos en primer plano cuando cambia.
+pub fn set_winsize(file: &File, cols: u16, rows: u16) -> Result<()> {
+    set_winsize_fd(file.as_raw_fd(), cols, rows)
+}
+
+fn set_winsize_fd(fd: i32, cols: u16, rows: u16) -> Result<()> {
+    let cols = cols.max(2);
+    let rows = rows.max(2);
+    let ws = libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    if unsafe { libc::ioctl(fd, libc::TIOCSWINSZ, &ws) } != 0 {
+        bail!(
+            "no se pudo ajustar el tamaño de la PTY: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    Ok(())
 }
 
 /// Abre una PTY y lanza `program` con `args`, entorno adicional `envs` y,
@@ -54,15 +78,7 @@ pub fn spawn_shell(
         .open(&slave_path)
         .with_context(|| format!("abriendo {slave_path}"))?;
 
-    let ws = libc::winsize {
-        ws_row: 40,
-        ws_col: 120,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    unsafe {
-        libc::ioctl(master_fd, libc::TIOCSWINSZ, &ws);
-    }
+    set_winsize_fd(master_fd, 120, 40)?;
 
     let mut cmd = Command::new(program);
     cmd.args(args);

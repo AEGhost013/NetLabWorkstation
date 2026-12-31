@@ -303,7 +303,7 @@ impl NativeApp {
             }
             ui.label(
                 egui::RichText::new(format!(
-                    "1 celda = {} m · Sala {} × {} m",
+                    "1 celda = {} m · Sala {} x {} m",
                     format_meters(plan.scale_m_per_cell),
                     plan.room_width_m,
                     plan.room_height_m
@@ -1132,7 +1132,7 @@ impl NativeApp {
             let selected = self.selected_node.as_deref() == Some(node.id.as_str());
             let visual = NodeVisual::from_node(node);
             let accent = visual.resolved_color(node.kind);
-            let corner = egui::CornerRadius::same((8.0 * zoom).clamp(3.0, 12.0) as u8);
+            let corner = egui::CornerRadius::same(RADIUS_SM);
             painter.rect_filled(node_rect, corner, palette().topology_node_fill);
             painter.rect_stroke(
                 node_rect,
@@ -1226,7 +1226,7 @@ impl NativeApp {
                     Some((id, Some((node_rect, _)))) => (Some(node_rect.center()), id != source_id),
                     _ => (None, false),
                 };
-                let corner = egui::CornerRadius::same((8.0 * zoom).clamp(3.0, 12.0) as u8);
+                let corner = egui::CornerRadius::same(RADIUS_SM);
                 painter.rect_stroke(
                     *src_rect,
                     corner,
@@ -1900,8 +1900,12 @@ impl NativeApp {
                 "Abre el formulario del cable para elegir otro medio, ajustar la holgura vertical/rack y definir puntos intermedios que rodeen paredes.",
             ) {
                 let name = format!(
-                    "{}:{} ↔ {}:{}",
-                    cable.a.node, cable.a.port, cable.b.node, cable.b.port
+                    "{}:{} {} {}:{}",
+                    cable.a.node,
+                    cable.a.port,
+                    egui_phosphor::regular::ARROWS_LEFT_RIGHT,
+                    cable.b.node,
+                    cable.b.port
                 );
                 self.cable_route_form = Some(CableRouteForm {
                     cable_id: cable.id.clone(),
@@ -2170,7 +2174,7 @@ impl NativeApp {
                             (
                                 "Margen comercial",
                                 format!(
-                                    "{} % → {}",
+                                    "{} % -> {}",
                                     number_es(bom.margin_percent),
                                     format_eur(bom.margin_eur)
                                 ),
@@ -2183,7 +2187,7 @@ impl NativeApp {
                             (
                                 "Descuento",
                                 format!(
-                                    "{} % → -{}",
+                                    "{} % -> -{}",
                                     number_es(bom.discount_percent),
                                     format_eur(bom.discount_eur)
                                 ),
@@ -2191,7 +2195,7 @@ impl NativeApp {
                             (
                                 "Mano de obra",
                                 format!(
-                                    "{} h × {}/h → {}",
+                                    "{} h x {}/h -> {}",
                                     number_es(bom.labor_hours),
                                     format_eur(bom.labor_rate_eur),
                                     format_eur(bom.labor_cost_eur)
@@ -2201,7 +2205,7 @@ impl NativeApp {
                             (
                                 "Impuesto",
                                 format!(
-                                    "{} % → {}",
+                                    "{} % -> {}",
                                     number_es(bom.tax_percent),
                                     format_eur(bom.tax_eur)
                                 ),

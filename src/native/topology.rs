@@ -157,10 +157,14 @@ pub(in crate::native) fn draw_drag_connect_preview(
             "Mismo nodo"
         };
         let badge = Rect::from_center_size(mid, Vec2::new(if valid { 126.0 } else { 88.0 }, 20.0));
-        painter.rect_filled(badge, egui::CornerRadius::same(4), palette().panel_fill);
+        painter.rect_filled(
+            badge,
+            egui::CornerRadius::same(RADIUS_SM),
+            palette().panel_fill,
+        );
         painter.rect_stroke(
             badge,
-            egui::CornerRadius::same(4),
+            egui::CornerRadius::same(RADIUS_SM),
             Stroke::new(1.0, color),
             egui::StrokeKind::Inside,
         );
@@ -875,7 +879,7 @@ impl NativeApp {
             let active = node_is_up(node, &lab);
             let is_vm = node.backend == NodeBackend::Vm;
             let node_error = node.status == "error" || node.error.is_some();
-            let corner = egui::CornerRadius::same((10.0 * zoom).clamp(4.0, 14.0) as u8);
+            let corner = egui::CornerRadius::same(RADIUS_SM);
             painter.rect_filled(
                 g.rect,
                 corner,
@@ -1046,14 +1050,14 @@ impl NativeApp {
                 };
                 painter.rect_stroke(
                     src_geom.rect,
-                    egui::CornerRadius::same((10.0 * zoom).clamp(4.0, 14.0) as u8),
+                    egui::CornerRadius::same(RADIUS_SM),
                     Stroke::new(2.5, palette().warn),
                     egui::StrokeKind::Inside,
                 );
                 if let Some((_, Some(g))) = hovered {
                     painter.rect_stroke(
                         g.rect,
-                        egui::CornerRadius::same((10.0 * zoom).clamp(4.0, 14.0) as u8),
+                        egui::CornerRadius::same(RADIUS_SM),
                         Stroke::new(
                             2.5,
                             if valid {

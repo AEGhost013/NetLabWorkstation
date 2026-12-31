@@ -202,7 +202,12 @@ netlab-workstation gui --connect-only --port 8787
   `^@`, `^[`, `^\`, `^]`, `^^`, `^_` y Ctrl+Retroceso), Alt+tecla y combinaciones con
   Shift/Alt/Ctrl en flechas, navegación y funciones (parámetros xterm); `Copy`/`Cut`
   del backend de ventana se traducen a Ctrl+C/Ctrl+X, Ctrl+V pega y AltGr escribe
-  caracteres. La sesión toma el foco al abrirse y al pulsar un botón rápido
+  caracteres. El pegado funciona con Ctrl+V, Ctrl+Shift+V, el botón «Pegar» y el
+  menú contextual (la petición de pegado pendiente se consume aunque el foco de
+  teclado llegue en el frame siguiente). La rejilla se adapta al ancho y alto de
+  la ventana o del cajón: recalcula columnas y filas, conserva el contenido al
+  cambiar de tamaño y avisa al PTY del shell (lab, router y host) para aplicar el
+  nuevo `winsize`. La sesión toma el foco al abrirse y al pulsar un botón rápido
   (Ctrl+C/D/L, Tab y Esc) vuelve a enfocar la pantalla; hacer clic en ella también
   la enfoca.
 - `vnc.rs`: cliente RFB 3.8 mínimo sobre el WebSocket `/ws/labs/{id}/vms/{name}/vnc`
@@ -393,8 +398,9 @@ netlab-workstation gui --connect-only --port 8787
   complejas (suficiente para plano, paredes, equipos, zonas y cables con picking); no
   sustituye al editor 2D, que sigue siendo la vía para dibujar y mover elementos.
 - El emulador de terminal es deliberadamente mínimo: cubre shell, editores y programas
-  con colores/cursor/pantalla alternativa, pero no implementa todos los modos DEC/xterm
-  (ratón en la aplicación, bracketed paste, reflow al redimensionar, etc.).
+  con colores/cursor/pantalla alternativa, redimensiona la rejilla y el PTY al tamaño de
+  la ventana, pero no implementa todos los modos DEC/xterm (ratón en la aplicación,
+  reflow de líneas al redimensionar, etc.).
 - VNC usa `Raw` sin compresión y sin autenticación RFB (el socket de QEMU es local y va
   tras el WebSocket autenticado del backend); no hay escalado remoto ni portapapeles
   bidireccional. La subida de ISOs/discos y la descarga no muestran barra de progreso:

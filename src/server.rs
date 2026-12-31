@@ -2494,7 +2494,7 @@ async fn ws_lab_shell(
         Err(err) => return (StatusCode::NOT_FOUND, err.to_string()).into_response(),
     };
     ws.on_upgrade(move |socket| async move {
-        bridge_unix(socket, dir.join("shell.sock"), app).await;
+        bridge_unix(socket, dir.join("shell.sock"), app, true).await;
     })
 }
 
@@ -2521,7 +2521,7 @@ async fn ws_router_shell(
             .into_response();
     }
     ws.on_upgrade(move |socket| async move {
-        bridge_unix(socket, sock, app).await;
+        bridge_unix(socket, sock, app, true).await;
     })
 }
 
@@ -2548,7 +2548,7 @@ async fn ws_vm_serial(
             .into_response();
     }
     ws.on_upgrade(move |socket| async move {
-        bridge_unix(socket, sock, app).await;
+        bridge_unix(socket, sock, app, false).await;
     })
 }
 
@@ -2575,7 +2575,7 @@ async fn ws_vm_vnc(
             .into_response();
     }
     ws.on_upgrade(move |socket| async move {
-        bridge_unix(socket, sock, app).await;
+        bridge_unix(socket, sock, app, false).await;
     })
 }
 
@@ -2588,7 +2588,11 @@ async fn ws_host_shell(ws: WebSocketUpgrade, State(app): State<Arc<AppState>>) -
 }
 
 /// Puente bidireccional WebSocket ↔ socket Unix (shell del lab, serial, VNC).
-async fn bridge_unix(mut ws: WebSocket, path: PathBuf, app: Arc<AppState>) {
+///
+/// Con `shell_framed` el sentido cliente → Unix usa el protocolo de tramas
+/// [`ShellFrame`] (datos y redimensionado del PTY); el resto de sockets
+/// (serial, VNC) reenvían los bytes tal cual.
+async fn bridge_unix(mut ws: WebSocket, path: PathBuf, app: Arc<AppState>, shell_framed: bool) {
     let stream = match tokio::net::UnixStream::connect(&path).await {
         Ok(s) => s,
         Err(err) => {
@@ -2620,12 +2624,32 @@ async fn bridge_unix(mut ws: WebSocket, path: PathBuf, app: Arc<AppState>) {
             msg = ws_rx.next() => {
                 match msg {
                     Some(Ok(Message::Text(text))) => {
-                        if wr.write_all(text.as_bytes()).await.is_err() { break; }
+                        let ok = if shell_framed {
+                            wr.write_all(&encode_shell_data(text.as_bytes())).await.is_ok()
+                        } else {
+                            wr.write_all(text.as_bytes()).await.is_ok()
+                        };
+                        if !ok { break; }
                         app.auth.touch();
                     }
                     Some(Ok(Message::Binary(data))) => {
-                        if wr.write_all(&data).await.is_err() { break; }
+                        let ok = if shell_framed {
+                            wr.write_all(&encode_shell_data(&data)).await.is_ok()
+                        } else {
+                            wr.write_all(&data).await.is_ok()
+                        };
+                        if !ok { break; }
                         app.auth.touch();
+                    }
+                    Some(Ok(Message::Ping(payload))) => {
+                        if shell_framed {
+                            if let Some((cols, rows)) = decode_resize_ping(&payload) {
+                                if wr.write_all(&encode_shell_resize(cols, rows)).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        let _ = ws_tx.send(Message::Pong(payload)).await;
                     }
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Ok(_)) => {}
@@ -2704,11 +2728,24 @@ async fn host_shell_session(mut ws: WebSocket, app: Arc<AppState>) {
             }
         }
     });
-    let (in_tx, mut in_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
+    enum HostInput {
+        Data(Vec<u8>),
+        Resize { cols: u16, rows: u16 },
+    }
+    let (in_tx, mut in_rx) = tokio::sync::mpsc::channel::<HostInput>(64);
     std::thread::spawn(move || {
-        while let Some(data) = in_rx.blocking_recv() {
-            if writer.write_all(&data).is_err() {
-                break;
+        while let Some(input) = in_rx.blocking_recv() {
+            match input {
+                HostInput::Data(data) => {
+                    if writer.write_all(&data).is_err() {
+                        break;
+                    }
+                }
+                HostInput::Resize { cols, rows } => {
+                    if let Err(err) = crate::pty::set_winsize(&writer, cols, rows) {
+                        tracing::debug!("no se pudo redimensionar la PTY del host: {err}");
+                    }
+                }
             }
         }
     });
@@ -2727,12 +2764,18 @@ async fn host_shell_session(mut ws: WebSocket, app: Arc<AppState>) {
             msg = ws_rx.next() => {
                 match msg {
                     Some(Ok(Message::Text(text))) => {
-                        if in_tx.send(text.as_bytes().to_vec()).await.is_err() { break; }
+                        if in_tx.send(HostInput::Data(text.as_bytes().to_vec())).await.is_err() { break; }
                         app.auth.touch();
                     }
                     Some(Ok(Message::Binary(data))) => {
-                        if in_tx.send(data.to_vec()).await.is_err() { break; }
+                        if in_tx.send(HostInput::Data(data.to_vec())).await.is_err() { break; }
                         app.auth.touch();
+                    }
+                    Some(Ok(Message::Ping(payload))) => {
+                        if let Some((cols, rows)) = decode_resize_ping(&payload) {
+                            if in_tx.send(HostInput::Resize { cols, rows }).await.is_err() { break; }
+                        }
+                        let _ = ws_tx.send(Message::Pong(payload)).await;
                     }
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Ok(_)) => {}

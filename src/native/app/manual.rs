@@ -327,7 +327,10 @@ pub(in crate::native) fn render_markdown(ui: &mut egui::Ui, source: &str) {
             let text = quote.trim();
             if !text.is_empty() {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new("│").color(palette().accent));
+                    ui.label(
+                        egui::RichText::new(egui_phosphor::regular::LINE_VERTICAL)
+                            .color(palette().accent),
+                    );
                     render_inline_muted(ui, text);
                 });
             }
@@ -339,7 +342,12 @@ pub(in crate::native) fn render_markdown(ui: &mut egui::Ui, source: &str) {
             ui.horizontal_wrapped(|ui| {
                 ui.add_space(depth as f32 * 12.0);
                 ui.label(
-                    egui::RichText::new(if depth == 0 { "•" } else { "◦" }).color(palette().accent),
+                    egui::RichText::new(if depth == 0 {
+                        egui_phosphor::regular::DOT
+                    } else {
+                        egui_phosphor::regular::DOT_OUTLINE
+                    })
+                    .color(palette().accent),
                 );
                 render_inline(ui, rest);
             });
@@ -449,7 +457,7 @@ fn render_table(ui: &mut egui::Ui, lines: &[String]) {
                             .split('|')
                             .map(|cell| cell.trim().replace("**", "").replace('`', ""))
                             .collect();
-                        let mut text = cells.join("  │  ");
+                        let mut text = cells.join("  |  ");
                         if row_index == 0 {
                             text = text.to_uppercase();
                         }

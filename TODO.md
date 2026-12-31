@@ -1,5 +1,11 @@
 # TODO — Seguimiento de tareas
 
+## Terminal: pegado y tamaño dinámico
+
+- [x] Pegado fiable en consolas seriales y shells (Ctrl+V, Ctrl+Shift+V, botón y menú contextual, consumiendo el pegado pendiente aunque cambie el foco).
+- [x] Rejilla adaptativa al tamaño de la ventana/cajón con conservación de contenido y aviso de `winsize` a las PTY (lab, router y host).
+- [x] Pruebas unitarias, documentación sincronizada y verificación completa.
+
 ## Corrección de autorización de uplink
 
 - [x] Corregir la regla sudoers de uplink en instalación de solo binario y mejorar el diagnóstico del error de autorización.

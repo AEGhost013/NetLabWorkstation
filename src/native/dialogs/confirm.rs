@@ -4,7 +4,7 @@ use super::*;
 use eframe::egui;
 
 impl NativeApp {
-    pub(super) fn dialog_confirm(&mut self, ctx: &egui::Context) {
+    pub(in crate::native) fn dialog_confirm(&mut self, ctx: &egui::Context) {
         let Some(mut dialog) = self.confirm.take() else {
             return;
         };

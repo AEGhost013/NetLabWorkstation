@@ -50,10 +50,14 @@ fn shade_color(color: egui::Color32, amount: i16) -> egui::Color32 {
 fn paint_cable_thumbnail(ui: &mut egui::Ui, medium: CableMedium, color: egui::Color32) {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(68.0, 48.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, egui::CornerRadius::same(3), palette().canvas_deep);
+    painter.rect_filled(
+        rect,
+        egui::CornerRadius::same(RADIUS_SM),
+        palette().canvas_deep,
+    );
     painter.rect_stroke(
         rect,
-        egui::CornerRadius::same(3),
+        egui::CornerRadius::same(RADIUS_SM),
         egui::Stroke::new(1.0, palette().border),
         egui::StrokeKind::Inside,
     );
@@ -229,6 +233,7 @@ impl NativeApp {
             .resizable(true)
             .default_width(860.0)
             .default_height(560.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(
@@ -388,6 +393,7 @@ impl NativeApp {
             .resizable(true)
             .default_width(760.0)
             .default_height(600.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(
@@ -693,9 +699,13 @@ impl NativeApp {
                     );
                     for alert in critical.iter().take(4) {
                         ui.label(
-                            egui::RichText::new(format!("• {}", alert.message))
-                                .small()
-                                .color(palette().err),
+                            egui::RichText::new(format!(
+                                "{} {}",
+                                egui_phosphor::regular::DOT,
+                                alert.message
+                            ))
+                            .small()
+                            .color(palette().err),
                         );
                     }
                     ui.checkbox(
@@ -795,6 +805,7 @@ impl NativeApp {
             .collapsible(false)
             .resizable(true)
             .default_width(620.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.strong(&form.cable_name);
@@ -1202,6 +1213,7 @@ impl NativeApp {
         .collapsible(false)
         .resizable(true)
         .default_width(480.0)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .open(&mut open)
         .show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -1266,6 +1278,7 @@ impl NativeApp {
             .collapsible(false)
             .resizable(false)
             .default_width(520.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(
@@ -1346,6 +1359,7 @@ impl NativeApp {
             .collapsible(false)
             .resizable(false)
             .default_width(540.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(
@@ -1436,6 +1450,7 @@ impl NativeApp {
             .collapsible(false)
             .resizable(false)
             .default_width(540.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(

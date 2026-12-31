@@ -68,7 +68,7 @@ fn shared_folders_editor(
                     );
                     ui.checkbox(&mut folder.read_only, "Solo lectura");
                     if ui
-                        .small_button("×")
+                        .small_button(egui_phosphor::regular::X)
                         .on_hover_text("Quitar carpeta compartida")
                         .clicked()
                     {
@@ -146,7 +146,7 @@ impl NativeApp {
             .open(&mut open)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
-                    .max_height(600.0)
+                    .max_height(ui.available_height())
                     .show(ui, |ui| {
                         egui::Grid::new("vm-form-grid")
                             .num_columns(2)
@@ -298,7 +298,9 @@ impl NativeApp {
                                             .desired_width(150.0)
                                             .hint_text("MAC auto"),
                                     );
-                                    if nic_count > 1 && ui.small_button("×").clicked() {
+                                    if nic_count > 1
+                                        && ui.small_button(egui_phosphor::regular::X).clicked()
+                                    {
                                         remove = Some(i);
                                     }
                                 });

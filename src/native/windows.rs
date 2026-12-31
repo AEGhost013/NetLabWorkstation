@@ -411,6 +411,7 @@ impl NativeApp {
                         .id(egui::Id::unique(("netlab-terminal-window", &win.key)))
                         .open(&mut open)
                         .collapsible(false)
+                        .movable(true)
                         .resizable(true)
                         .default_pos(egui::pos2(win.geometry.x, win.geometry.y))
                         .default_size(egui::vec2(win.geometry.width, win.geometry.height))

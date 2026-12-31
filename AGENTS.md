@@ -231,6 +231,9 @@ Notas:
 
 ## Git y estilo
 
+- **Versionado por rama:** en cada nueva rama o cambio de funcionalidad,
+  incrementar en +1 el último dígito (patch) de `version` en `Cargo.toml` (por
+  ejemplo, `1.2.0` → `1.2.1`).
 - Trabaja siempre en una rama separada de `main` (`feat/...` o `fix/...`); no
   commitees directamente en `main`.
 - Al terminar, sube la rama a `origin` (`git push -u origin <rama>`) y abre un
@@ -268,3 +271,21 @@ Notas:
    (o se ha dejado su URL si `gh` no está disponible).
 6. Si el cambio afecta al backend o a la GUI en ejecución, avisa de que hay que
    recompilar y reiniciar la instancia.
+
+## Reglas de UI/UX y Verificación Automática (eframe/egui)
+
+1. **Estilo Flat Design (Office 2013):**
+   - Mantener `CornerRadius` en `0.0`–`2.0` (evitar cápsulas o bordes muy redondeados).
+   - Usar jerarquía tonal plana por zonas (`Menu/Ribbon Tabs`, `Ribbon Body`, `SidePanels`, `CentralPanel`, `StatusBar` con color de acento).
+   - Prohibido usar caracteres Unicode sin soporte de fuente (evitar glifos `▯`); usar siempre `egui_phosphor::regular::*` o dibujo vectorial con `Painter`.
+
+2. **Patrones obligatorios de `egui`:**
+   - Todos los `egui::Window` de diálogo deben tener `.movable(true)` (y `.anchor(Align2::CENTER_CENTER, Vec2::ZERO)` si son ventanas de arranque o modales).
+   - No usar `.max_height(...)` fijo en `ScrollArea` principales (deben expandirse con `ui.available_height()`).
+   - En paneles redimensionables (`TopBottomPanel::bottom`), usar `Id` estable, `.resizable(true)` y `.min_height(...)` sin sobrescribir la altura en cada frame.
+   - **Hit-testing:** en lienzos o áreas con `Painter`, usar `Response` (`clicked()`, `double_clicked()`, `dragged()`) y nunca leer `ctx.input(|i| i.pointer.primary_clicked())` o `interact_pos()` globalmente sin validar oclusión de capas, para evitar que los clics traspasen diálogos o paneles.
+
+3. **Protocolo de verificación rápida antes de terminar (bajo consumo de tokens):**
+   - Ejecutar búsquedas rápidas con `rg` en `src/native/` para detectar antipatrones (`max_height\(`, `interact_pos`, `primary_clicked`).
+   - Ejecutar `cargo check` y `cargo test` (incluyendo tests headless de UI si existen).
+   - Responder de forma breve reportando solo los cambios realizados y si algún check falló.

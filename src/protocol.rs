@@ -1201,6 +1201,98 @@ pub struct LabSummary {
     pub created_at: u64,
 }
 
+/// Prefijo de los mensajes de control WebSocket (`Ping`) que piden
+/// redimensionar una terminal PTY. El formato es `netlab-resize:<cols>x<rows>`.
+pub const RESIZE_PING_PREFIX: &str = "netlab-resize:";
+
+/// Codifica una petición de redimensionado para enviarla como `Ping` WebSocket.
+pub fn encode_resize_ping(cols: u16, rows: u16) -> Vec<u8> {
+    format!("{RESIZE_PING_PREFIX}{cols}x{rows}").into_bytes()
+}
+
+/// Decodifica el payload de un `Ping` de redimensionado; `None` si no es válido.
+pub fn decode_resize_ping(payload: &[u8]) -> Option<(u16, u16)> {
+    let text = std::str::from_utf8(payload).ok()?;
+    let rest = text.strip_prefix(RESIZE_PING_PREFIX)?;
+    let (cols, rows) = rest.split_once('x')?;
+    let cols: u16 = cols.parse().ok()?;
+    let rows: u16 = rows.parse().ok()?;
+    (cols >= 2 && rows >= 2).then_some((cols, rows))
+}
+
+/// Tipo de trama del protocolo interno backend → socket Unix del shell.
+pub const SHELL_FRAME_DATA: u8 = 0;
+/// Trama de redimensionado del PTY: `cols` y `rows` en big-endian.
+pub const SHELL_FRAME_RESIZE: u8 = 1;
+/// Tamaño máximo admitido para una trama de datos de terminal.
+const SHELL_FRAME_MAX: usize = 1024 * 1024;
+
+/// Trama de entrada de una terminal PTY.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellFrame {
+    Data(Vec<u8>),
+    Resize { cols: u16, rows: u16 },
+}
+
+/// Codifica datos de teclado/pegado para el socket Unix del shell.
+pub fn encode_shell_data(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(5 + data.len());
+    out.push(SHELL_FRAME_DATA);
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(data);
+    out
+}
+
+/// Codifica una petición de redimensionado del PTY para el socket Unix.
+pub fn encode_shell_resize(cols: u16, rows: u16) -> Vec<u8> {
+    let mut out = Vec::with_capacity(7);
+    out.push(SHELL_FRAME_RESIZE);
+    out.extend_from_slice(&4u32.to_be_bytes());
+    out.extend_from_slice(&cols.to_be_bytes());
+    out.extend_from_slice(&rows.to_be_bytes());
+    out
+}
+
+/// Lee una trama del protocolo interno del shell. Devuelve `Ok(None)` ante EOF
+/// limpio al principio de una trama y error ante datos truncados o inválidos.
+pub fn read_shell_frame(reader: &mut impl std::io::Read) -> std::io::Result<Option<ShellFrame>> {
+    use std::io::{Error, ErrorKind};
+    let mut kind = [0u8; 1];
+    match reader.read(&mut kind) {
+        Ok(0) => return Ok(None),
+        Ok(1) => {}
+        Ok(_) => unreachable!(),
+        Err(err) if err.kind() == ErrorKind::Interrupted => return read_shell_frame(reader),
+        Err(err) => return Err(err),
+    }
+    let mut len_buf = [0u8; 4];
+    reader.read_exact(&mut len_buf)?;
+    let len = u32::from_be_bytes(len_buf) as usize;
+    if len > SHELL_FRAME_MAX {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "trama de shell demasiado grande",
+        ));
+    }
+    let mut payload = vec![0u8; len];
+    reader.read_exact(&mut payload)?;
+    match kind[0] {
+        SHELL_FRAME_DATA => Ok(Some(ShellFrame::Data(payload))),
+        SHELL_FRAME_RESIZE if len == 4 => {
+            let cols = u16::from_be_bytes([payload[0], payload[1]]);
+            let rows = u16::from_be_bytes([payload[2], payload[3]]);
+            if cols < 2 || rows < 2 {
+                return Err(Error::new(ErrorKind::InvalidData, "tamaño de PTY inválido"));
+            }
+            Ok(Some(ShellFrame::Resize { cols, rows }))
+        }
+        _ => Err(Error::new(
+            ErrorKind::InvalidData,
+            "trama de shell desconocida",
+        )),
+    }
+}
+
 /// Segundos desde la época Unix (0 si el reloj está antes de 1970).
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now()
@@ -1236,5 +1328,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(state.lab_type, LabType::HighLevel);
+    }
+
+    #[test]
+    fn codifica_y_decodifica_ping_de_redimensionado() {
+        let payload = encode_resize_ping(132, 41);
+        assert_eq!(decode_resize_ping(&payload), Some((132, 41)));
+        assert_eq!(decode_resize_ping(b"netlab-resize:1x40"), None);
+        assert_eq!(decode_resize_ping(b"otra-cosa"), None);
+    }
+
+    #[test]
+    fn tramas_de_shell_conservan_datos_y_tamano() {
+        let mut wire = Vec::new();
+        wire.extend_from_slice(&encode_shell_data(b"hola\r"));
+        wire.extend_from_slice(&encode_shell_resize(100, 30));
+        let mut reader = wire.as_slice();
+        assert_eq!(
+            read_shell_frame(&mut reader).unwrap(),
+            Some(ShellFrame::Data(b"hola\r".to_vec()))
+        );
+        assert_eq!(
+            read_shell_frame(&mut reader).unwrap(),
+            Some(ShellFrame::Resize {
+                cols: 100,
+                rows: 30
+            })
+        );
+        assert_eq!(read_shell_frame(&mut reader).unwrap(), None);
     }
 }

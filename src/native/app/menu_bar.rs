@@ -75,7 +75,9 @@ impl NativeApp {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(SPACE_SM);
             let ctx = ui.ctx().clone();
-            show_window_controls(ui, &ctx);
+            if show_window_controls(ui, &ctx) {
+                self.request_exit();
+            }
             ui.add_space(SPACE_SM);
             let (text, color) = if self.api_connected {
                 ("Conectado", palette().running)
@@ -423,7 +425,7 @@ impl NativeApp {
                     .trim_end_matches('…');
                 let details = help::detail_for(title, short);
                 if help::clicked(ui, &response, title, short, &details) {
-                    self.run_file_menu_action(label, ui);
+                    self.run_file_menu_action(label);
                     ui.close();
                 }
             }
@@ -431,7 +433,7 @@ impl NativeApp {
         ui.separator();
     }
 
-    fn run_file_menu_action(&mut self, label: &str, ui: &mut egui::Ui) {
+    fn run_file_menu_action(&mut self, label: &str) {
         match label {
             "Inicio\tCtrl+H" => self.view = View::Welcome,
             "Nuevo laboratorio…\tCtrl+N" => self.open_new_lab_dialog(),
@@ -440,7 +442,7 @@ impl NativeApp {
             "Recursos…\tCtrl+R" => self.view = View::Resources,
             "Preferencias / Ajustes…\tCtrl+," => self.view = View::Settings,
             "Salir" => {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                self.request_exit();
             }
             _ => {}
         }
@@ -538,12 +540,10 @@ impl NativeApp {
 
 /// Botones minimizar, maximizar/restaurar y cerrar en el extremo derecho de la
 /// cabecera azul (el orden visual queda: minimizar, maximizar, cerrar).
-fn show_window_controls(ui: &mut egui::Ui, ctx: &egui::Context) {
+fn show_window_controls(ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
     let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
     ui.spacing_mut().item_spacing.x = 2.0;
-    if window_control_button(ui, egui_phosphor::regular::X, "Cerrar", true) {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-    }
+    let close_clicked = window_control_button(ui, egui_phosphor::regular::X, "Cerrar", true);
     let (icon, tooltip) = if maximized {
         (egui_phosphor::regular::COPY, "Restaurar")
     } else {
@@ -555,6 +555,7 @@ fn show_window_controls(ui: &mut egui::Ui, ctx: &egui::Context) {
     if window_control_button(ui, egui_phosphor::regular::MINUS, "Minimizar", false) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
     }
+    close_clicked
 }
 
 fn toggle_maximized(ctx: &egui::Context) {
