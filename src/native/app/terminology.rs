@@ -215,7 +215,7 @@ pub(in crate::native) fn legend_labels(lab_type: LabType) -> [&'static str; 4] {
 
 /// Aviso de capacidades activas en el tipo de laboratorio realista.
 pub(in crate::native) fn realistic_tools_notice() -> &'static str {
-    "Modo realista: plano 2D a escala, catálogo de cables y presupuesto en el cajón «Presupuesto»."
+    "Modo realista: plano 2D a escala, catálogo de cables y presupuesto en la pestaña «Presupuesto»."
 }
 
 #[cfg(test)]

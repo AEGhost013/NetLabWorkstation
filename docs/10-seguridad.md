@@ -76,12 +76,23 @@
   - que el PID pertenece a un supervisor de *ese* laboratorio (línea de
     comandos y propietario);
   - que existe `/proc/<pid>/ns/net`;
-  - que la interfaz del host no existe ya.
-- Subred `/30` determinista (`10.213.x.0/30`), sin colisión práctica dentro
-  del rango.
+  - en modo `nat`, que la interfaz del host no existe ya; en modo `bridge`,
+    que `host_if` existe, es una interfaz física y que no se pide NAT ni
+    servidor DHCP de NetLab;
+  - que el prefijo está entre `/24` y `/30` y que la combinación DHCP es
+    coherente (`/30` no admite servidor DHCP; cliente DHCP en `nat` exige
+    servidor de NetLab).
+- Subred determinista `10.213.<octeto>.0/<prefijo>` en modo `nat`, sin
+  colisión práctica dentro del rango. En modo `bridge` se usa una macvlan en
+  modo puente sobre la interfaz física elegida, sin modificar su IP, rutas ni
+  bridges del host.
 - NAT opcional con `iptables` masquerade/forward solo para esa subred.
-- Estado root en `/run/netlab-uplink/<lab_id>.json`; se limpia al borrar el
-  laboratorio o desinstalar.
+- Servidor DHCP opcional (`dnsmasq`) ligado exclusivamente al extremo host del
+  veth, con opciones de puerta de enlace y DNS no locales.
+- Cliente DHCP propio ejecutado dentro del netns del router; no lee ni
+  modifica `/etc/resolv.conf` ni archivos del host.
+- Estado root en `/run/netlab-uplink/<lab_id>.json`; se limpia al desactivar o
+  reaplicar el uplink, borrar el laboratorio o desinstalar.
 - Sin la regla sudoers el endpoint devuelve error claro y no toca el host.
 
 ## Validación de entrada

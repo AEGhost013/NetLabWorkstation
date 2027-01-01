@@ -231,7 +231,7 @@ impl Rfb {
             return Err("VNC informó un framebuffer vacío".into());
         }
         if width > 8192 || height > 8192 {
-            return Err(format!("resolución VNC no soportada: {width}×{height}"));
+            return Err(format!("resolución VNC no soportada: {width}x{height}"));
         }
         // SetPixelFormat: 32 bpp, depth 24, little-endian, true color, RGB masks
         // con rojo en 16, verde en 8, azul en 0 (BGRX en memoria).
@@ -582,9 +582,9 @@ pub(in crate::native) fn draw_vnc_session(ui: &mut egui::Ui, vnc: &mut VncSessio
         let alive = vnc.alive.load(Ordering::Relaxed);
         ui.label(
             egui::RichText::new(if alive {
-                "• conectada"
+                format!("{} conectada", egui_phosphor::regular::RECORD)
             } else {
-                "○ cerrada"
+                format!("{} cerrada", egui_phosphor::regular::CIRCLE)
             })
             .color(if alive {
                 crate::native::app::palette().accent

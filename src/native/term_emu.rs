@@ -80,6 +80,54 @@ impl TermEmu {
         }
     }
 
+    /// Redimensiona la rejilla conservando el contenido en la esquina
+    /// superior izquierda y recortando o rellenando con celdas vacías. El
+    /// cursor y la región de scroll se ajustan al nuevo tamaño.
+    pub(in crate::native) fn resize(&mut self, cols: usize, rows: usize) {
+        let cols = cols.max(2);
+        let rows = rows.max(2);
+        if cols == self.cols && rows == self.rows {
+            return;
+        }
+        let old_cols = self.cols;
+        let old_rows = self.rows;
+        Self::resize_grid(&mut self.grid, old_cols, old_rows, cols, rows);
+        if let Some((alt_grid, row, col)) = self.alt.as_mut() {
+            Self::resize_grid(alt_grid, old_cols, old_rows, cols, rows);
+            *row = (*row).min(rows - 1);
+            *col = (*col).min(cols - 1);
+        }
+        self.cols = cols;
+        self.rows = rows;
+        self.cursor_row = self.cursor_row.min(rows - 1);
+        self.cursor_col = self.cursor_col.min(cols - 1);
+        self.saved_cursor = (
+            self.saved_cursor.0.min(rows - 1),
+            self.saved_cursor.1.min(cols - 1),
+        );
+        self.scroll_top = 0;
+        self.scroll_bottom = rows - 1;
+        self.wrap_pending = false;
+    }
+
+    fn resize_grid(
+        grid: &mut Vec<TermCell>,
+        old_cols: usize,
+        old_rows: usize,
+        new_cols: usize,
+        new_rows: usize,
+    ) {
+        let mut next = vec![TermCell::default(); new_cols * new_rows];
+        let copy_rows = old_rows.min(new_rows);
+        let copy_cols = old_cols.min(new_cols);
+        for row in 0..copy_rows {
+            for col in 0..copy_cols {
+                next[row * new_cols + col] = grid[row * old_cols + col];
+            }
+        }
+        *grid = next;
+    }
+
     fn index(&self, row: usize, col: usize) -> usize {
         row * self.cols + col
     }
@@ -815,6 +863,41 @@ mod tests {
         t.reset();
         assert!(!t.cursor_keys_app);
         assert!(!t.bracketed_paste);
+    }
+
+    #[test]
+    fn redimensiona_conserva_contenido_y_ajusta_cursor() {
+        let mut t = TermEmu::new(6, 2);
+        t.feed_str("hola\r\nmundo!");
+        t.resize(10, 4);
+        assert_eq!(t.cols, 10);
+        assert_eq!(t.rows, 4);
+        assert_eq!(t.line_text(0), "hola");
+        assert_eq!(t.line_text(1), "mundo!");
+        assert_eq!(t.cursor_row, 1);
+        assert_eq!(t.cursor_col, 5);
+        t.feed_str("\r\n\r\nabajo");
+        assert_eq!(t.line_text(3), "abajo");
+        t.resize(4, 2);
+        assert_eq!(t.cols, 4);
+        assert_eq!(t.rows, 2);
+        assert_eq!(t.line_text(0), "hola");
+        assert_eq!(t.line_text(1), "mund");
+        assert!(t.cursor_row < 2);
+        assert!(t.cursor_col < 4);
+    }
+
+    #[test]
+    fn redimensiona_tambien_la_pantalla_alternativa() {
+        let mut t = TermEmu::new(8, 3);
+        t.feed_str("main\r\ndos");
+        t.feed_str("\x1b[?1049h");
+        t.feed_str("alt");
+        t.resize(12, 4);
+        assert_eq!(t.line_text(0), "alt");
+        t.feed_str("\x1b[?1049l");
+        assert_eq!(t.line_text(0), "main");
+        assert_eq!(t.line_text(1), "dos");
     }
 
     #[test]

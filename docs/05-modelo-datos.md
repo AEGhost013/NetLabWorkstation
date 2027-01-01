@@ -35,7 +35,8 @@ control del supervisor:
 | `configure_router` | `name`, `config`, `ports` | Configurar router netns |
 | `set_master` | `iface`, `master?` | Esclavizar/liberar interfaz |
 | `add_node_port` / `del_node_port` | `node`, `port?` | Añadir/quitar puerto lógico |
-| `set_uplink_info` | `info: UplinkInfo` | Registrar uplink del nodo Internet |
+| `set_uplink_info` | `info: UplinkInfo` | Registrar uplink del nodo Internet y colocar su extremo |
+| `clear_uplink` | — | Desactivar uplink: detener DHCP cliente, devolver extremo y limpiar direcciones/rutas |
 | `restore_logical` | `logical: LogicalConfig` | Restaurar topología lógica; si viene vacía, sintetizarla desde L2 |
 | `config` | — | Exportar topología lógica |
 | `record` | `action`, `ok`, `detail` | Añadir evento de auditoría |
@@ -100,7 +101,7 @@ Alpine Tiny Cloud.
 `color` e `icon` son opcionales (cadena vacía = apariencia predeterminada del
 tipo de nodo); se persisten en `lab.json` y en las exportaciones.
 
-`LogicalPort`: `{ id, name, nic?, ifname?, ipv4?, mac?, addresses: [] }`.
+`LogicalPort`: `{ id, name, nic?, ifname?, ipv4?, mac?, addresses: [], dhcp }`; `dhcp: true` indica que la dirección la gestiona el cliente DHCP del router. `connector` (opcional) se documenta abajo.
 
 `RouterConfig`: `{ forwarding, nat, default_gateway?, wan_port? }`.
 
@@ -123,9 +124,23 @@ tipo de nodo); se persisten en `lab.json` y en las exportaciones.
 ### Uplink — `UplinkInfo`
 
 ```json
-{ "host_if": "nluplink0", "host_ip": "10.213.5.1",
-  "lab_ip": "10.213.5.2", "subnet": "10.213.5.0/30", "nat": true }
+{
+  "host_if": "nluplink0",
+  "host_ip": "10.213.5.1",
+  "lab_ip": "10.213.5.2",
+  "subnet": "10.213.5.0/24",
+  "nat": true,
+  "mode": "nat",
+  "prefix": 24,
+  "dhcp_server": true,
+  "dhcp_client": true
+}
 ```
+
+`mode` es `nat` o `bridge`. En `bridge`, `host_if` es la interfaz física del
+host y `host_ip`/`lab_ip`/`subnet` pueden venir vacíos porque la IP procede del
+DHCP externo. Los campos nuevos tienen valores por defecto compatibles con
+JSON antiguos (`mode: nat`, `prefix: 24`, DHCP desactivado).
 
 ### Topología lógica — `LogicalConfig`
 
@@ -160,11 +175,25 @@ tipo de nodo); se persisten en `lab.json` y en las exportaciones.
 - `PlanWallKind`: `wall`, `partition`, `door`, `cable_tray`, `power_line`; solo
   pared y tabique bloquean cables (`capacity` en bandejas controla cuántos cables
   caben, `0` = sin límite; `power_line` alerta proximidad ≤ 0,2 m o cruce a cables
-  con EMI no alta). `CableMedium`: `utp_cat5e`, `utp_cat6`, `utp_cat6a`,
+  con EMI no alta). Cada `PlanWall` lleva `thickness_m` (0,15 m por defecto) y
+  `height_m` (2,7 m) retrocompatibles. `RealisticPlan.equipment_sizes` guarda
+  `EquipmentSize { width_m, depth_m, height_m }` por nodo; si falta se usa el
+  perfil de `equipment_profile(subtype)` con conector por defecto para puertos
+  nuevos. `CableMedium`: `utp_cat5e`, `utp_cat6`, `utp_cat6a`,
   `fiber_multimode`, `fiber_singlemode`, `dac_twinax`, `serial_console`, más
   `CableInstall.custom` (`CustomCableSpec`) opcional para sustituir al catálogo.
   `ConnectorKind`: `rj45` (10G), `sfp` (1G), `sfp_plus` (10G), `serial` (1 Mbps);
   `EmiResistance`: `low`, `medium`, `high`.
+- `RealisticPlan.cable_waste_percent` y `margin_percent` (0–100 %) añaden
+  desperdicio de cable y margen comercial al BOM; el resto de campos económicos
+  (`labor_hours`, `labor_rate_eur`, `discount_percent`, `tax_percent`) conserva
+  valores por defecto.
+- La evaluación física del enlace (`evaluate_link`/`evaluate_links`) produce
+  `LinkState` (`ok`, `degraded`, `down`) con longitud, retardo base más
+  `0,005 ms/m`, jitter/pérdida extra por EMI o línea eléctrica, pérdida por
+  curvatura y bloqueo (`down`, pérdida 100 %) ante errores de validación. El
+  supervisor traduce esa evaluación a argumentos `tc netem` y expone la
+  observabilidad en `LabState.simulations`.
 
 ### Estado del laboratorio — `LabState`
 
@@ -176,10 +205,17 @@ tipo de nodo); se persisten en `lab.json` y en las exportaciones.
   "bridges": [ /* BridgeInfo[] */ ],
   "vms": [ /* VmInfo[] */ ],
   "logical": { /* LogicalConfig */ },
+  "simulations": [ /* LinkSimulation[] */ ],
   "events": [ /* AuditEvent[] */ ],
   "generated_at": 1700000000
 }
 ```
+
+- `simulations`: por cada extremo de cable realista, `LinkSimulation` con
+  `cable_id`, `iface`, `state` (`ok`/`degraded`/`down`), parámetros aplicados
+  (`delay_ms`, `jitter_ms`, `loss_percent`, `bandwidth_kbit`), la línea `netem`
+  realmente observada en `tc qdisc show` (`qdisc`, `observed`) y el último error
+  de `tc` (`error`). Es opcional (`serde(default)`) para estados anteriores.
 
 - `Iface`: `{ name, kind, state, mac, mtu, addresses, master?, rx_bytes,
   tx_bytes, internal }`.
@@ -229,7 +265,9 @@ Estructura aproximada:
     "logical": { "nodes": [], "cables": [], "hood_positions": {}, "uplink": null,
                  "realistic": { "scale_m_per_cell": 1.0, "room_width_m": 20.0,
                                 "room_height_m": 12.0, "walls": [], "interference": [],
-                                "equipment": {}, "cables": {}, "equipment_costs": {} } }
+                                "equipment": {}, "cables": {}, "equipment_costs": {},
+                                "cable_waste_percent": 0.0, "margin_percent": 0.0,
+                                "equipment_sizes": {} } }
   }
 }
 ```

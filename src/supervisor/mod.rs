@@ -99,6 +99,8 @@ pub fn run(lab_id: String, socket: PathBuf, dir: PathBuf, parent_pid: u32) -> Re
         vlans: Vec::new(),
         logical: LogicalConfig::default(),
         routers: HashMap::new(),
+        uplink_dhcp: None,
+        shaping_errors: HashMap::new(),
     }));
     {
         if let Ok(mut s) = sup.lock() {
@@ -279,6 +281,10 @@ fn dispatch(s: &mut Sup, req: Request) -> (String, Result<Value>, bool) {
             let action = format!("vm-shared-folders:{name}");
             (action, s.set_vm_shared_folders(&name, folders), false)
         }
+        Request::SetVmConfig { name, config } => {
+            let action = format!("vm-config:{name}");
+            (action, s.set_vm_config(&name, config), false)
+        }
         Request::SnapshotVm { name, snapshot } => {
             let action = format!("vm-snapshot:{name}:{snapshot}");
             (action, s.snapshot_vm(&name, &snapshot), false)
@@ -358,6 +364,7 @@ fn dispatch(s: &mut Sup, req: Request) -> (String, Result<Value>, bool) {
             (action, s.del_node_port(&node, &port), false)
         }
         Request::SetUplinkInfo { info } => ("uplink-info".into(), s.set_uplink_info(info), false),
+        Request::ClearUplink => ("uplink-clear".into(), s.clear_uplink(), false),
         Request::RestoreLogical { logical } => {
             ("logical-restore".into(), s.restore_logical(logical), false)
         }
@@ -380,6 +387,11 @@ struct Sup {
     vlans: Vec<VlanSpec>,
     logical: LogicalConfig,
     routers: HashMap<String, RouterRuntime>,
+    /// Cliente DHCP del router del uplink (si está activo), para matarlo al
+    /// reaplicar o desactivar el uplink.
+    uplink_dhcp: Option<Child>,
+    /// Último error de `tc` por extremo (`cable_id:iface`), visible en el estado.
+    shaping_errors: HashMap<String, String>,
 }
 
 /// Proceso persistente y socket de shell de un router `netns`.
@@ -554,6 +566,7 @@ impl Sup {
             bridges,
             vms,
             logical,
+            simulations: self.simulations_snapshot(),
             events: self.events.iter().cloned().collect(),
             generated_at: now_secs(),
         };

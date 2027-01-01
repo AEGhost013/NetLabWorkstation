@@ -203,7 +203,7 @@ impl NativeApp {
                 self.vlan_id = 10;
                 self.show_new_vlan = true;
             }
-            if ui.button("−").on_hover_text("Alejar (Ctrl+-)").clicked() {
+            if ui.button(egui_phosphor::regular::MINUS).on_hover_text("Alejar (Ctrl+-)").clicked() {
                 self.hood_zoom = (self.hood_zoom * 0.85).max(0.35);
             }
             if ui.button("+").on_hover_text("Acercar (Ctrl++)").clicked() {
@@ -639,7 +639,7 @@ impl NativeApp {
             let r = Rect::from_center_size(center, Vec2::new(BRIDGE_W * zoom, BRIDGE_H * zoom));
             let sel = selected("bridge", &bridge.name);
             let accent = palette().accent;
-            let corner = egui::CornerRadius::same((11.0 * zoom).clamp(4.0, 14.0) as u8);
+            let corner = egui::CornerRadius::same(RADIUS_SM);
             painter.rect_filled(r, corner, palette().topology_node_fill);
             painter.rect_stroke(
                 r,
@@ -695,7 +695,7 @@ impl NativeApp {
             } else {
                 palette().muted
             };
-            let corner = egui::CornerRadius::same((11.0 * zoom).clamp(4.0, 14.0) as u8);
+            let corner = egui::CornerRadius::same(RADIUS_SM);
             painter.rect_filled(r, corner, palette().topology_node_fill);
             painter.rect_stroke(
                 r,
@@ -767,7 +767,7 @@ impl NativeApp {
             let r = Rect::from_center_size(center, Vec2::new(IFACE_W * zoom, IFACE_H * zoom));
             let sel = selected("iface", &iface.name);
             let accent = palette().muted;
-            let corner = egui::CornerRadius::same((9.0 * zoom).clamp(3.0, 12.0) as u8);
+            let corner = egui::CornerRadius::same(RADIUS_SM);
             painter.rect_filled(r, corner, palette().topology_node_fill);
             painter.rect_stroke(
                 r,
@@ -894,11 +894,15 @@ impl NativeApp {
                 ui.label("Consolas");
                 ui.label(format!(
                     "serial {} · VNC {}",
-                    if running { "● viva" } else { "○ detenida" },
-                    if vm.vnc {
-                        "● activo"
+                    if running {
+                        format!("{} viva", egui_phosphor::regular::RECORD)
                     } else {
-                        "○ no disponible"
+                        format!("{} detenida", egui_phosphor::regular::CIRCLE)
+                    },
+                    if vm.vnc {
+                        format!("{} activo", egui_phosphor::regular::RECORD)
+                    } else {
+                        format!("{} no disponible", egui_phosphor::regular::CIRCLE)
                     }
                 ));
                 ui.end_row();
@@ -958,6 +962,13 @@ impl NativeApp {
             }
             if ui.button("Instantáneas").clicked() {
                 self.open_snapshots(&vm.name);
+            }
+            if ui
+                .add_enabled(!running, egui::Button::new("Configuración"))
+                .on_disabled_hover_text("Detén la VM para cambiar RAM, vCPU o disco")
+                .clicked()
+            {
+                self.open_vm_config_editor(&vm.name);
             }
             if ui
                 .add_enabled(!running, egui::Button::new("Cambiar ISO"))
@@ -1185,8 +1196,10 @@ impl NativeApp {
                 ui.end_row();
                 ui.label("Tráfico");
                 ui.label(format!(
-                    "↓ {} · ↑ {}",
+                    "{} {} · {} {}",
+                    egui_phosphor::regular::ARROW_DOWN,
                     fmt_bytes(iface.rx_bytes),
+                    egui_phosphor::regular::ARROW_UP,
                     fmt_bytes(iface.tx_bytes)
                 ));
                 ui.end_row();
@@ -1337,6 +1350,7 @@ mod tests {
             ],
             vms: vec![vm("v1", "lab0", "tap-v1"), vm("v2", "lab1", "tap-v2")],
             logical: LogicalConfig::default(),
+            simulations: Vec::new(),
             events: Vec::new(),
             generated_at: 0,
         }

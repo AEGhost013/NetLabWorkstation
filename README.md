@@ -23,10 +23,12 @@ alcance salvo autorización explícita de uplink.
 - Terminal nativo con emulador VT/ANSI, consola serial por VM y pantalla VNC/RFB; subida
   de ISOs y backup/restauración de discos qcow2.
 - **Laboratorio realista**: catálogo comparativo de medios UTP/Fibra/DAC/Serial
-  (velocidad, distancia máxima, EMI, conectores y costos), plano 2D a escala con sala,
-  paredes/tabiques/puertas/bandejas, zonas de interferencia, equipos, rutas con puntos
-  de paso y holgura, alertas en vivo (distancia, pared, EMI, conector) y presupuesto
-  (BOM) con costos de equipos editables y exportación CSV/JSON/Markdown.
+  (velocidad, distancia máxima, EMI, conectores y costos), plano 2D/3D a escala con
+  sala, paredes/tabiques con grosor y altura, puertas, bandejas, zonas EMI, perfiles de
+  equipo, rutas automáticas con puntos de paso y holgura, evaluación física
+  (`Correcto`/`Degradado`/`Caído`) con `tc netem` observable, alertas en vivo y
+  presupuesto (BOM) con desperdicio, margen, costos editables y exportación
+  CSV/JSON/Markdown.
 - **Explorador de recursos** en la biblioteca única `<home>/recursos` (`isos/`,
   `discos/`, `topologias/`, `planos/`, `presupuestos/`): árbol de carpetas, navegación en migas, búsqueda y orden
   en el ribbon contextual, cuadrícula responsive de tarjetas con icono grande, panel
@@ -68,7 +70,7 @@ El README es la guía rápida. El detalle de cada subsistema está en [`docs/`](
 - Módulos `bridge`, `tun`, `veth` y `8021q` (el instalador los precarga).
 - `/dev/kvm` para aceleración (si falta, QEMU usa TCG).
 - Opcional: `sudo` con la regla sudoers del instalador para el **uplink autorizado**;
-  `iptables` para el NAT opcional.
+  `iptables` para el NAT opcional y `dnsmasq` para el servidor DHCP del uplink.
 - Opcional (plugin Wireshark): `tcpdump`, `nsenter`, `python3`, `ip` y `wireshark`.
 - Gráficos para el frontend nativo (`DISPLAY` o `WAYLAND_DISPLAY`, X11/Wayland/EGL).
 - Rust estable y Cargo (edition 2021), más un enlazador/C instalado
@@ -136,7 +138,7 @@ ajustes/preflight. Al cerrar la ventana, el backend embebido se apaga de forma o
 
 El estado se guarda en `~/.netlab-workstation` (cámbialo con `--home` o
 `NETLAB_HOME`). Cada laboratorio se **autoguarda** en `<home>/labs/<id>/lab.json`
-(0600) tras cada cambio de topología (bridges, veth, VLAN, VMs, NICs, ISO, cloud-init,
+(0600) tras cada cambio de topología (bridges, veth, VLAN, VMs, configuración de recursos, NICs, ISO, cloud-init,
 nodos lógicos, puertos, cables, configuración de routers, conectores declarados,
 posiciones de ambas vistas y plano realista): al arrancar el backend se restauran con su mismo id y nombre, la topología L2 y las VMs
 con sus discos existentes. Las VMs se restauran **detenidas** (aunque estuvieran
@@ -154,6 +156,8 @@ partir de las VMs y los bridges existentes.
 2. **Nueva VM**: plantillas (PC mínimo, servidor, cloud-init y Alpine Cloud), nombre,
    memoria, vCPUs, disco, ISO e imágenes qcow2, y **varias NICs** (hasta 8) con bridge y
    MAC opcional. El campo ISO ofrece las ISOs del directorio configurado y las recientes.
+   Después, con la VM detenida, **Configuración…** permite editar RAM, vCPUs y ampliar
+   el tamaño del disco qcow2.
 3. **Conectar VMs**: cada NIC se conecta a un bridge; desde el inspector puedes mover
    cualquier NIC a otro bridge (con la VM detenida) o añadir bridges.
 4. **Arrancar y ver**: *Arrancar* lanza QEMU con KVM/TCG. El inspector ofrece *Consola
@@ -183,12 +187,13 @@ partir de las VMs y los bridges existentes.
 El cliente nativo añade **menús contextuales con clic derecho** en Topología (nodos,
 cables y lienzo vacío), Bajo el capó, Máquinas, Red y Recursos, reutilizando las mismas
 acciones y confirmaciones que los botones. Los atajos globales (`Ctrl+F` búsqueda,
-`Ctrl+1..5` y `Ctrl+RePág/AvPág` documentos, `Ctrl++/-/0` zoom, `Supr` eliminar con
-confirmación, `F2` renombrar recurso y `Esc` cancelar/deseleccionar) se documentan en
-Ayuda → Atajos de teclado y en [`docs/07-frontend.md`](docs/07-frontend.md).
+`Ctrl+1..5` y `Ctrl+RePág/AvPág` documentos, `Ctrl++/-/0` zoom, `V`/`C`/`W`/`D`/`B`/`E`/`L`
+herramientas del plano realista, `Supr` eliminar con confirmación, `F2` renombrar recurso
+y `Esc` cancelar/deseleccionar) se documentan en Ayuda → Atajos de teclado y en
+[`docs/07-frontend.md`](docs/07-frontend.md).
 
-El cliente nativo incluye un **sistema de temas**: `dark` (Office 2013 Dark por
-defecto), `light`, `system` (sigue al SO), `contrast`, `contrast-dark` y temas
+El cliente nativo incluye un **sistema de temas**: `dark` (Tema Flat oscuro por
+defecto), `light` (Tema Flat claro), `system` (sigue al SO), `contrast`, `contrast-dark` y temas
 personalizados en `<home>/temas/*.json`; el color de acento se puede cambiar o
 restablecer al del tema. La apariencia se elige en **Ajustes → Apariencia**, en el
 menú **Ver → Tema**, en el selector rápido de la barra de estado o con
@@ -223,43 +228,62 @@ El detalle de vistas y estructura interna del frontend nativo está en
 - La topología lógica sale en `GET /api/labs/{id}/state` (`logical`), se guarda en
   `lab.json`, se exporta/importa y entra en las instantáneas de topología.
 
-### Laboratorio realista: plano 2D, cables y presupuesto
+### Laboratorio realista: plano 2D/3D, cables y presupuesto
 
 - **Catálogo comparativo** (`src/realistic.rs`): UTP Cat5e/Cat6/Cat6a, fibra multimodo
   OM3/OM4, fibra monomodo OS2, DAC/Twinax y Serial/Consola, con velocidad máxima,
   distancia máxima, resistencia EMI, ventajas/desventajas, conectores compatibles
   (RJ45, SFP, SFP+, Serial) y coste por metro y por conector. Se consulta desde
-  *Catálogo de cables* en la vista realista o en el inspector de un cable.
-- **Plano 2D**: la vista dibuja la sala a escala configurable (`scale_m_per_cell`,
-  `room_width_m`, `room_height_m`), con paredes/tabiques (bloquean cables), puertas,
-  bandejas (con capacidad máxima configurable) y líneas eléctricas (`PowerLine`),
-  zonas circulares de interferencia EMI, equipos arrastrables con snap a rejilla y
-  rutas con vértices arrastrables o generados con **Ruta automática** (A*). Haz doble
-  clic sobre el cable, a un máximo de 8 px de un segmento, para insertar un waypoint en
-  metros con snap; arrastra sus vértices para moldear el cable y elimínalos con clic
-  derecho. *Editar plano…* ajusta escala, sala, elementos constructivos, zonas EMI,
-  costes de equipos, mano de obra, descuento e impuestos, con deshacer/rehacer
-  (`Ctrl+Z`/`Ctrl+Y`) y confirmación para forzar errores.
-- **Longitud, validación en vivo y simulación real**: la longitud real suma los tramos
-  de la polilínea entre equipos más la holgura vertical/de rack (`slack_m`). El plano
-  avisa si se supera la distancia máxima del medio, si la ruta cruza una pared/tabique,
-  si el radio de curvatura es demasiado cerrado, si una bandeja supera su capacidad, si
-  pasa junto a una fuente EMI o línea eléctrica en un medio no inmune y si el conector
-  declarado en el puerto (`LogicalPort.connector`) es incompatible o inferior en
-  velocidad al medio. Además, el supervisor aplica `tc qdisc replace ... netem`
-  best-effort (ancho de banda, latencia y pérdida) sobre los cables del plano realista,
-  incluidos medios personalizados (`CustomCableSpec`), y al conectar un cable nuevo
-  infiere automáticamente el medio por defecto según los conectores declarados.
-- **Persistencia, exportación e importación**: `RealisticPlan` y
-  `LogicalPort.connector` tienen valores por defecto en `LogicalConfig`
-  (`serde(default)`), por lo que `lab.json`, exportaciones e instantáneas anteriores se
-  abren sin migración. Los planos pueden exportarse como SVG o JSON a
-  `<home>/recursos/planos/` e importarse desde JSON sobre un laboratorio realista.
-- **Presupuesto (BOM)**: la pestaña **Presupuesto** del cajón inferior agrega metros,
-  número de cables y conectores por medio (o personalizado), costes de equipos, mano
-  de obra, descuento, base imponible, impuestos y total general. *Exportar presupuesto…*
-  escribe CSV (separador `;`, coma decimal), JSON autodescriptivo (`format: netlab-budget`)
-  o Markdown en `<home>/recursos/presupuestos/` (valida extensión y sobrescritura).
+  *Catálogo de cables* en la vista realista o en el inspector de un cable; sus tarjetas
+  incluyen miniaturas y **Seleccionar** aplica el medio al cable activo o lo prepara
+  para un enlace nuevo. Los colores por medio se personalizan en **Ajustes** y se
+  guardan en `settings.json`.
+- **Plano 2D y visor 3D**: la vista dibuja la sala a escala configurable
+  (`scale_m_per_cell`, `room_width_m`, `room_height_m`), con paredes/tabiques con
+  grosor y altura editables (bloquean cables), puertas/pasos, bandejas con capacidad
+  configurable, líneas eléctricas (`PowerLine`), zonas EMI, equipos con perfil y
+  dimensiones propias (`equipment_sizes`) arrastrables con snap a rejilla, y rutas con
+  vértices arrastrables o generadas con **Ruta automática** (A* prefiere puertas/pasos,
+  evita o penaliza EMI y líneas eléctricas y suaviza codos en fibra). El ribbon de
+  Topología actúa como barra unificada de herramientas (`Seleccionar/Mover`,
+  `Dibujar cable`, `Dibujar pared`, `Colocar puerta/paso`, `Dibujar bandeja`,
+  `Dibujar interferencia EMI`, `Dibujar línea eléctrica`, catálogo y editor de plano)
+  con atajos `V`, `C`, `W`, `D`, `B`, `E`, `L`; arrastra en el lienzo para dibujar el
+  elemento activo. Los cables se dibujan con curvas Bézier cúbicas (`CubicBezierShape`)
+  ancladas exactamente a los puertos y pasan por cada waypoint. Haz doble clic sobre un
+  cable (máx. 8 px) para insertar un waypoint con snap, arrastra sus vértices y
+  elimínalos con clic derecho. *Editar plano…* ajusta
+  escala, sala, elementos constructivos, zonas EMI, costes de equipos, desperdicio,
+  margen, mano de obra, descuento e impuestos, con deshacer/rehacer (`Ctrl+Z`/`Ctrl+Y`)
+  y confirmación para forzar errores. El conmutador **2D | 3D** abre el visor 3D
+  nativo: arrastre derecho orbita, botón central o `Mayús`+derecho desplaza, la rueda
+  comparte zoom con el 2D y los botones **Isométrica**/**Superior**/**Frontal**/**Centrar**
+  recolocan la cámara; el clic selecciona equipos o cables y sincroniza el inspector.
+- **Evaluación física, validación y simulación real**: la longitud real suma los tramos
+  de la ruta entre equipos y sus waypoints más la holgura (`slack_m`). El plano avisa de distancia
+  máxima, cruce de pared/tabique, radio de curvatura, capacidad de bandeja, proximidad a
+  EMI o línea eléctrica en medios no inmunes y conector incompatible o lento. Cada
+  enlace se evalúa como `Correcto`, `Degradado` o `Caído`: los errores bloqueantes lo
+  dejan sin tráfico (`netem` con 100 % de pérdida), mientras que las penalizaciones
+  (longitud, EMI, cruce de línea eléctrica, curvatura) añaden retardo, jitter y pérdida.
+  El supervisor aplica `tc qdisc replace ... netem` sobre los cables realistas
+  (incluidos medios personalizados), expone en el estado los qdiscs `netem` realmente
+  observados y los errores de `tc`, y revalida/reaplica la simulación al cambiar el
+  conector de un puerto. Al conectar un cable nuevo infiere el medio según los
+  conectores declarados.
+- **Persistencia, exportación e importación**: todos los campos de `RealisticPlan`
+  (incluidos grosor/altura de paredes, `equipment_sizes`, desperdicio y margen) y
+  `LogicalPort.connector` usan valores por defecto (`serde(default)`), por lo que
+  `lab.json`, exportaciones e instantáneas anteriores se abren sin migración. Los
+  planos pueden exportarse como SVG o JSON a `<home>/recursos/planos/` e importarse
+  desde JSON sobre un laboratorio realista.
+- **Presupuesto (BOM)**: la pestaña de documento **Presupuesto** (en laboratorios
+  realistas) muestra el desglose completo con desperdicio de cable configurable,
+  conectores/transceptores, metros y cables por medio (o personalizado), costes de
+  equipos, margen comercial, mano de obra, descuento, base imponible, impuestos y total
+  general, con edición rápida de costos/márgenes y exportación CSV/JSON (o Markdown) a
+  `<home>/recursos/presupuestos/` (csv con separador `;`, coma decimal; JSON
+  autodescriptivo `format: netlab-budget`; valida extensión y sobrescritura).
 
 Detalle de red, nodos y persistencia: [`docs/06-supervisor-red.md`](docs/06-supervisor-red.md).
 
@@ -299,18 +323,33 @@ y [`docs/05-modelo-datos.md`](docs/05-modelo-datos.md).
 
 ### Uplink autorizado (host / Internet)
 
-Por defecto un laboratorio no tiene salida. En *Red → Uplink autorizado* se autoriza de
-forma explícita: el backend ejecuta `sudo -n netlab-workstation uplink-helper …` (regla
-sudoers instalada por `install.sh`), el helper valida root, PID del supervisor del lab,
-id e interfaz, y crea un veth host↔netns con subred `10.213.<hash>.0/30` y NAT opcional.
-En modo **L2** (`l2: true`, el que usa la UI) no asigna IP/ruta dentro del lab y deja el
-extremo para conectarlo al nodo **Internet** (a un router netns le asigna IP y ruta por
-defecto; a un switch o VM lo conecta como extremo L2). El estado root vive en
-`/run/netlab-uplink/<lab>.json` y se limpia al borrar el laboratorio. Sin la regla
-sudoers el endpoint devuelve un error claro y no toca el host.
+Por defecto un laboratorio no tiene salida. En *Red* o en el inspector del nodo
+**Internet** se autoriza, actualiza o desactiva el uplink de forma explícita: el backend
+ejecuta `sudo -n netlab-workstation uplink-helper …` (regla sudoers instalada por
+`install.sh`), el helper valida root, PID del supervisor, id, modo, prefijo e interfaz y
+crea los recursos del host. El estado root vive en `/run/netlab-uplink/<lab>.json` y se
+limpia al desactivar el uplink, borrar el laboratorio o desinstalar. Sin la regla sudoers
+el endpoint devuelve un error claro y no toca el host.
 
-Detalle L2/L3 y limpieza: [`docs/06-supervisor-red.md`](docs/06-supervisor-red.md) y
-[`docs/10-seguridad.md`](docs/10-seguridad.md).
+Modos seleccionables:
+
+- **NAT al host** (`mode: "nat"`): veth host↔netns con subred propia configurable
+  `10.213.<hash>.0/<prefijo>` (`/24`–`/30`, por defecto `/24`), puerta de enlace `.1` y
+  NAT opcional hacia la interfaz de salida por defecto del host. El router netns puede
+  usar IP estática `.2` o pedir DHCP; opcionalmente NetLab levanta un servidor DHCP
+  (`dnsmasq`) ligado solo al extremo host del veth para VMs, switches y routers.
+- **Puente L2** (`mode: "bridge"`): macvlan en modo puente sobre una interfaz física
+  existente del host, movida al netns del laboratorio. Comparte segmento L2 con esa red
+  sin cambiar la IP, las rutas ni los bridges del host; el direccionamiento viene del DHCP
+  externo (el router netns actúa como cliente DHCP) o se configura estáticamente en las
+  VMs.
+
+El extremo del laboratorio se conecta al nodo **Internet** y admite las tres topologías:
+router netns, switch/bridge y VM. Reaplicar limpia el uplink anterior y crea el nuevo con
+los cambios; *Desactivar uplink* retira la configuración del lab y los recursos del host.
+
+Detalle L2/L3, DHCP y limpieza: [`docs/06-supervisor-red.md`](docs/06-supervisor-red.md)
+y [`docs/10-seguridad.md`](docs/10-seguridad.md).
 
 ### Plugins de integración y plugin Wireshark
 
@@ -549,6 +588,7 @@ src/
     views/       # una vista por archivo (hood, máquinas, red, terminal, auditoría, plugins, recursos, realista, ajustes)
     dialogs/     # diálogos por familia (incl. catálogo/plano/ruta/presupuesto realistas) y helpers puros
     topology.rs  # vista de topología lógica interactiva
+    scene3d.rs   # cámara orbital, proyección/picking y escena 3D pura del plano realista
     terminal.rs  # terminal WebSocket del cliente nativo
     term_emu.rs  # emulador VT/ANSI mínimo (colores, cursor, pantalla alternativa)
     vnc.rs       # cliente VNC/RFB nativo sobre el WebSocket de QEMU

@@ -157,10 +157,14 @@ pub(in crate::native) fn draw_drag_connect_preview(
             "Mismo nodo"
         };
         let badge = Rect::from_center_size(mid, Vec2::new(if valid { 126.0 } else { 88.0 }, 20.0));
-        painter.rect_filled(badge, egui::CornerRadius::same(4), palette().panel_fill);
+        painter.rect_filled(
+            badge,
+            egui::CornerRadius::same(RADIUS_SM),
+            palette().panel_fill,
+        );
         painter.rect_stroke(
             badge,
-            egui::CornerRadius::same(4),
+            egui::CornerRadius::same(RADIUS_SM),
             Stroke::new(1.0, color),
             egui::StrokeKind::Inside,
         );
@@ -229,6 +233,32 @@ fn cubic_polyline(points: [Pos2; 4], steps: usize) -> Vec<Pos2> {
         .collect()
 }
 
+pub(in crate::native) fn draw_dashed_polyline(
+    painter: &egui::Painter,
+    points: &[Pos2],
+    stroke: Stroke,
+    dash_length: f32,
+    gap_length: f32,
+) {
+    for segment in points.windows(2) {
+        let delta = segment[1] - segment[0];
+        let length = delta.length();
+        if length <= f32::EPSILON {
+            continue;
+        }
+        let direction = delta / length;
+        let mut start = 0.0;
+        while start < length {
+            let end = (start + dash_length.max(1.0)).min(length);
+            painter.line_segment(
+                [segment[0] + direction * start, segment[0] + direction * end],
+                stroke,
+            );
+            start = end + gap_length.max(0.0);
+        }
+    }
+}
+
 fn point_cubic_distance(point: Pos2, curve: [Pos2; 4]) -> f32 {
     cubic_polyline(curve, 24)
         .windows(2)
@@ -268,6 +298,39 @@ pub(in crate::native) fn cable_is_up(cable: &LogicalCable, lab: &LabState) -> bo
                 .is_some_and(|iface| iface.state == "up")
         });
     endpoints_up && interfaces_up
+}
+
+fn connect_cable_with_medium(
+    client: &crate::native::api::ApiClient,
+    lab_id: &str,
+    a: &CableEndpoint,
+    b: &CableEndpoint,
+    medium: Option<CableMedium>,
+) -> Result<String, String> {
+    client.connect_cable(lab_id, a, b)?;
+    let Some(medium) = medium else {
+        return Ok(String::new());
+    };
+
+    let state = client.lab_state(lab_id)?;
+    let cable = state
+        .logical
+        .cables
+        .iter()
+        .find(|cable| (cable.a == *a && cable.b == *b) || (cable.a == *b && cable.b == *a));
+    let Some(cable) = cable else {
+        return Err("No se encontró el cable recién creado para aplicar el medio".into());
+    };
+    let cable_id = cable.id.clone();
+    let mut plan = state.logical.realistic;
+    let install = plan.cables.entry(cable_id).or_default();
+    install.medium = medium;
+    install.custom = None;
+    client.set_realistic_plan_with_force(lab_id, &plan, true)?;
+    Ok(format!(
+        "medio {} aplicado",
+        crate::realistic::cable_spec(medium).label
+    ))
 }
 
 fn world_positions(lab: &LabState) -> HashMap<String, Pos2> {
@@ -334,40 +397,6 @@ impl NativeApp {
         ui.horizontal(|ui| {
             ui.heading(topology_heading(lab_type));
             ui.separator();
-            let zoom_out = ui.button("−").on_hover_text("Alejar (Ctrl+-)");
-            help::note(ui, &zoom_out, "Alejar (Ctrl+-)");
-            if help::clicked(
-                ui,
-                &zoom_out,
-                "Alejar",
-                "Alejar (Ctrl+-)",
-                "Reduce el zoom del lienzo para ver más parte de la topología.",
-            ) {
-                self.topo_zoom = (self.topo_zoom * 0.85).max(0.4);
-            }
-            let zoom_in = ui.button("+").on_hover_text("Acercar (Ctrl++)");
-            help::note(ui, &zoom_in, "Acercar (Ctrl++)");
-            if help::clicked(
-                ui,
-                &zoom_in,
-                "Acercar",
-                "Acercar (Ctrl++)",
-                "Aumenta el zoom del lienzo para inspeccionar nodos y cables con más detalle.",
-            ) {
-                self.topo_zoom = (self.topo_zoom * 1.15).min(2.4);
-            }
-            let center = ui.button("Centrar").on_hover_text("Centrar vista (Ctrl+0)");
-            help::note(ui, &center, "Centrar vista (Ctrl+0)");
-            if help::clicked(
-                ui,
-                &center,
-                "Centrar vista",
-                "Centrar vista (Ctrl+0)",
-                "Restablece el zoom al 100 % y el desplazamiento al origen del lienzo.",
-            ) {
-                self.topo_zoom = 1.0;
-                self.topo_pan = Vec2::ZERO;
-            }
             let reset = ui.button("Restablecer disposición");
             help::note(ui, &reset, "Recolocar los nodos en la disposición inicial");
             if help::clicked(
@@ -479,7 +508,7 @@ impl NativeApp {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll.abs() > 0.1 {
                 let old_zoom = self.topo_zoom;
-                let new_zoom = (old_zoom * (1.0 + scroll * 0.0015)).clamp(0.4, 2.4);
+                let new_zoom = (old_zoom * (1.0 + scroll * 0.0015)).clamp(0.25, 4.0);
                 if (new_zoom - old_zoom).abs() > f32::EPSILON {
                     let world = screen_to_world(rect, self.topo_pan, old_zoom, ptr);
                     self.topo_zoom = new_zoom;
@@ -543,9 +572,9 @@ impl NativeApp {
                             if let Some(lab_id) = self.current_lab.clone() {
                                 let a = pick.clone();
                                 let b = endpoint.clone();
-                                self.spawn_action("Conectar cable", move |c| {
-                                    c.connect_cable(&lab_id, &a, &b)?;
-                                    Ok(String::new())
+                                let medium = self.pending_cable_medium;
+                                self.spawn_action("Conectar cable", move |client| {
+                                    connect_cable_with_medium(&client, &lab_id, &a, &b, medium)
                                 });
                             }
                         }
@@ -785,6 +814,8 @@ impl NativeApp {
         }
 
         // Cables.
+        let mut cable_hover = None;
+        let pointer = response.hover_pos();
         for cable in &lab.logical.cables {
             let pa = port_screen(&lab, &geoms, &cable.a);
             let pb = port_screen(&lab, &geoms, &cable.b);
@@ -792,21 +823,49 @@ impl NativeApp {
                 let selected = self.selected_cable.as_deref() == Some(cable.id.as_str());
                 let active = cable_is_up(cable, &lab);
                 let curve = cable_curve(a, b, zoom);
-                let color = if selected {
-                    palette().warn
-                } else if active {
-                    palette().running
+                let medium = cable_medium(&lab, cable);
+                let over_range = cable_exceeds_medium_range(&lab, cable);
+                let base_color = if over_range {
+                    palette().err
                 } else {
-                    palette().topology_link_idle
+                    self.cable_color(medium)
                 };
-                painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                    curve,
-                    false,
-                    Color32::TRANSPARENT,
-                    Stroke::new(if selected { 3.0 } else { 2.0 }, color),
-                ));
+                let [r, g, b, _] = base_color.to_array();
+                let color = if active {
+                    base_color
+                } else {
+                    Color32::from_rgba_unmultiplied(r, g, b, 112)
+                };
+                let points = cubic_polyline(curve, 32);
+                if selected {
+                    painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                        curve,
+                        false,
+                        Color32::TRANSPARENT,
+                        Stroke::new(5.0, palette().canvas_deep),
+                    ));
+                }
+                let stroke = Stroke::new(if selected { 3.2 } else { 2.2 }, color);
+                if active {
+                    painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                        curve,
+                        false,
+                        Color32::TRANSPARENT,
+                        stroke,
+                    ));
+                } else {
+                    draw_dashed_polyline(&painter, &points, stroke, 7.0, 5.0);
+                }
                 painter.circle_filled(cubic_point(curve, 0.5), 3.5, color);
+                if cable_hover.is_none()
+                    && pointer.is_some_and(|ptr| point_cubic_distance(ptr, curve) <= 8.0)
+                {
+                    cable_hover = Some(cable_hover_label(&lab, cable));
+                }
             }
+        }
+        if let Some(label) = cable_hover {
+            let _ = response.clone().on_hover_text(label);
         }
 
         // Nodos.
@@ -820,7 +879,7 @@ impl NativeApp {
             let active = node_is_up(node, &lab);
             let is_vm = node.backend == NodeBackend::Vm;
             let node_error = node.status == "error" || node.error.is_some();
-            let corner = egui::CornerRadius::same((10.0 * zoom).clamp(4.0, 14.0) as u8);
+            let corner = egui::CornerRadius::same(RADIUS_SM);
             painter.rect_filled(
                 g.rect,
                 corner,
@@ -991,14 +1050,14 @@ impl NativeApp {
                 };
                 painter.rect_stroke(
                     src_geom.rect,
-                    egui::CornerRadius::same((10.0 * zoom).clamp(4.0, 14.0) as u8),
+                    egui::CornerRadius::same(RADIUS_SM),
                     Stroke::new(2.5, palette().warn),
                     egui::StrokeKind::Inside,
                 );
                 if let Some((_, Some(g))) = hovered {
                     painter.rect_stroke(
                         g.rect,
-                        egui::CornerRadius::same((10.0 * zoom).clamp(4.0, 14.0) as u8),
+                        egui::CornerRadius::same(RADIUS_SM),
                         Stroke::new(
                             2.5,
                             if valid {
@@ -1482,6 +1541,18 @@ impl NativeApp {
                                 if ui.button("Instantáneas").clicked() {
                                     self.open_snapshots(&vm.name);
                                 }
+                                if ui
+                                    .add_enabled(
+                                        vm.state != "running",
+                                        egui::Button::new("Configuración"),
+                                    )
+                                    .on_disabled_hover_text(
+                                        "Detén la VM para cambiar RAM, vCPU o disco",
+                                    )
+                                    .clicked()
+                                {
+                                    self.open_vm_config_editor(&vm.name);
+                                }
                                 if ui.button("Cambiar ISO").clicked() {
                                     self.open_iso_editor(&vm.name, vm.iso.as_deref());
                                 }
@@ -1503,25 +1574,31 @@ impl NativeApp {
                     }
                     NodeBackend::Uplink => {
                         if let Some(info) = &lab.logical.uplink {
-                            ui.label(format!("Interfaz host: {}", info.host_if));
-                            ui.label(format!("IP host: {}", info.host_ip));
-                            ui.label(format!("IP lab: {}", info.lab_ip));
-                            ui.label(format!("Subred: {}", info.subnet));
-                            ui.label(format!("NAT: {}", if info.nat { "sí" } else { "no" }));
+                            for line in uplink_lines(info) {
+                                ui.label(line);
+                            }
                         } else {
                             ui.label(
                                 egui::RichText::new("Uplink no autorizado todavía")
                                     .color(palette().muted),
                             );
                         }
-                        if ui.button("Autorizar uplink…").clicked() {
-                            self.uplink_form.host_if = lab
-                                .logical
-                                .uplink
-                                .as_ref()
-                                .map(|u| u.host_if.clone())
-                                .unwrap_or_default();
+                        let has_uplink = lab.logical.uplink.is_some();
+                        if ui
+                            .button(if has_uplink {
+                                "Actualizar uplink…"
+                            } else {
+                                "Autorizar uplink…"
+                            })
+                            .clicked()
+                        {
+                            self.uplink_form = UplinkForm::from_info(lab.logical.uplink.as_ref());
                             self.show_uplink = true;
+                        }
+                        if has_uplink && danger_button(ui, "Desactivar uplink").clicked() {
+                            if let Some(lab_id) = self.current_lab.clone() {
+                                self.confirm_action(ConfirmAction::DisableUplink { lab: lab_id });
+                            }
                         }
                     }
                     NodeBackend::Bridge => {}
@@ -1794,9 +1871,9 @@ impl NativeApp {
             Ok((a, b)) => {
                 self.port_pick = None;
                 if let Some(lab_id) = self.current_lab.clone() {
-                    self.spawn_action("Conectar cable", move |c| {
-                        c.connect_cable(&lab_id, &a, &b)?;
-                        Ok(String::new())
+                    let medium = self.pending_cable_medium;
+                    self.spawn_action("Conectar cable", move |client| {
+                        connect_cable_with_medium(&client, &lab_id, &a, &b, medium)
                     });
                 }
             }
@@ -2073,6 +2150,7 @@ mod tests {
             bridges: Vec::new(),
             vms: Vec::new(),
             logical: LogicalConfig::default(),
+            simulations: Vec::new(),
             events: Vec::new(),
             generated_at: 0,
         };

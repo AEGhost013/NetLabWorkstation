@@ -49,11 +49,19 @@ impl NativeApp {
                                 }
                                 if plugin.available {
                                     ui.label(
-                                        egui::RichText::new("• disponible").color(palette().accent),
+                                        egui::RichText::new(format!(
+                                            "{} disponible",
+                                            egui_phosphor::regular::CHECK_CIRCLE
+                                        ))
+                                        .color(palette().accent),
                                     );
                                 } else {
                                     ui.label(
-                                        egui::RichText::new("• no disponible").color(palette().err),
+                                        egui::RichText::new(format!(
+                                            "{} no disponible",
+                                            egui_phosphor::regular::X_CIRCLE
+                                        ))
+                                        .color(palette().err),
                                     );
                                 }
                             });

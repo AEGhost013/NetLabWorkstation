@@ -7,55 +7,65 @@ use eframe::egui;
 impl NativeApp {
     pub(super) fn show_welcome(&mut self, ui: &mut egui::Ui) {
         self.refresh_welcome_summaries();
-        egui::ScrollArea::vertical()
+        let opening = !self.welcome_visible_last_frame;
+        self.welcome_visible_last_frame = true;
+        let filter_changed = self.welcome_filter != self.welcome_labs_filter_seen;
+        if opening || filter_changed {
+            self.welcome_labs_reset_scroll = true;
+            self.welcome_labs_filter_seen = self.welcome_filter.clone();
+        }
+        let reset_scroll = self.welcome_labs_reset_scroll;
+        self.welcome_labs_reset_scroll = false;
+        let mut scroll = egui::ScrollArea::vertical()
             .id_salt("welcome-scroll")
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let width = (ui.available_width() - SPACE_LG * 2.0)
-                    .clamp(320.0, 1040.0);
-                let pad = ((ui.available_width() - width) * 0.5).max(SPACE_SM);
-                ui.horizontal(|ui| {
-                    ui.add_space(pad);
-                    ui.vertical(|ui| {
-                        ui.set_width(width);
-                        ui.add_space(SPACE_MD);
-                        ui.vertical_centered(|ui| {
-                            ui.heading("Bienvenido a NetLab Workstation");
-                            ui.label(
-                                egui::RichText::new(
-                                    "Crea y administra laboratorios de red aislados con namespaces y QEMU/KVM.",
-                                )
-                                .color(palette().muted),
-                            );
-                        });
-                        ui.add_space(SPACE_LG);
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded);
+        if reset_scroll {
+            scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        scroll.show(ui, |ui| self.show_welcome_content(ui));
+    }
 
-                        let stacked = width < 760.0;
-                        if stacked {
-                            self.show_start_column(ui, width);
-                            ui.add_space(SPACE_LG);
-                            self.show_environment_health(ui, width);
-                        } else {
-                            let left_width = width * 0.62;
-                            let right_width = (width * 0.34).max(280.0);
-                            let height = ui.available_height().max(240.0);
-                            ui.horizontal_top(|ui| {
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(left_width, height),
-                                    egui::Layout::top_down(egui::Align::Min),
-                                    |ui| self.show_start_column(ui, left_width),
-                                );
-                                ui.add_space(width * 0.04);
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(right_width, height),
-                                    egui::Layout::top_down(egui::Align::Min),
-                                    |ui| self.show_environment_health(ui, right_width),
-                                );
-                            });
-                        }
-                    });
+    fn show_welcome_content(&mut self, ui: &mut egui::Ui) {
+        let width = (ui.available_width() - SPACE_LG * 2.0).clamp(320.0, 1200.0);
+        let pad = ((ui.available_width() - width) * 0.5).max(SPACE_SM);
+        ui.horizontal(|ui| {
+            ui.add_space(pad);
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                ui.add_space(SPACE_MD);
+                ui.vertical_centered(|ui| {
+                    ui.heading("Bienvenido a NetLab Workstation");
+                    ui.label(
+                        egui::RichText::new(
+                            "Crea y administra laboratorios de red aislados con namespaces y QEMU/KVM.",
+                        )
+                        .color(palette().muted),
+                    );
                 });
+                ui.add_space(SPACE_LG);
+
+                if width < 760.0 {
+                    self.show_start_column(ui, width);
+                    ui.add_space(SPACE_LG);
+                    self.show_environment_health(ui, width);
+                } else {
+                    let left_width = width * 0.62;
+                    let right_width = (width * 0.34).max(280.0);
+                    ui.horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(left_width);
+                            self.show_start_column(ui, left_width);
+                        });
+                        ui.add_space(width * 0.04);
+                        ui.vertical(|ui| {
+                            ui.set_width(right_width);
+                            self.show_environment_health(ui, right_width);
+                        });
+                    });
+                }
             });
+        });
     }
 
     fn show_start_column(&mut self, ui: &mut egui::Ui, column_width: f32) {
@@ -113,9 +123,10 @@ impl NativeApp {
         ui.horizontal(|ui| {
             ui.heading("Tus laboratorios");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let search_width = (ui.available_width() - SPACE_MD).clamp(140.0, 220.0);
                 let search = ui.add(
                     egui::TextEdit::singleline(&mut self.welcome_filter)
-                        .desired_width(220.0)
+                        .desired_width(search_width)
                         .hint_text("Buscar laboratorio"),
                 );
                 if self.focus_welcome_filter {
@@ -139,58 +150,53 @@ impl NativeApp {
             })
             .cloned()
             .collect();
-        egui::ScrollArea::vertical()
-            .id_salt("welcome-labs")
-            .auto_shrink([false, false])
-            .max_height(360.0)
-            .show(ui, |ui| {
-                if labs.is_empty() {
-                    let has_any_lab = !self.labs.is_empty();
-                    ui.add_space(SPACE_LG);
-                    ui.vertical_centered(|ui| {
-                        let icon = if has_any_lab {
-                            egui_phosphor::regular::MAGNIFYING_GLASS
-                        } else {
-                            egui_phosphor::regular::FOLDER_OPEN
-                        };
-                        ui.label(egui::RichText::new(icon).size(28.0).color(palette().muted));
-                        ui.strong(if has_any_lab {
-                            "Ningún laboratorio coincide con la búsqueda"
-                        } else {
-                            "Todavía no hay laboratorios"
-                        });
-                        ui.label(
-                            egui::RichText::new(if has_any_lab {
-                                "Prueba con otro nombre o limpia el filtro."
-                            } else {
-                                "Crea tu primer laboratorio aislado para empezar."
-                            })
-                            .small()
-                            .color(palette().muted),
-                        );
-                        if !has_any_lab {
-                            ui.add_space(SPACE_SM);
-                            if primary_button(
-                                ui,
-                                &format!(
-                                    "{}  Crear primer laboratorio",
-                                    egui_phosphor::regular::PLUS
-                                ),
-                            )
-                            .clicked()
-                            {
-                                self.open_new_lab_dialog();
-                            }
-                        }
-                    });
-                    ui.add_space(SPACE_LG);
-                }
-                for lab in labs {
-                    ui.push_id(("welcome-lab", &lab.id), |ui| {
-                        self.show_lab_card(ui, &lab, column_width);
-                    });
+        self.show_labs_list(ui, &labs, column_width);
+    }
+
+    fn show_labs_list(&mut self, ui: &mut egui::Ui, labs: &[LabSummary], column_width: f32) {
+        if labs.is_empty() {
+            let has_any_lab = !self.labs.is_empty();
+            ui.add_space(SPACE_LG);
+            ui.vertical_centered(|ui| {
+                let icon = if has_any_lab {
+                    egui_phosphor::regular::MAGNIFYING_GLASS
+                } else {
+                    egui_phosphor::regular::FOLDER_OPEN
+                };
+                ui.label(egui::RichText::new(icon).size(28.0).color(palette().muted));
+                ui.strong(if has_any_lab {
+                    "Ningún laboratorio coincide con la búsqueda"
+                } else {
+                    "Todavía no hay laboratorios"
+                });
+                ui.label(
+                    egui::RichText::new(if has_any_lab {
+                        "Prueba con otro nombre o limpia el filtro."
+                    } else {
+                        "Crea tu primer laboratorio aislado para empezar."
+                    })
+                    .small()
+                    .color(palette().muted),
+                );
+                if !has_any_lab {
+                    ui.add_space(SPACE_SM);
+                    if primary_button(
+                        ui,
+                        &format!("{}  Crear primer laboratorio", egui_phosphor::regular::PLUS),
+                    )
+                    .clicked()
+                    {
+                        self.open_new_lab_dialog();
+                    }
                 }
             });
+            ui.add_space(SPACE_LG);
+        }
+        for lab in labs {
+            ui.push_id(("welcome-lab", &lab.id), |ui| {
+                self.show_lab_card(ui, lab, column_width);
+            });
+        }
     }
 
     fn show_lab_card(&mut self, ui: &mut egui::Ui, lab: &LabSummary, column_width: f32) {
@@ -350,19 +356,25 @@ impl NativeApp {
 
         if let Some(preflight) = &self.preflight {
             ui.add_space(SPACE_SM);
-            let col_width = ((column_width - SPACE_SM * 3.0) / 2.0).max(120.0);
+            // Dos columnas con margen interno de 6 px por tarjeta y separación
+            // SPACE_SM: el ancho debe caber exactamente sin recortar la derecha.
+            let col_width = ((column_width - SPACE_SM - 24.0) / 2.0).max(120.0);
             egui::Grid::new("welcome-health-grid")
                 .num_columns(2)
                 .spacing(egui::vec2(SPACE_SM, SPACE_SM))
                 .show(ui, |ui| {
                     for (index, check) in preflight.checks.iter().enumerate() {
                         ui.push_id(("welcome-health", index), |ui| {
-                            let (icon, color) = if check.ok {
-                                (egui_phosphor::regular::CHECK_CIRCLE, palette().running)
+                            let (icon, badge, color) = if check.ok {
+                                (
+                                    egui_phosphor::regular::CHECK_CIRCLE,
+                                    "OK",
+                                    palette().running,
+                                )
                             } else if check.required {
-                                (egui_phosphor::regular::X_CIRCLE, palette().err)
+                                (egui_phosphor::regular::X_CIRCLE, "FALLO", palette().err)
                             } else {
-                                (egui_phosphor::regular::WARNING, palette().warn)
+                                (egui_phosphor::regular::WARNING, "WARN", palette().warn)
                             };
                             egui::Frame::new()
                                 .fill(palette().panel_fill)
@@ -373,8 +385,21 @@ impl NativeApp {
                                     ui.set_width(col_width);
                                     ui.horizontal(|ui| {
                                         ui.label(egui::RichText::new(icon).color(color));
+                                        ui.label(
+                                            egui::RichText::new(badge)
+                                                .strong()
+                                                .small()
+                                                .color(color),
+                                        );
                                         ui.vertical(|ui| {
-                                            ui.strong(egui::RichText::new(&check.name).small());
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&check.name)
+                                                        .strong()
+                                                        .small(),
+                                                )
+                                                .truncate(),
+                                            );
                                             ui.label(
                                                 egui::RichText::new(&check.detail)
                                                     .small()

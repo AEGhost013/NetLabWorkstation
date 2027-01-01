@@ -1,6 +1,7 @@
 //! Terminales interactivas del laboratorio y de routers netns (PTY).
 
-use std::fs::{self};
+use crate::protocol::{read_shell_frame, ShellFrame};
+use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -54,6 +55,38 @@ pub(super) fn spawn_router_shell_listener(path: PathBuf, dir: PathBuf, pid: u32)
     });
 }
 
+/// Bombea la entrada de una conexión de shell (datos y redimensionado del
+/// PTY) desde el socket Unix hacia el maestro de la PTY hasta el cierre.
+fn pump_pty_input(
+    mut reader: UnixStream,
+    mut writer: File,
+    child_pid: i32,
+    ctrl: Option<UnixStream>,
+) {
+    loop {
+        match read_shell_frame(&mut reader) {
+            Ok(Some(ShellFrame::Data(data))) => {
+                if writer.write_all(&data).is_err() {
+                    break;
+                }
+            }
+            Ok(Some(ShellFrame::Resize { cols, rows })) => {
+                if let Err(err) = crate::pty::set_winsize(&writer, cols, rows) {
+                    tracing::debug!("no se pudo redimensionar la PTY: {err}");
+                }
+            }
+            Ok(None) => break,
+            Err(_) => break,
+        }
+    }
+    unsafe {
+        libc::kill(child_pid, libc::SIGHUP);
+    }
+    if let Some(c) = ctrl {
+        let _ = c.shutdown(Shutdown::Both);
+    }
+}
+
 /// Atiende el shell de un router: abre una PTY con `nsenter -t pid -n bash`.
 pub(super) fn handle_router_shell_conn(stream: UnixStream, dir: PathBuf, pid: u32) {
     {
@@ -88,8 +121,8 @@ pub(super) fn handle_router_shell_conn(stream: UnixStream, dir: PathBuf, pid: u3
         Ok(f) => f,
         Err(_) => return,
     };
-    let mut m_write = pty.master;
-    let mut s_read = match stream.try_clone() {
+    let m_write = pty.master;
+    let s_read = match stream.try_clone() {
         Ok(s) => s,
         Err(_) => return,
     };
@@ -119,27 +152,7 @@ pub(super) fn handle_router_shell_conn(stream: UnixStream, dir: PathBuf, pid: u3
             let _ = c.shutdown(Shutdown::Both);
         }
     });
-    let t2 = std::thread::spawn(move || {
-        let mut buf = [0u8; 4096];
-        loop {
-            match s_read.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if m_write.write_all(&buf[..n]).is_err() {
-                        break;
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
-            }
-        }
-        unsafe {
-            libc::kill(child_pid, libc::SIGHUP);
-        }
-        if let Some(c) = ctrl2 {
-            let _ = c.shutdown(Shutdown::Both);
-        }
-    });
+    let t2 = std::thread::spawn(move || pump_pty_input(s_read, m_write, child_pid, ctrl2));
     let mut child = pty.child;
     let _ = child.wait();
     let _ = ctrl.shutdown(Shutdown::Both);
@@ -171,8 +184,8 @@ pub(super) fn handle_shell_conn(stream: UnixStream, dir: PathBuf) {
         Ok(f) => f,
         Err(_) => return,
     };
-    let mut m_write = pty.master;
-    let mut s_read = match stream.try_clone() {
+    let m_write = pty.master;
+    let s_read = match stream.try_clone() {
         Ok(s) => s,
         Err(_) => return,
     };
@@ -206,27 +219,7 @@ pub(super) fn handle_shell_conn(stream: UnixStream, dir: PathBuf) {
     });
 
     // Cliente -> PTY master
-    let t2 = std::thread::spawn(move || {
-        let mut buf = [0u8; 4096];
-        loop {
-            match s_read.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if m_write.write_all(&buf[..n]).is_err() {
-                        break;
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
-            }
-        }
-        unsafe {
-            libc::kill(pid, libc::SIGHUP);
-        }
-        if let Some(c) = ctrl2 {
-            let _ = c.shutdown(Shutdown::Both);
-        }
-    });
+    let t2 = std::thread::spawn(move || pump_pty_input(s_read, m_write, pid, ctrl2));
 
     let mut child = pty.child;
     let _ = child.wait();

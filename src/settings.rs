@@ -1,11 +1,12 @@
 //! Ajustes persistentes del usuario (`<home>/settings.json`).
 //!
-//! Solo guarda preferencias no sensibles: el directorio de ISOs configurado,
-//! las últimas ISOs usadas y la apariencia (tema y color de acento). La
-//! escritura es atómica (tmp + rename).
+//! Guarda preferencias no sensibles: ISOs recientes, apariencia y colores de
+//! medios. La escritura es atómica (tmp + rename).
 
+use crate::protocol::CableMedium;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -14,7 +15,7 @@ const MAX_RECENT: usize = 8;
 /// Identificadores de los temas integrados en el frontend nativo.
 pub const BUILTIN_THEMES: &[&str] = &["dark", "light", "system", "contrast", "contrast-dark"];
 
-/// Tema integrado por defecto (Office 2013 Dark).
+/// Tema integrado por defecto (Tema Flat oscuro).
 pub const DEFAULT_THEME: &str = "dark";
 
 /// Acento vacío = usar el color de acento propio del tema seleccionado.
@@ -28,6 +29,28 @@ fn default_accent() -> String {
     DEFAULT_ACCENT.to_string()
 }
 
+/// Colores de red convencionales para los siete medios del catálogo.
+pub fn default_cable_colors() -> HashMap<CableMedium, [u8; 4]> {
+    CableMedium::ALL
+        .into_iter()
+        .map(|medium| (medium, default_cable_color(medium)))
+        .collect()
+}
+
+/// Color RGBA opaco predeterminado para un medio de cable.
+pub fn default_cable_color(medium: CableMedium) -> [u8; 4] {
+    let [r, g, b] = match medium {
+        CableMedium::UtpCat5e => [0x94, 0xa3, 0xb8],
+        CableMedium::UtpCat6 => [0x3b, 0x82, 0xf6],
+        CableMedium::UtpCat6a => [0x02, 0x84, 0xc7],
+        CableMedium::FiberMultimode => [0x22, 0xd3, 0xee],
+        CableMedium::FiberSinglemode => [0xfa, 0xcc, 0x15],
+        CableMedium::DacTwinax => [0xf9, 0x73, 0x16],
+        CableMedium::SerialConsole => [0x38, 0xbd, 0xf8],
+    };
+    [r, g, b, 0xff]
+}
+
 /// Preferencias persistentes; los campos ausentes se toleran por compatibilidad.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
@@ -39,6 +62,8 @@ pub struct Settings {
     pub theme: String,
     #[serde(default = "default_accent")]
     pub accent: String,
+    #[serde(default = "default_cable_colors")]
+    pub cable_colors: HashMap<CableMedium, [u8; 4]>,
 }
 
 impl Default for Settings {
@@ -48,6 +73,7 @@ impl Default for Settings {
             recent_isos: Vec::new(),
             theme: default_theme(),
             accent: default_accent(),
+            cable_colors: default_cable_colors(),
         }
     }
 }
@@ -343,7 +369,34 @@ mod tests {
         let loaded = load(&dir);
         assert_eq!(loaded.theme, DEFAULT_THEME);
         assert_eq!(loaded.accent, DEFAULT_ACCENT);
+        assert_eq!(
+            loaded.cable_colors,
+            default_cable_colors(),
+            "los ajustes antiguos reciben los colores estándar"
+        );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn colores_de_cables_se_persisten_y_tienen_colores_estandar() {
+        let mut settings = Settings::default();
+        for (medium, expected) in [
+            (CableMedium::UtpCat5e, [0x94, 0xa3, 0xb8, 0xff]),
+            (CableMedium::UtpCat6, [0x3b, 0x82, 0xf6, 0xff]),
+            (CableMedium::UtpCat6a, [0x02, 0x84, 0xc7, 0xff]),
+            (CableMedium::FiberMultimode, [0x22, 0xd3, 0xee, 0xff]),
+            (CableMedium::FiberSinglemode, [0xfa, 0xcc, 0x15, 0xff]),
+            (CableMedium::DacTwinax, [0xf9, 0x73, 0x16, 0xff]),
+            (CableMedium::SerialConsole, [0x38, 0xbd, 0xf8, 0xff]),
+        ] {
+            assert_eq!(settings.cable_colors[&medium], expected);
+        }
+        settings
+            .cable_colors
+            .insert(CableMedium::UtpCat6, [1, 2, 3, 128]);
+        let encoded = serde_json::to_vec(&settings).unwrap();
+        let decoded: Settings = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded.cable_colors[&CableMedium::UtpCat6], [1, 2, 3, 128]);
     }
 
     #[test]

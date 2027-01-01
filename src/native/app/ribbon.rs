@@ -1,7 +1,8 @@
-//! Pestañas del ribbon, cuerpo contextual y pestañas de documento Office 2013.
+//! Pestañas del ribbon, cuerpo contextual y pestañas de documento del Tema Flat.
 
 use super::*;
 use crate::native::window_layout::{LayoutTemplate, WindowKind, WindowMode};
+use crate::protocol::LabType;
 use eframe::egui;
 
 impl NativeApp {
@@ -61,10 +62,22 @@ impl NativeApp {
     pub(super) fn show_document_tabs(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let temporary = self.view.is_temporary();
+            let has_lab = self.current_lab.is_some();
+            let is_realistic = self
+                .lab_state
+                .as_ref()
+                .is_some_and(|lab| lab.lab_type == LabType::Realistic)
+                || self
+                    .current_lab
+                    .as_ref()
+                    .and_then(|id| self.labs.iter().find(|lab| &lab.id == id))
+                    .is_some_and(|lab| lab.lab_type == LabType::Realistic);
             if !temporary {
                 for view in View::DOCUMENTS {
-                    let enabled = matches!(view, View::Welcome | View::Resources)
-                        || self.current_lab.is_some();
+                    if view == View::Budget && !is_realistic {
+                        continue;
+                    }
+                    let enabled = view.is_available(has_lab, is_realistic);
                     let (icon, label) = match view {
                         View::Topology => {
                             let suffix = self
@@ -87,11 +100,14 @@ impl NativeApp {
                             egui_phosphor::regular::FOLDER_OPEN,
                             view.label().to_string(),
                         ),
+                        View::Budget => {
+                            (egui_phosphor::regular::CALCULATOR, view.label().to_string())
+                        }
                         _ => (egui_phosphor::regular::CIRCLE, view.label().to_string()),
                     };
                     let tooltip = if enabled {
                         match view.document_number() {
-                            Some(number) if number <= 5 => {
+                            Some(number) if number <= 6 => {
                                 format!("Ir a {} (Ctrl+{number})", view.label())
                             }
                             _ => format!("Ir a {}", view.label()),
@@ -306,7 +322,6 @@ impl NativeApp {
                     .id_salt("resources-ribbon-breadcrumb")
                     .auto_shrink([false, true])
                     .max_width(320.0)
-                    .max_height(28.0)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
@@ -687,6 +702,10 @@ impl NativeApp {
             .map(|lab| lab.lab_type)
             .unwrap_or_default();
         let capabilities = lab_capabilities(lab_type);
+        if lab_type == LabType::Realistic {
+            self.ribbon_topology_realistic(ui, capabilities);
+            return;
+        }
         Self::ribbon_group(
             ui,
             if capabilities.commercial_equipment {
@@ -779,35 +798,13 @@ impl NativeApp {
                     }
                     if ribbon_button(
                         ui,
-                        egui_phosphor::regular::CROSSHAIR,
-                        "Centrar cámara",
+                        egui_phosphor::regular::ARROW_LEFT,
+                        "Volver al lienzo",
                         true,
-                        "Restablecer zoom y encuadre de la topología",
+                        "Abrir la vista Topología del laboratorio",
                     ) {
-                        self.topo_zoom = 1.0;
-                        self.topo_pan = egui::Vec2::ZERO;
                         self.view = View::Topology;
                     }
-                    ui.vertical(|ui| {
-                        if ribbon_small(
-                            ui,
-                            egui_phosphor::regular::MAGNIFYING_GLASS_PLUS,
-                            "Acercar",
-                            true,
-                            "Aumentar el zoom de la topología",
-                        ) {
-                            self.topo_zoom = (self.topo_zoom * 1.12).clamp(0.3, 3.0);
-                        }
-                        if ribbon_small(
-                            ui,
-                            egui_phosphor::regular::MAGNIFYING_GLASS_MINUS,
-                            "Alejar",
-                            true,
-                            "Reducir el zoom de la topología",
-                        ) {
-                            self.topo_zoom = (self.topo_zoom / 1.12).clamp(0.3, 3.0);
-                        }
-                    });
                 });
             },
         );
@@ -836,6 +833,83 @@ impl NativeApp {
                 });
             });
         }
+    }
+
+    /// Barra de herramientas unificada del plano realista: selección, dibujo
+    /// de elementos físicos, cableado y apertura del catálogo/editor.
+    fn ribbon_topology_realistic(
+        &mut self,
+        ui: &mut egui::Ui,
+        capabilities: crate::native::app::LabCapabilities,
+    ) {
+        Self::ribbon_group(
+            ui,
+            if capabilities.commercial_equipment {
+                "Equipos"
+            } else {
+                "Nodos"
+            },
+            |ui| {
+                ui.add_enabled_ui(self.lab_ready(), |ui| {
+                    if ribbon_button(
+                        ui,
+                        egui_phosphor::regular::SHARE_NETWORK,
+                        new_node_action(LabType::Realistic),
+                        true,
+                        "Añadir un equipo, router, switch o Internet a la topología",
+                    ) {
+                        self.open_node_form();
+                    }
+                });
+            },
+        );
+        Self::ribbon_separator(ui);
+        for (group, tools) in [
+            ("Selección y cableado", &RealisticTool::ALL[0..2]),
+            ("Elementos físicos", &RealisticTool::ALL[2..]),
+        ] {
+            Self::ribbon_group(ui, group, |ui| {
+                ui.add_enabled_ui(self.lab_ready(), |ui| {
+                    for &tool in tools {
+                        let active = self.realistic_tool == tool;
+                        if ribbon_toggle(ui, tool.icon(), tool.label(), active, true, tool.hint()) {
+                            self.select_realistic_tool(tool);
+                            self.view = View::Topology;
+                        }
+                    }
+                });
+            });
+            Self::ribbon_separator(ui);
+        }
+        Self::ribbon_group(ui, "Plano", |ui| {
+            ui.add_enabled_ui(self.lab_ready(), |ui| {
+                if ribbon_button(
+                    ui,
+                    egui_phosphor::regular::BOOK_OPEN,
+                    "Catálogo",
+                    true,
+                    "Abrir el catálogo comparativo de cables y medios",
+                ) {
+                    self.show_cable_catalog = true;
+                }
+                if ribbon_button(
+                    ui,
+                    egui_phosphor::regular::NOTE_PENCIL,
+                    "Editar plano",
+                    true,
+                    "Editar escala, sala, paredes, interferencias y costes del plano",
+                ) {
+                    if let Some(lab) = &self.lab_state {
+                        self.realistic_plan_editor = Some(lab.logical.realistic.clone());
+                        self.realistic_plan_undo.clear();
+                        self.realistic_plan_redo.clear();
+                        self.realistic_plan_force = false;
+                        self.realistic_editor_last = Some(lab.logical.realistic.clone());
+                    }
+                    self.view = View::Topology;
+                }
+            });
+        });
     }
 
     fn ribbon_simulation(&mut self, ui: &mut egui::Ui) {

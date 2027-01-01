@@ -81,6 +81,10 @@ su laboratorio.
   `serial.log` (buffer circular de 64 KiB), un buffer de historial y los
   clientes conectados a `term.sock` (WebSocket `/ws/.../serial`). Expone el log
   vía `GET .../serial?tail=`.
+- **Shell PTY**: la entrada cliente → `shell.sock` viaja en tramas con longitud
+  (datos de teclado/pegado y redimensionado `cols`/`rows`), de modo que el
+  supervisor aplica `TIOCSWINSZ` al maestro de la PTY y el kernel envía
+  `SIGWINCH` al shell.
 - **VNC**: QEMU escucha en `vnc.sock`; el backend hace de proxy WebSocket ↔
   socket Unix para el cliente VNC nativo.
 
@@ -177,7 +181,7 @@ Un cable conecta dos puertos lógicos y se materializa con primitivas reales:
 | `vm_router` | VM ↔ router netns | Bridge auxiliar `nlaux…` + veth/tap |
 | `vm_vm` | VM ↔ VM | Bridge auxiliar `nlaux…` |
 | `uplink_bridge` | Internet ↔ switch | Extremo del uplink en el bridge |
-| `uplink_router` | Internet ↔ router netns | Extremo del uplink en el router (IP `.2/30` y ruta por defecto) |
+| `uplink_router` | Internet ↔ router netns | Extremo del uplink en el router (IP estática `.2/<prefijo>` con puerta `.1`, o cliente DHCP del uplink) |
 | `uplink_vm` | Internet ↔ VM | Bridge auxiliar hacia el tap de la VM |
 
 Reglas:
@@ -207,35 +211,61 @@ Reglas:
 
 Por defecto un laboratorio no tiene salida a Internet. El flujo es:
 
-1. `POST /api/labs/{id}/uplink {nat, host_if, l2}`.
+1. `POST /api/labs/{id}/uplink {mode, host_if?, prefix?, nat?, dhcp_server?, dhcp_client?, l2?}`.
+   Si el laboratorio ya tiene uplink, primero lo retira (supervisor y helper) y
+   después aplica la nueva configuración. `DELETE /api/labs/{id}/uplink` lo
+   desactiva sin borrar el cable del nodo Internet.
 2. El backend ejecuta `sudo -n /usr/local/bin/netlab-workstation
    uplink-helper` como root.
-3. El helper valida ser root, que el PID pertenece a un supervisor de ese
-   laboratorio, el id, el nombre de interfaz y que el netns existe.
-4. Crea un veth entre el host (`host_if`, por defecto `nluplink0`) y el netns
-   del lab (extremo `nluplink-l`), con subred determinista
-   `10.213.<octeto>.0/30` (`octeto = fnv1a(lab_id) % 250 + 1`), host `.1` y
-   lab `.2`.
-5. Opcionalmente activa NAT (`iptables` masquerade + forward) hacia la
-   interfaz de salida del host.
-6. Guarda estado root en `/run/netlab-uplink/<lab_id>.json` para limpiarlo al
-   borrar el laboratorio o desinstalar.
+3. El helper valida ser root, modo, prefijo `/24`–`/30`, DHCP, interfaz, que el
+   PID pertenece a un supervisor de ese laboratorio, el id y que el netns
+   existe. En modo `bridge` exige que `host_if` sea una interfaz física real y
+   rechaza NAT o servidor DHCP de NetLab.
+4. En modo **`nat`** crea un veth entre el host (`host_if`, por defecto
+   `nluplink0`) y el netns del lab (extremo `nluplink-l`), con subred
+   determinista `10.213.<octeto>.0/<prefijo>` (`octeto = fnv1a(lab_id) % 250 +
+   1`), host `.1` y lab `.2`. El prefijo por defecto es `/24`.
+5. En modo **`bridge`** crea una macvlan en modo puente sobre la interfaz física
+   `host_if` del host y la mueve al netns del lab; no toca la IP, las rutas ni
+   los bridges del host. Comparte el segmento L2 físico y el direccionamiento
+   procede del DHCP externo o de configuración estática en las VMs.
+6. En modo `nat` y con `--nat`, activa NAT (`iptables` masquerade + forward)
+   hacia la salida por defecto del host. Con `--dhcp-server` arranca `dnsmasq`
+   ligado solo al extremo host del veth (rango desde `.3` hasta la última IP
+   útil; no permitido con `/30`).
+7. Guarda estado root en `/run/netlab-uplink/<lab_id>.json` para limpiarlo al
+   desactivar el uplink, borrar el laboratorio o desinstalar.
 
-### Modos
+### Topologías y DHCP
 
-- **L3** (`l2: false`, histórico): el helper asigna `10.213.x.2/30` y ruta por
-  defecto dentro del lab.
-- **L2** (`l2: true`, el que usa la UI): el helper no asigna IP ni ruta en el
-  lab; deja `nluplink-l` para que el supervisor lo coloque según el cable del
-  nodo Internet:
-  - a un router netns (cable `uplink_router`): le asigna `10.213.x.2/30` y
-    ruta por defecto vía `10.213.x.1`;
-  - a un switch (cable `uplink_bridge`) o a una VM (cable `uplink_vm`): lo
-    conecta como extremo L2.
+El extremo `nluplink-l` se coloca según el cable del nodo Internet:
+
+- **Router netns** (`uplink_router`): con IP estática usa
+  `10.213.x.2/<prefijo>` y ruta por defecto vía `.1`. Con cliente DHCP (`nat` +
+  `dhcp_server` + `dhcp_client`, o modo `bridge`) el supervisor lanza
+  `netlab-workstation dhcp-client --iface nluplink-l` dentro del netns del
+  router, que aplica dirección, prefijo y ruta por defecto y renueva la
+  concesión. Los puertos con `dhcp: true` se omiten al reaplicar direcciones y
+  rutas estáticas en `sync_router_node`.
+- **Switch/bridge** (`uplink_bridge`): `nluplink-l` se esclaviza al bridge; las
+  VMs del segmento obtienen IP del servidor DHCP de NetLab (modo `nat`) o del
+  DHCP externo (modo `bridge`).
+- **VM** (`uplink_vm`): se conecta al bridge auxiliar de la NIC de la VM; el
+  invitado usa DHCP o IP estática de la red expuesta.
+
+Reaplicar o desactivar limpia el estado del supervisor (detiene el cliente
+DHCP, devuelve `nluplink-l` al netns raíz del lab si estaba en un router y
+restablece direcciones/rutas) y ejecuta `uplink-helper --cleanup`, que elimina
+veth/macvlan, reglas NAT, `dnsmasq` y el JSON de `/run/netlab-uplink`.
 
 Sin la regla sudoers instalada, el endpoint devuelve un error claro y no toca
-el host. El resultado (éxito o error) se registra como evento `uplink` en la
-auditoría del laboratorio.
+el host. Tanto el modo binario como el modo servicio del instalador configuran
+la regla para la identidad que ejecuta el backend (el usuario de escritorio
+en modo binario, `netlab` en modo servicio). En modo binario, ejecuta
+`sudo ./install.sh` desde la misma cuenta que abre la aplicación; sin
+`SUDO_USER` el instalador no puede configurar ese permiso. El resultado (éxito o
+error) se registra como evento `uplink` (o `uplink-disable`) en la auditoría
+del laboratorio.
 
 ## Exportar e importar
 
@@ -246,6 +276,27 @@ auditoría del laboratorio.
   (p. ej. rutas de ISO inexistentes o primitivas fallidas).
 - Las instantáneas de topología usan el mismo camino y crean un laboratorio
   nuevo.
+
+## Simulación física de enlaces realistas
+
+- `realistic::evaluate_link`/`evaluate_links` calcula por cable
+  `LinkState` (`ok`/`degraded`/`down`), longitud real, retardo base más
+  propagación (`0,005 ms/m`), jitter y pérdida adicionales por EMI/línea
+  eléctrica, penalización por curvatura y bloqueo con pérdida del 100 % cuando
+  hay errores bloqueantes (conector incompatible, pared sin paso, distancia
+  máxima, etc.). `link_shaping_args` traduce la evaluación a argumentos
+  `tc qdisc replace ... netem` y `shaping_signature` resume geometría, zonas,
+  paredes, medios y conectores para decidir si hace falta reaplicar.
+- El supervisor ejecuta `tc` dentro del netns del lab (`netns::tc_show` y
+  `nsenter_tc_show`), registra los errores de `tc` como avisos y los expone por
+  extremo; `LabState.simulations` (`simulations_snapshot`) incluye los qdiscs
+  `netem` realmente observados en `tc qdisc show`, sus parámetros, `observed` y
+  el último `error`. Al desconectar un cable se limpia su qdisc.
+- `set_realistic_plan` reaplica la simulación cuando cambia la firma;
+  `set_port_connector` revalida el enlace y reaplica `tc netem` (por ejemplo,
+  pasar de `rj45` a `sfp_plus` puede llevar el enlace a `down` con 100 % de
+  pérdida). La UI muestra el estado físico, el qdisc observado y los errores en
+  el inspector del cable.
 
 ## Limitaciones del supervisor
 

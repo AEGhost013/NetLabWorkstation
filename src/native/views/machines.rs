@@ -91,7 +91,14 @@ impl NativeApp {
                     "error" => palette().err,
                     _ => palette().muted,
                 };
-                ui.label(egui::RichText::new(format!("• {}", state_label(&vm.state))).color(color));
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} {}",
+                        egui_phosphor::regular::DOT,
+                        state_label(&vm.state)
+                    ))
+                    .color(color),
+                );
                 ui.label(
                     egui::RichText::new(format!(
                         "{} MiB · {} vCPU · {} GiB",
@@ -216,6 +223,13 @@ impl NativeApp {
                 }
                 if ui.button("Instantáneas…").clicked() {
                     self.open_snapshots(&vm.name);
+                }
+                if ui
+                    .add_enabled(vm.state != "running", egui::Button::new("Configuración…"))
+                    .on_disabled_hover_text("Detén la VM para cambiar RAM, vCPU o disco")
+                    .clicked()
+                {
+                    self.open_vm_config_editor(&vm.name);
                 }
                 if ui.button("Cambiar ISO…").clicked() {
                     self.open_iso_editor(&vm.name, vm.iso.as_deref());
@@ -356,6 +370,16 @@ impl NativeApp {
             true,
         ) {
             self.open_snapshots(&vm.name);
+            ui.close();
+        }
+        if menu_item(
+            ui,
+            egui_phosphor::regular::GEAR,
+            "Configuración…",
+            None,
+            !running,
+        ) {
+            self.open_vm_config_editor(&vm.name);
             ui.close();
         }
         if menu_item(

@@ -1,6 +1,6 @@
 [package]
 name = "netlab-workstation"
-version = "1.2.0"
+version = "2.0.0"
 edition = "2021"
 description = "NetLab Workstation: laboratorios de red aislados con VMs y topologia en vivo"
 license = "AGPL-3.0-or-later"
@@ -17,7 +17,7 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 libc = "0.2"
-eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
 ureq = { version = "2.12", default-features = false, features = ["json"] }
 tungstenite = "0.29"
 egui-phosphor = "0.15.0"

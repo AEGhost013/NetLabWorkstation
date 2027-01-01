@@ -180,9 +180,12 @@ fn lab_type_card(ui: &mut egui::Ui, card: crate::native::app::LabTypeCard, selec
                     ui.add_space(SPACE_XS);
                     for bullet in card.bullets {
                         ui.label(
-                            egui::RichText::new(format!("• {bullet}"))
-                                .small()
-                                .color(palette().muted),
+                            egui::RichText::new(format!(
+                                "{} {bullet}",
+                                egui_phosphor::regular::DOT
+                            ))
+                            .small()
+                            .color(palette().muted),
                         );
                     }
                 });

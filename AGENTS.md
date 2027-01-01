@@ -22,18 +22,20 @@ backend sirve únicamente la API REST/WebSocket local.
 
 | Ruta | Responsabilidad |
 |---|---|
-| `src/main.rs` | CLI (`serve`, `preflight`, `mcp`, `supervisor`, `uplink-helper`), arranque y tracing |
+| `src/main.rs` | CLI (`serve`, `preflight`, `mcp`, `supervisor`, `uplink-helper`, `dhcp-client`), arranque y tracing |
 | `src/server.rs` | Axum, rutas REST, WebSockets, auth/CSRF y cabeceras de seguridad |
 | `src/mcp/` | Servidor MCP por stdio (JSON-RPC) en `mod.rs`; catálogo y despacho de herramientas por dominio en `tools/` (`labs`, `l2`, `vms`, `logical`, `plugins`, `system`) |
 | `src/client.rs` | Cliente HTTP local compartido (token, reintento 401, `send`/`request`, subida/descarga en streaming y operaciones de la biblioteca de recursos), reexportado por el frontend nativo |
 | `src/resources.rs` | Biblioteca local de recursos (`<home>/recursos` con `isos/`, `discos/`, `topologias/`, `planos/` y `presupuestos/`): sandbox de rutas, validación, listado, árbol de carpetas, crear/renombrar/mover/copiar/eliminar, exportar JSON/topologías/planos SVG y texto (CSV/Markdown) con tests unitarios |
-| `src/realistic.rs` | Datos puros del laboratorio realista: catálogo de cables/medios y medios personalizados, geometría y validación del plano 2D (longitud, paredes, bandejas, línea eléctrica, curvatura, EMI, conectores/velocidad, distancia), ruta automática A*, generación SVG, cálculo del presupuesto (BOM) y exportadores CSV/JSON/Markdown con tests unitarios |
+| `src/realistic.rs` | Datos puros del laboratorio realista: catálogo de cables/medios y medios personalizados, perfiles de equipo, geometría y validación del plano (longitud, paredes con grosor/altura, bandejas, línea eléctrica, curvatura, EMI, conectores/velocidad, distancia), evaluación física `Ok`/`Degraded`/`Down` con penalizaciones `netem`, ruta automática A*, generación SVG, presupuesto (BOM) con desperdicio/margen y exportadores CSV/JSON/Markdown con tests unitarios |
+| `src/native/scene3d.rs` | Matemática pura del visor 3D realista: cámara orbital y presets, proyección perspectiva, picking por rayo sobre equipos/cables, primitivas de cajas/prismas y escena 3D (suelo, paredes con huecos de puertas, bandejas, líneas eléctricas, zonas EMI, equipos y cables con subidas verticales) con tests unitarios |
 | `src/validate.rs` | Validadores compartidos de ids, componentes de ruta, nombres de VM/nodo/interfaz/instantánea y archivos de subida |
 | `src/native/` | **Frontend principal y mantenido** egui/eframe (`gui`); estructura detallada abajo |
 | `src/auth.rs` | Token de sesión, caducidad por inactividad y rotación |
 | `src/manager.rs` | Ciclo de vida de labs, autoguardado/restauración (`labs/<id>/lab.json`), RPC al supervisor, ajustes/ISOs, topologías, uplink |
 | `src/supervisor/` | Netns, L2 (`l2.rs`), VMs/QEMU (`vms.rs`, `qemu.rs`), serial y terminales (`terminal.rs`), nodos lógicos/cables (`logical.rs` y cálculos puros en `logical_model.rs`), routers netns (`routers.rs`), uplink (`uplink.rs`) y helpers (`netns.rs`); `mod.rs` concentra arranque, RPC y estado |
-| `src/uplink.rs` | Helper root (vía `sudo -n`) para uplink L2/L3 y NAT autorizado |
+| `src/uplink.rs` | Helper root (vía `sudo -n`) para uplink NAT o puente L2 (veth/macvlan), prefijo configurable, servidor DHCP dnsmasq, NAT y limpieza |
+| `src/dhcp.rs` | Cliente DHCPv4 mínimo (DISCOVER/OFFER/REQUEST/ACK y renovación) ejecutado dentro del router netns para el uplink |
 | `src/settings.rs` | Ajustes persistentes (`<home>/settings.json`): `iso_dir`, ISOs recientes, `theme` y `accent` |
 | `src/pty.rs` | PTY para shell del laboratorio y del host |
 | `src/protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
@@ -58,18 +60,19 @@ Estructura del frontend nativo (`src/native/`):
   `manual.rs` (manual integrado y renderizador Markdown ligero),
   `files.rs` (botones «Examinar…» con ventanas nativas `rfd`),
   `theme.rs` (paleta, tokens de espaciado,
-  estilos, botones Office 2013 y filas de menú contextual), `ui.rs` (bucle eframe y toasts) y
+  estilos, botones Flat y filas de menú contextual), `ui.rs` (bucle eframe y toasts) y
   `shell.rs` (composición de la cabecera azul, paneles y mapa `SHORTCUTS` de atajos y su ayuda). La presentación se divide en
   `menu_bar.rs` (barra de título y menús Archivo/Ventanas/Ayuda), `ribbon.rs` (pestañas del
   ribbon, cuerpo de grupos y pestañas de documento), `welcome.rs`, `explorer.rs`,
   `inspector.rs`, `bottom_drawer.rs` y `status_bar.rs`.
 - `views/`: un archivo por vista registrado en `mod.rs` — `hood.rs` («Bajo el capó»),
   `machines.rs`, `network.rs`, `terminal.rs` (solo shells del cajón), `audit.rs`, `plugins.rs`, `resources.rs`
-  (explorador clásico de la biblioteca), `realistic.rs` (plano 2D, inspector de cable y panel de presupuesto) y `settings.rs`.
+  (explorador clásico de la biblioteca), `realistic.rs` (plano 2D y visor 3D conmutable, inspector de cable y panel de presupuesto) y `settings.rs`.
 - `dialogs/`: un archivo por familia (`lab.rs`, `vm.rs`, `node.rs`, `network.rs`,
   `topology.rs`, `resources.rs`, `realistic.rs` con catálogo/editor de plano/ruta/exportación de presupuesto,
   `confirm.rs`) y `forms.rs` con builders puros y sus tests.
-- `topology.rs`: lienzo lógico interactivo; `terminal.rs`: WebSocket/PTY, teclado y dibujo
+- `topology.rs`: lienzo lógico interactivo; `scene3d.rs`: cámara orbital, proyección,
+  picking y geometría 3D pura del plano realista; `terminal.rs`: WebSocket/PTY, teclado y dibujo
   reutilizable de sesiones seriales; `term_emu.rs`: emulador VT/ANSI mínimo; `vnc.rs`:
   cliente RFB/VNC nativo y dibujo reutilizable; `window_layout.rs`: plantillas,
   geometrías y persistencia `<home>/native-windows.json`; `windows.rs`: ventanas
@@ -228,6 +231,9 @@ Notas:
 
 ## Git y estilo
 
+- **Versionado por rama:** en cada nueva rama o cambio de funcionalidad,
+  incrementar en +1 el último dígito (patch) de `version` en `Cargo.toml` (por
+  ejemplo, `1.2.0` → `1.2.1`).
 - Trabaja siempre en una rama separada de `main` (`feat/...` o `fix/...`); no
   commitees directamente en `main`.
 - Al terminar, sube la rama a `origin` (`git push -u origin <rama>`) y abre un
@@ -265,3 +271,21 @@ Notas:
    (o se ha dejado su URL si `gh` no está disponible).
 6. Si el cambio afecta al backend o a la GUI en ejecución, avisa de que hay que
    recompilar y reiniciar la instancia.
+
+## Reglas de UI/UX y Verificación Automática (eframe/egui)
+
+1. **Estilo Flat Design (Tema Flat):**
+   - Mantener `CornerRadius` en `0.0`–`2.0` (evitar cápsulas o bordes muy redondeados).
+   - Usar jerarquía tonal plana por zonas (`Menu/Ribbon Tabs`, `Ribbon Body`, `SidePanels`, `CentralPanel`, `StatusBar` con color de acento).
+   - Prohibido usar caracteres Unicode sin soporte de fuente (evitar glifos `▯`); usar siempre `egui_phosphor::regular::*` o dibujo vectorial con `Painter`.
+
+2. **Patrones obligatorios de `egui`:**
+   - Todos los `egui::Window` de diálogo deben tener `.movable(true)` (y `.anchor(Align2::CENTER_CENTER, Vec2::ZERO)` si son ventanas de arranque o modales).
+   - No usar `.max_height(...)` fijo en `ScrollArea` principales (deben expandirse con `ui.available_height()`).
+   - En paneles redimensionables (`TopBottomPanel::bottom`), usar `Id` estable, `.resizable(true)` y `.min_height(...)` sin sobrescribir la altura en cada frame.
+   - **Hit-testing:** en lienzos o áreas con `Painter`, usar `Response` (`clicked()`, `double_clicked()`, `dragged()`) y nunca leer `ctx.input(|i| i.pointer.primary_clicked())` o `interact_pos()` globalmente sin validar oclusión de capas, para evitar que los clics traspasen diálogos o paneles.
+
+3. **Protocolo de verificación rápida antes de terminar (bajo consumo de tokens):**
+   - Ejecutar búsquedas rápidas con `rg` en `src/native/` para detectar antipatrones (`max_height\(`, `interact_pos`, `primary_clicked`).
+   - Ejecutar `cargo check` y `cargo test` (incluyendo tests headless de UI si existen).
+   - Responder de forma breve reportando solo los cambios realizados y si algún check falló.

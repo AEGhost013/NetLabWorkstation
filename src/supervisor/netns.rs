@@ -86,6 +86,41 @@ pub(super) fn nsenter_tc(pid: u32, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// Ejecuta `tc` y devuelve su salida estándar (para observabilidad de qdiscs).
+pub(super) fn tc_show(args: &[&str]) -> Result<String> {
+    let out = Command::new("tc")
+        .args(args)
+        .output()
+        .context("ejecutando tc")?;
+    if !out.status.success() {
+        bail!(
+            "tc {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// Ejecuta `tc` dentro del netns de `pid` y devuelve su salida estándar.
+pub(super) fn nsenter_tc_show(pid: u32, args: &[&str]) -> Result<String> {
+    let pid_s = pid.to_string();
+    let out = Command::new("nsenter")
+        .args(["-t", &pid_s, "-n", "--", "tc"])
+        .args(args)
+        .output()
+        .context("ejecutando nsenter tc")?;
+    if !out.status.success() {
+        bail!(
+            "tc {} (netns {}): {}",
+            args.join(" "),
+            pid,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
 /// Ejecuta un programa dentro del netns de `pid` y falla si devuelve error.
 pub(super) fn nsenter_run(pid: u32, args: &[&str]) -> Result<()> {
     let pid_s = pid.to_string();

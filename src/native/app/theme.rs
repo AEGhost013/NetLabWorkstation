@@ -86,7 +86,7 @@ pub struct ThemePalette {
 
 use egui::Color32;
 
-/// Paleta Office 2013 Dark (tema por defecto histórico).
+/// Paleta oscura del Tema Flat (tema por defecto histórico).
 pub fn dark_palette() -> ThemePalette {
     ThemePalette {
         dark_mode: true,
@@ -139,7 +139,7 @@ pub fn dark_palette() -> ThemePalette {
     }
 }
 
-/// Paleta Office 2013 Light.
+/// Paleta clara del Tema Flat.
 pub fn light_palette() -> ThemePalette {
     ThemePalette {
         dark_mode: false,
@@ -313,8 +313,8 @@ pub(in crate::native) fn palette() -> ThemePalette {
 
 /// Orden y etiquetas de los temas integrados en los menús y Ajustes.
 pub(in crate::native) const BUILTIN_THEMES: &[(&str, &str)] = &[
-    ("dark", "Oscuro (Office 2013)"),
-    ("light", "Claro (Office 2013)"),
+    ("dark", "Oscuro (Tema Flat)"),
+    ("light", "Claro (Tema Flat)"),
     ("system", "Sistema"),
     ("contrast", "Alto contraste"),
     ("contrast-dark", "Alto contraste oscuro"),
@@ -373,13 +373,13 @@ pub(in crate::native) fn resolve_theme(
 ) -> ResolvedTheme {
     let (name, mut palette, system, missing) = match id {
         "dark" => (
-            "Oscuro (Office 2013)".to_string(),
+            "Oscuro (Tema Flat)".to_string(),
             dark_palette(),
             false,
             false,
         ),
         "light" => (
-            "Claro (Office 2013)".to_string(),
+            "Claro (Tema Flat)".to_string(),
             light_palette(),
             false,
             false,
@@ -781,6 +781,58 @@ impl NativeApp {
         ctx.request_repaint_after(Duration::from_millis(400));
     }
 
+    pub(in crate::native) fn cable_color(
+        &self,
+        medium: crate::protocol::CableMedium,
+    ) -> egui::Color32 {
+        let rgba = self
+            .cable_colors
+            .get(&medium)
+            .copied()
+            .unwrap_or_else(|| crate::settings::default_cable_color(medium));
+        egui::Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
+    }
+
+    pub(in crate::native) fn set_cable_color(
+        &mut self,
+        medium: crate::protocol::CableMedium,
+        color: egui::Color32,
+    ) {
+        let mut settings = crate::settings::load(&self.home);
+        settings.cable_colors.insert(medium, color.to_array());
+        settings.theme.clone_from(&self.theme_id);
+        settings.accent.clone_from(&self.theme_accent);
+        match crate::settings::save(&self.home, &settings) {
+            Ok(()) => self.cable_colors = settings.cable_colors,
+            Err(error) => {
+                self.toast(
+                    format!("No se pudo guardar el color del cable: {error}"),
+                    true,
+                );
+            }
+        }
+    }
+
+    pub(in crate::native) fn reset_cable_colors(&mut self) {
+        let colors = crate::settings::default_cable_colors();
+        let mut settings = crate::settings::load(&self.home);
+        settings.cable_colors = colors.clone();
+        settings.theme.clone_from(&self.theme_id);
+        settings.accent.clone_from(&self.theme_accent);
+        match crate::settings::save(&self.home, &settings) {
+            Ok(()) => {
+                self.cable_colors = colors;
+                self.toast("Colores de cable restaurados", false);
+            }
+            Err(error) => {
+                self.toast(
+                    format!("No se pudieron restaurar los colores: {error}"),
+                    true,
+                );
+            }
+        }
+    }
+
     /// Selecciona un tema integrado o personalizado.
     pub(in crate::native) fn choose_theme(&mut self, id: &str, ctx: &egui::Context) {
         if self.theme_id == id {
@@ -1180,7 +1232,7 @@ mod tests {
     }
 
     #[test]
-    fn paleta_flat_office_2013_dark() {
+    fn paleta_flat_dark() {
         let p = dark_palette();
         assert_eq!(p.menu_fill, egui::Color32::from_rgb(15, 20, 29));
         assert_eq!(p.ribbon_fill, egui::Color32::from_rgb(25, 33, 48));
@@ -1190,7 +1242,7 @@ mod tests {
     }
 
     #[test]
-    fn cabecera_office_contrasta_con_el_cuerpo_del_ribbon() {
+    fn cabecera_flat_contrasta_con_el_cuerpo_del_ribbon() {
         let p = dark_palette();
         assert_ne!(p.header_fill, p.ribbon_fill);
         assert_ne!(p.header_fill, p.header_dark);

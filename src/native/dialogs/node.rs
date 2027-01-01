@@ -40,7 +40,7 @@ impl NativeApp {
             .open(&mut open)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
-                    .max_height(620.0)
+                    .max_height(ui.available_height())
                     .show(ui, |ui| {
                         egui::Grid::new("node-form-grid")
                             .num_columns(2)

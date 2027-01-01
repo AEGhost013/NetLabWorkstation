@@ -68,7 +68,7 @@ fn shared_folders_editor(
                     );
                     ui.checkbox(&mut folder.read_only, "Solo lectura");
                     if ui
-                        .small_button("×")
+                        .small_button(egui_phosphor::regular::X)
                         .on_hover_text("Quitar carpeta compartida")
                         .clicked()
                     {
@@ -146,7 +146,7 @@ impl NativeApp {
             .open(&mut open)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
-                    .max_height(600.0)
+                    .max_height(ui.available_height())
                     .show(ui, |ui| {
                         egui::Grid::new("vm-form-grid")
                             .num_columns(2)
@@ -298,7 +298,9 @@ impl NativeApp {
                                             .desired_width(150.0)
                                             .hint_text("MAC auto"),
                                     );
-                                    if nic_count > 1 && ui.small_button("×").clicked() {
+                                    if nic_count > 1
+                                        && ui.small_button(egui_phosphor::regular::X).clicked()
+                                    {
                                         remove = Some(i);
                                     }
                                 });
@@ -602,6 +604,106 @@ impl NativeApp {
             self.iso_edit_vm = None;
         } else if !open || cancel {
             self.iso_edit_vm = None;
+        }
+    }
+
+    pub(super) fn dialog_vm_config(&mut self, ctx: &egui::Context) {
+        let Some(form) = self.vm_config_edit.clone() else {
+            return;
+        };
+        let Some(lab_id) = self.current_lab.clone() else {
+            self.vm_config_edit = None;
+            return;
+        };
+        let current = self
+            .lab_state
+            .as_ref()
+            .and_then(|lab| lab.vms.iter().find(|vm| vm.name == form.vm))
+            .cloned();
+        let running = current
+            .as_ref()
+            .map(|vm| vm.state == "running")
+            .unwrap_or(false);
+        let min_disk = current.as_ref().map(|vm| vm.disk_gb).unwrap_or(1);
+        let mut open = true;
+        let mut cancel = false;
+        let mut submit = false;
+        let mut edited = form.clone();
+        egui::Window::new(format!("Configuración de {}", form.vm))
+            .movable(true)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(400.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(if running {
+                        "La VM está en marcha: detenla para cambiar su configuración."
+                    } else {
+                        "Los cambios se aplican al arrancar la VM. El disco solo puede ampliarse."
+                    })
+                    .color(if running {
+                        palette().warn
+                    } else {
+                        palette().muted
+                    }),
+                );
+                ui.separator();
+                egui::Grid::new("vm-config-grid")
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        ui.label("Memoria (MiB)");
+                        ui.add_enabled(
+                            !running,
+                            egui::DragValue::new(&mut edited.memory_mb).range(128..=65536),
+                        );
+                        ui.end_row();
+                        ui.label("vCPUs");
+                        ui.add_enabled(
+                            !running,
+                            egui::DragValue::new(&mut edited.cpus).range(1..=64),
+                        );
+                        ui.end_row();
+                        ui.label("Disco (GiB)");
+                        ui.add_enabled(
+                            !running,
+                            egui::DragValue::new(&mut edited.disk_gb).range(min_disk..=512),
+                        );
+                        ui.end_row();
+                    });
+                if escape_pressed(ui) {
+                    cancel = true;
+                }
+                let (footer_cancel, footer_submit) = dialog_actions_enabled(
+                    ui,
+                    "Guardar configuración",
+                    !running,
+                    "Detén la VM para cambiar su configuración",
+                );
+                cancel |= footer_cancel;
+                submit |= footer_submit;
+            });
+        self.vm_config_edit = Some(edited.clone());
+        if submit && !running {
+            let vm = edited.vm.clone();
+            let update = crate::protocol::VmConfigUpdate {
+                memory_mb: Some(edited.memory_mb),
+                cpus: Some(edited.cpus),
+                disk_gb: Some(edited.disk_gb),
+            };
+            self.spawn_action("Configuración de VM", move |c| {
+                let res = c.set_vm_config(&lab_id, &vm, &update)?;
+                Ok(format!(
+                    "{vm} · {} MiB · {} vCPU · {} GiB",
+                    res.get("memory_mb").and_then(|v| v.as_u64()).unwrap_or(0),
+                    res.get("cpus").and_then(|v| v.as_u64()).unwrap_or(0),
+                    res.get("disk_gb").and_then(|v| v.as_u64()).unwrap_or(0)
+                ))
+            });
+            self.vm_config_edit = None;
+        } else if !open || cancel {
+            self.vm_config_edit = None;
         }
     }
 

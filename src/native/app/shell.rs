@@ -23,6 +23,7 @@ pub(in crate::native) enum ShortcutAction {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    Tool(RealisticTool),
     Delete,
     Cancel,
     Rename,
@@ -163,6 +164,12 @@ pub(in crate::native) const SHORTCUTS: &[ShortcutSpec] = &[
         bindings: &[sc(egui::Modifiers::CTRL, egui::Key::Num5)],
     },
     ShortcutSpec {
+        action: ShortcutAction::Document(6),
+        keys: "Ctrl+6",
+        label: "Ir a Presupuesto (solo laboratorio realista)",
+        bindings: &[sc(egui::Modifiers::CTRL, egui::Key::Num6)],
+    },
+    ShortcutSpec {
         action: ShortcutAction::StopAll,
         keys: "Shift+F5",
         label: "Detener todas las VMs",
@@ -196,6 +203,48 @@ pub(in crate::native) const SHORTCUTS: &[ShortcutSpec] = &[
         bindings: &[sc(egui::Modifiers::CTRL, egui::Key::Num0)],
     },
     ShortcutSpec {
+        action: ShortcutAction::Tool(RealisticTool::Select),
+        keys: "V",
+        label: "Herramienta Seleccionar/Mover",
+        bindings: &[sc(egui::Modifiers::NONE, egui::Key::V)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Tool(RealisticTool::Cable),
+        keys: "C",
+        label: "Herramienta Dibujar cable",
+        bindings: &[sc(egui::Modifiers::NONE, egui::Key::C)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Tool(RealisticTool::Wall),
+        keys: "W",
+        label: "Herramienta Dibujar pared",
+        bindings: &[sc(egui::Modifiers::NONE, egui::Key::W)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Tool(RealisticTool::Door),
+        keys: "D",
+        label: "Herramienta Colocar puerta/paso",
+        bindings: &[sc(egui::Modifiers::NONE, egui::Key::D)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Tool(RealisticTool::Tray),
+        keys: "B",
+        label: "Herramienta Dibujar bandeja",
+        bindings: &[sc(egui::Modifiers::NONE, egui::Key::B)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Tool(RealisticTool::Emi),
+        keys: "E",
+        label: "Herramienta Dibujar interferencia EMI",
+        bindings: &[sc(egui::Modifiers::NONE, egui::Key::E)],
+    },
+    ShortcutSpec {
+        action: ShortcutAction::Tool(RealisticTool::PowerLine),
+        keys: "L",
+        label: "Herramienta Dibujar línea eléctrica",
+        bindings: &[sc(egui::Modifiers::NONE, egui::Key::L)],
+    },
+    ShortcutSpec {
         action: ShortcutAction::Delete,
         keys: "Supr",
         label: "Eliminar la selección (con confirmación)",
@@ -219,8 +268,8 @@ impl NativeApp {
     pub(super) fn show_shell(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.handle_shortcuts(ctx);
 
-        // Cabecera azul tipo Office 2013: barra de título + pestañas del ribbon.
-        egui::Panel::top("office-header")
+        // Cabecera azul del Tema Flat: barra de título + pestañas del ribbon.
+        egui::Panel::top("app-header")
             .frame(
                 egui::Frame::new()
                     .fill(palette().header_fill)
@@ -300,6 +349,7 @@ impl NativeApp {
                 View::Machines => self.view_machines(ui),
                 View::Network => self.view_network(ui),
                 View::Resources => self.view_resource_explorer(ui),
+                View::Budget => self.view_realistic_budget(ui),
                 View::Settings => self.view_settings(ui),
                 View::Plugins => self.view_plugins(ui),
             });
@@ -323,6 +373,7 @@ impl NativeApp {
             || self.snapshot_vm.is_some()
             || self.iso_edit_vm.is_some()
             || self.shared_edit_vm.is_some()
+            || self.vm_config_edit.is_some()
             || self.resource_new_folder.is_some()
             || self.resource_rename.is_some()
             || self.resource_transfer.is_some()
@@ -365,6 +416,15 @@ impl NativeApp {
 
     fn apply_shortcut(&mut self, action: ShortcutAction, ctx: &egui::Context) {
         let has_lab = self.current_lab.is_some();
+        let is_realistic = self
+            .lab_state
+            .as_ref()
+            .is_some_and(|lab| lab.lab_type == crate::protocol::LabType::Realistic)
+            || self
+                .current_lab
+                .as_ref()
+                .and_then(|id| self.labs.iter().find(|lab| &lab.id == id))
+                .is_some_and(|lab| lab.lab_type == crate::protocol::LabType::Realistic);
         match action {
             ShortcutAction::Home => self.view = View::Welcome,
             ShortcutAction::NewLab => {
@@ -387,18 +447,18 @@ impl NativeApp {
                 }
             },
             ShortcutAction::PreviousDocument => {
-                if let Some(view) = View::cycle_document(self.view, has_lab, true) {
+                if let Some(view) = View::cycle_document(self.view, has_lab, is_realistic, true) {
                     self.view = view;
                 }
             }
             ShortcutAction::NextDocument => {
-                if let Some(view) = View::cycle_document(self.view, has_lab, false) {
+                if let Some(view) = View::cycle_document(self.view, has_lab, is_realistic, false) {
                     self.view = view;
                 }
             }
             ShortcutAction::Document(number) => {
                 if let Some(view) = View::from_document_number(number) {
-                    if view.is_available(has_lab) {
+                    if view.is_available(has_lab, is_realistic) {
                         self.view = view;
                     }
                 }
@@ -408,6 +468,18 @@ impl NativeApp {
             ShortcutAction::ZoomIn => self.zoom_active_canvas(1.15, false),
             ShortcutAction::ZoomOut => self.zoom_active_canvas(0.85, false),
             ShortcutAction::ZoomReset => self.zoom_active_canvas(1.0, true),
+            ShortcutAction::Tool(tool) => {
+                let realistic = self
+                    .lab_state
+                    .as_ref()
+                    .is_some_and(|lab| lab.lab_type == crate::protocol::LabType::Realistic);
+                if realistic {
+                    self.select_realistic_tool(tool);
+                    if self.view != View::Topology {
+                        self.view = View::Topology;
+                    }
+                }
+            }
             ShortcutAction::Delete => self.delete_selected(),
             ShortcutAction::Rename => self.rename_selected_resource(),
             ShortcutAction::Cancel => self.cancel_selection_or_help(),
@@ -420,27 +492,58 @@ impl NativeApp {
         }
     }
 
+    /// `true` si el zoom activo corresponde al lienzo «Bajo el capó» del cajón.
+    pub(in crate::native) fn hood_canvas_active(&self) -> bool {
+        self.bottom_drawer_visible
+            && self.drawer_tab == DrawerTab::Hood
+            && self.view != View::Resources
+            && self.current_lab.is_some()
+    }
+
+    /// Factor de zoom del lienzo visible actualmente.
+    pub(in crate::native) fn active_canvas_zoom(&self) -> f32 {
+        if self.view == View::Topology && self.current_lab.is_some() {
+            self.topo_zoom.clamp(0.25, 4.0)
+        } else if self.hood_canvas_active() {
+            self.hood_zoom.clamp(0.25, 4.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// Fija el zoom absoluto del lienzo activo; con `reset_pan` también
+    /// restablece el desplazamiento al origen.
+    pub(in crate::native) fn set_active_zoom(&mut self, zoom: f32, reset_pan: bool) {
+        let zoom = zoom.clamp(0.25, 4.0);
+        if self.view == View::Topology && self.current_lab.is_some() {
+            self.topo_zoom = zoom;
+            if reset_pan {
+                self.topo_pan = egui::Vec2::ZERO;
+                if self.realistic_view_3d {
+                    self.realistic_camera_key = None;
+                    self.realistic_camera = crate::native::scene3d::Camera3D::from_preset(
+                        self.realistic_camera_preset,
+                        10.0,
+                        8.0,
+                    );
+                }
+            }
+        } else if self.hood_canvas_active() {
+            self.hood_zoom = zoom;
+            if reset_pan {
+                self.hood_pan = egui::Vec2::ZERO;
+            }
+        }
+    }
+
     /// Aplica zoom (o lo restablece con paneo a cero) al lienzo visible:
     /// topología lógica o «Bajo el capó» cuando el cajón está en esa pestaña.
     fn zoom_active_canvas(&mut self, factor: f32, reset: bool) {
-        let hood_active = self.bottom_drawer_visible
-            && self.drawer_tab == DrawerTab::Hood
-            && self.view != View::Resources
-            && self.current_lab.is_some();
-        if self.view == View::Topology && self.current_lab.is_some() {
-            if reset {
-                self.topo_zoom = 1.0;
-                self.topo_pan = egui::Vec2::ZERO;
-            } else {
-                self.topo_zoom = (self.topo_zoom * factor).clamp(0.4, 2.4);
-            }
-        } else if hood_active {
-            if reset {
-                self.hood_zoom = 1.0;
-                self.hood_pan = egui::Vec2::ZERO;
-            } else {
-                self.hood_zoom = (self.hood_zoom * factor).clamp(0.35, 2.4);
-            }
+        if reset {
+            self.set_active_zoom(1.0, true);
+        } else {
+            let current = self.active_canvas_zoom();
+            self.set_active_zoom(current * factor, false);
         }
     }
 
@@ -634,14 +737,81 @@ impl NativeApp {
                 .resizable(false)
                 .open(&mut self.show_about)
                 .show(ctx, |ui| {
-                    ui.heading("NetLab Workstation");
-                    ui.label(format!(
-                        "v{} · interfaz nativa egui",
-                        env!("CARGO_PKG_VERSION")
-                    ));
-                    ui.label("Laboratorios de red aislados con namespaces y QEMU/KVM.");
+                    ui.horizontal(|ui| {
+                        paint_app_logo(ui, 64.0);
+                        ui.add_space(SPACE_MD);
+                        ui.vertical(|ui| {
+                            ui.heading("NetLab Workstation");
+                            ui.label(
+                                egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                    .strong(),
+                            );
+                            ui.label("Laboratorios de red aislados con namespaces y QEMU/KVM.");
+                            ui.add_space(SPACE_XS);
+                            ui.label(
+                                egui::RichText::new("Creado por andyequinteroo@gmail.com")
+                                    .small()
+                                    .color(palette().muted),
+                            );
+                        });
+                    });
                 });
         }
+    }
+}
+
+/// Dibuja el logotipo vectorial de la aplicación (red de nodos sobre fondo
+/// oscuro) con el tamaño indicado, sin depender de recursos externos.
+fn paint_app_logo(ui: &mut egui::Ui, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let radius = egui::CornerRadius::same(RADIUS_SM);
+    painter.rect_filled(rect, radius, egui::Color32::from_rgb(0x16, 0x36, 0x5c));
+    painter.rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(1.5, egui::Color32::from_rgb(0x7d, 0xd3, 0xfc)),
+        egui::StrokeKind::Inside,
+    );
+    let p = |x: f32, y: f32| egui::pos2(rect.min.x + x * size, rect.min.y + y * size);
+    let grid = egui::Stroke::new(
+        1.0,
+        egui::Color32::from_rgba_unmultiplied(0x7d, 0xd3, 0xfc, 42),
+    );
+    for y in [0.31, 0.5, 0.69] {
+        painter.line_segment([p(0.2, y), p(0.8, y)], grid);
+    }
+    let link = egui::Stroke::new(1.8, egui::Color32::from_rgb(0x94, 0xa3, 0xb8));
+    for (a, b) in [
+        ((0.33, 0.31), (0.67, 0.5)),
+        ((0.67, 0.5), (0.38, 0.69)),
+        ((0.33, 0.31), (0.38, 0.69)),
+    ] {
+        painter.line_segment([p(a.0, a.1), p(b.0, b.1)], link);
+    }
+    painter.line_segment(
+        [p(0.67, 0.5), p(0.78, 0.31)],
+        egui::Stroke::new(1.8, egui::Color32::from_rgb(0x38, 0xbd, 0xf8)),
+    );
+    for (pos, radius_p, fill) in [
+        (
+            (0.33, 0.31),
+            0.07,
+            egui::Color32::from_rgb(0x0e, 0xa5, 0xe9),
+        ),
+        ((0.67, 0.5), 0.07, egui::Color32::from_rgb(0x81, 0x8c, 0xf8)),
+        (
+            (0.38, 0.69),
+            0.07,
+            egui::Color32::from_rgb(0x10, 0xb9, 0x81),
+        ),
+        (
+            (0.78, 0.31),
+            0.045,
+            egui::Color32::from_rgb(0x6e, 0xe7, 0xb7),
+        ),
+    ] {
+        painter.circle_filled(p(pos.0, pos.1), radius_p * size, fill);
     }
 }
 
@@ -674,7 +844,7 @@ mod tests {
     }
 
     #[test]
-    fn atajos_de_documento_cubren_las_cinco_pestanas() {
+    fn atajos_de_documento_cubren_las_seis_pestanas() {
         let mut numbers: Vec<usize> = SHORTCUTS
             .iter()
             .filter_map(|spec| match spec.action {
@@ -683,7 +853,7 @@ mod tests {
             })
             .collect();
         numbers.sort_unstable();
-        assert_eq!(numbers, vec![1, 2, 3, 4, 5]);
+        assert_eq!(numbers, vec![1, 2, 3, 4, 5, 6]);
     }
 
     #[test]
@@ -695,6 +865,19 @@ mod tests {
                 .expect("atajo presente")
         };
         assert!(index_of(ShortcutAction::StopAll) < index_of(ShortcutAction::StartAll));
+    }
+
+    #[test]
+    fn atajos_de_herramientas_realistas_estan_presentes() {
+        use super::RealisticTool;
+        for tool in RealisticTool::ALL {
+            assert!(
+                SHORTCUTS
+                    .iter()
+                    .any(|spec| spec.action == ShortcutAction::Tool(tool)),
+                "falta el atajo de la herramienta {tool:?}"
+            );
+        }
     }
 
     #[test]

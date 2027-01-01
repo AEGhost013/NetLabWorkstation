@@ -35,16 +35,19 @@ Están en `#[cfg(test)]` dentro de los módulos. Cubren, entre otros:
   válidos, carga de manifiestos (incluidos `entry` con `..` y JSON inválido),
   requisitos;
 - **laboratorio realista y recursos** (`realistic.rs`, `resources.rs`): catálogo de
-  cables, validación del plano (escala/sala/paredes/EMI/costos), geometría de rutas y
-  longitud con holgura, cruces de pared, alertas de distancia/EMI/conector, BOM y
-  exportadores CSV/JSON/Markdown; clasificación y escritura de presupuestos en la
-  biblioteca;
+  cables, validación del plano (escala/sala/paredes con grosor y altura/EMI/costos),
+  perfiles de equipo y tamaños por nodo, geometría de rutas y longitud con holgura,
+  cruces de pared, alertas de distancia/EMI/conector, ruta A* que prefiere puertas y
+  evita EMI/potencia, evaluación física `Ok`/`Degradado`/`Caído` con `netem`,
+  `shaping_signature`, BOM con desperdicio/margen y exportadores CSV/JSON/Markdown;
+  clasificación y escritura de presupuestos en la biblioteca;
 - **cloud-init y supervisor** (`supervisor/`): seed `alpine-tiny`, normalización
   de perfiles y contraseña obligatoria, MAC/nombres, parseo HMP, firma qcow2,
   puertos/nombres deterministas y ARP;
 - **frontend nativo** (`src/native/`): emulador VT/ANSI (`term_emu.rs`), teclado
   del terminal (`terminal.rs`), cliente RFB/VNC con handshake y framebuffer `Raw`
-  (`vnc.rs`), disposición automática de «Bajo el capó» (`views/hood.rs`),
+  (`vnc.rs`), escena 3D pura, cámara orbital, proyección y picking (`scene3d.rs`),
+  zoom de la barra de estado (`parse_zoom_percent`), disposición automática de «Bajo el capó» (`views/hood.rs`),
   formateadores de estado/tamaños/rutas (`app/format.rs`), paletas/tokens, contraste
   WCAG de los temas integrados, resolución de Sistema/acento y carga de temas
   personalizados (`app/theme.rs`), pestañas y verbos de confirmación (`app/state.rs`)
@@ -61,11 +64,11 @@ Cada archivo de dominio es una crate de pruebas independiente que declara
 | `tests/auth.rs` | Autenticación, token, CSRF, cabeceras de seguridad y rutas de la API |
 | `tests/topology.rs` | Ciclo de vida L2 (bridges, veth, VLAN, multi-NIC), autoguardado/restauración en `lab.json` v2 y topología lógica con routers netns, cables y layout |
 | `tests/vms.rs` | VM real QEMU/KVM, cloud-init Alpine sin red, borrado de VM/nodo sin restos, consola serial, snapshots en caliente/frío y backup/restauración de disco |
-| `tests/uplink.rs` | Fallo limpio del uplink sin autorización/regla sudoers |
+| `tests/uplink.rs` | Fallo limpio del uplink sin autorización/regla sudoers y validación de modo/prefijo/DHCP/interfaz antes de ejecutar sudo |
 | `tests/plugins.rs` | Sistema de plugins (manifiestos, objetivo inválido, cancelación, timeout) y plugin Wireshark (diagnóstico, objetivo VM, captura de 1 s y copia privada de `dumpcap`) |
 | `tests/mcp.rs` | Servidor MCP por stdio contra la API real |
 | `tests/resources.rs` | Biblioteca de recursos: navegación, gestión, subida/descarga, export/import de topologías y protección de categorías (`isos`, `discos`, `topologias`, `presupuestos`) |
-| `tests/realistic.rs` | Laboratorio realista: plano 2D validado, conectores de puerto, BOM exportado en CSV/JSON/Markdown a `presupuestos/`, export del lab y autoguardado/restauración |
+| `tests/realistic.rs` | Laboratorio realista: plano validado, conectores de puerto, BOM exportado en CSV/JSON/Markdown a `presupuestos/`, export del lab, autoguardado/restauración y simulación `tc netem` real observada y reaplicada al cambiar conector (`ok`/`degraded`/`down`) |
 
 Los tests de integración arrancan el **binario real**
 (`CARGO_BIN_EXE_netlab-workstation`) con:

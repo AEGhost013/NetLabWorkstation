@@ -41,6 +41,173 @@ fn with_format_extension(path: &str, format: &str) -> String {
     format!("{stem}.{ext}")
 }
 
+fn shade_color(color: egui::Color32, amount: i16) -> egui::Color32 {
+    let [r, g, b, a] = color.to_array();
+    let adjust = |channel: u8| (i16::from(channel) + amount).clamp(0, 255) as u8;
+    egui::Color32::from_rgba_unmultiplied(adjust(r), adjust(g), adjust(b), a)
+}
+
+fn paint_cable_thumbnail(ui: &mut egui::Ui, medium: CableMedium, color: egui::Color32) {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(68.0, 48.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(
+        rect,
+        egui::CornerRadius::same(RADIUS_SM),
+        palette().canvas_deep,
+    );
+    painter.rect_stroke(
+        rect,
+        egui::CornerRadius::same(RADIUS_SM),
+        egui::Stroke::new(1.0, palette().border),
+        egui::StrokeKind::Inside,
+    );
+    let center_y = rect.center().y;
+    match medium {
+        CableMedium::UtpCat5e | CableMedium::UtpCat6 | CableMedium::UtpCat6a => {
+            for pair in 0..4 {
+                let pair_color = if pair % 2 == 0 {
+                    color
+                } else {
+                    shade_color(color, -35)
+                };
+                let y = center_y - 10.0 + pair as f32 * 5.0;
+                let mut previous = egui::pos2(rect.left() + 6.0, y);
+                for step in 1..=8 {
+                    let x = rect.left() + 7.0 + step as f32 * 4.0;
+                    let next_y = y + if step % 2 == 0 { -1.5 } else { 1.5 };
+                    let next = egui::pos2(x, next_y);
+                    painter.line_segment([previous, next], egui::Stroke::new(1.4, pair_color));
+                    previous = next;
+                }
+            }
+            let plug = egui::Rect::from_min_size(
+                egui::pos2(rect.right() - 21.0, rect.top() + 11.0),
+                egui::vec2(15.0, 25.0),
+            );
+            painter.rect_filled(plug, egui::CornerRadius::same(2), shade_color(color, -50));
+            painter.rect_stroke(
+                plug,
+                egui::CornerRadius::same(2),
+                egui::Stroke::new(1.2, color),
+                egui::StrokeKind::Inside,
+            );
+            for pin in 0..4 {
+                let x = plug.left() + 3.0 + pin as f32 * 3.0;
+                painter.line_segment(
+                    [
+                        egui::pos2(x, plug.top() + 3.0),
+                        egui::pos2(x, plug.top() + 8.0),
+                    ],
+                    egui::Stroke::new(1.0, egui::Color32::WHITE),
+                );
+            }
+            painter.line_segment(
+                [
+                    egui::pos2(plug.left() + 4.0, plug.bottom()),
+                    egui::pos2(plug.left() + 4.0, plug.bottom() + 2.0),
+                ],
+                egui::Stroke::new(1.0, color),
+            );
+        }
+        CableMedium::FiberMultimode | CableMedium::FiberSinglemode => {
+            let accent = if medium == CableMedium::FiberSinglemode {
+                egui::Color32::from_rgb(0x25, 0x6d, 0xd8)
+            } else {
+                color
+            };
+            painter.line_segment(
+                [
+                    egui::pos2(rect.left() + 5.0, center_y),
+                    egui::pos2(rect.right() - 34.0, center_y),
+                ],
+                egui::Stroke::new(3.0, color),
+            );
+            for offset in [-7.0, 7.0] {
+                let plug = egui::Rect::from_min_size(
+                    egui::pos2(rect.right() - 31.0, center_y + offset - 5.0),
+                    egui::vec2(22.0, 10.0),
+                );
+                painter.rect_filled(plug, egui::CornerRadius::same(2), shade_color(accent, -50));
+                painter.rect_stroke(
+                    plug,
+                    egui::CornerRadius::same(2),
+                    egui::Stroke::new(1.2, accent),
+                    egui::StrokeKind::Inside,
+                );
+                painter.line_segment(
+                    [
+                        egui::pos2(plug.right() - 4.0, plug.top() + 2.0),
+                        egui::pos2(plug.right() - 4.0, plug.bottom() - 2.0),
+                    ],
+                    egui::Stroke::new(1.2, color),
+                );
+            }
+        }
+        CableMedium::DacTwinax => {
+            painter.line_segment(
+                [
+                    egui::pos2(rect.left() + 4.0, center_y),
+                    egui::pos2(rect.right() - 29.0, center_y),
+                ],
+                egui::Stroke::new(5.0, color),
+            );
+            let module = egui::Rect::from_min_size(
+                egui::pos2(rect.right() - 32.0, rect.top() + 10.0),
+                egui::vec2(25.0, 28.0),
+            );
+            painter.rect_filled(module, egui::CornerRadius::same(2), shade_color(color, -55));
+            painter.rect_stroke(
+                module,
+                egui::CornerRadius::same(2),
+                egui::Stroke::new(1.2, color),
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(module.left() + 4.0, module.top() + 5.0),
+                    egui::pos2(module.right() - 4.0, module.top() + 5.0),
+                ],
+                egui::Stroke::new(1.2, egui::Color32::WHITE),
+            );
+            painter.circle_filled(
+                egui::pos2(module.center().x, module.center().y + 4.0),
+                2.0,
+                color,
+            );
+        }
+        CableMedium::SerialConsole => {
+            painter.line_segment(
+                [
+                    egui::pos2(rect.left() + 4.0, center_y),
+                    egui::pos2(rect.left() + 29.0, center_y),
+                ],
+                egui::Stroke::new(2.5, color),
+            );
+            let db9 = vec![
+                egui::pos2(rect.left() + 31.0, rect.top() + 11.0),
+                egui::pos2(rect.right() - 5.0, rect.top() + 14.0),
+                egui::pos2(rect.right() - 9.0, rect.bottom() - 11.0),
+                egui::pos2(rect.left() + 35.0, rect.bottom() - 11.0),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                db9.clone(),
+                shade_color(color, -55),
+                egui::Stroke::new(1.2, color),
+            ));
+            for pin in 0..5 {
+                let x = rect.left() + 35.0 + pin as f32 * 4.0;
+                painter.circle_filled(egui::pos2(x, center_y - 4.0), 0.9, egui::Color32::WHITE);
+                painter.circle_filled(
+                    egui::pos2(x + 2.0, center_y + 4.0),
+                    0.9,
+                    egui::Color32::WHITE,
+                );
+            }
+        }
+    }
+    let _ = response.on_hover_text(crate::realistic::cable_spec(medium).label);
+}
+
 impl NativeApp {
     pub(super) fn dialog_realistic(&mut self, ctx: &egui::Context) {
         self.dialog_cable_catalog(ctx);
@@ -59,12 +226,14 @@ impl NativeApp {
         let mut open = true;
         let mut close_requested = false;
         let mut catalog_info: Option<CableMedium> = None;
+        let mut selected_medium = None;
         egui::Window::new("Catálogo comparativo de cables y medios")
             .movable(true)
             .collapsible(false)
             .resizable(true)
             .default_width(860.0)
             .default_height(560.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(
@@ -82,43 +251,52 @@ impl NativeApp {
                         for spec in &CATALOG {
                             egui::Frame::group(ui.style()).show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.strong(spec.label);
-                                    if help::cable_info_button(ui, spec.medium) {
-                                        catalog_info = Some(spec.medium);
-                                    }
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{} · hasta {} · EMI {}",
-                                            spec.max_speed_label,
-                                            format_meters(spec.max_distance_m),
-                                            spec.emi_resistance.label()
-                                        ))
-                                        .small()
-                                        .color(palette().muted),
-                                    );
-                                });
-                                ui.label(format!(
-                                    "Conector/transceptor: {} · Cable: {}/m · Conector: {} por extremo",
-                                    spec.connector_label,
-                                    format_eur(spec.cost_per_meter_eur),
-                                    format_eur(spec.connector_cost_eur)
-                                ));
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "Ventajas: {}",
-                                            spec.pros.join(" · ")
-                                        ))
-                                        .small(),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "Limitaciones: {}",
-                                            spec.cons.join(" · ")
-                                        ))
-                                        .small()
-                                        .color(palette().muted),
-                                    );
+                                    let color = self.cable_color(spec.medium);
+                                    paint_cable_thumbnail(ui, spec.medium, color);
+                                    ui.vertical(|ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.strong(spec.label);
+                                            if help::cable_info_button(ui, spec.medium) {
+                                                catalog_info = Some(spec.medium);
+                                            }
+                                            if ui.button("Seleccionar").clicked() {
+                                                selected_medium = Some(spec.medium);
+                                            }
+                                        });
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{} · hasta {} · EMI {}",
+                                                spec.max_speed_label,
+                                                format_meters(spec.max_distance_m),
+                                                spec.emi_resistance.label()
+                                            ))
+                                            .small()
+                                            .color(palette().muted),
+                                        );
+                                        ui.label(format!(
+                                            "Conector/transceptor: {} · Cable: {}/m · Conector: {} por extremo",
+                                            spec.connector_label,
+                                            format_eur(spec.cost_per_meter_eur),
+                                            format_eur(spec.connector_cost_eur)
+                                        ));
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "Ventajas: {}",
+                                                    spec.pros.join(" · ")
+                                                ))
+                                                .small(),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "Limitaciones: {}",
+                                                    spec.cons.join(" · ")
+                                                ))
+                                                .small()
+                                                .color(palette().muted),
+                                            );
+                                        });
+                                    });
                                 });
                             });
                         }
@@ -130,8 +308,53 @@ impl NativeApp {
         if let Some(medium) = catalog_info {
             self.cable_info = Some(medium);
         }
+        if let Some(medium) = selected_medium {
+            self.select_catalog_cable_medium(medium);
+        }
         if !open || close_requested {
             self.show_cable_catalog = false;
+        }
+    }
+
+    fn select_catalog_cable_medium(&mut self, medium: CableMedium) {
+        self.show_cable_catalog = false;
+        if self.selected_cable.is_some() {
+            self.pending_cable_medium = None;
+        }
+        if let (Some(cable_id), Some(lab_id), Some(lab)) = (
+            self.selected_cable.clone(),
+            self.current_lab.clone(),
+            self.lab_state.as_mut(),
+        ) {
+            let mut plan = lab.logical.realistic.clone();
+            let install = plan.cables.entry(cable_id.clone()).or_default();
+            install.medium = medium;
+            install.custom = None;
+            lab.logical.realistic = plan.clone();
+            self.spawn_action("Aplicar medio de cable", move |client| {
+                client.set_realistic_plan_with_force(&lab_id, &plan, true)?;
+                Ok(format!(
+                    "{} aplicado a {cable_id}",
+                    cable_spec(medium).label
+                ))
+            });
+        } else {
+            self.selected_cable = None;
+            self.selected_node = None;
+            self.pending_cable_medium = Some(medium);
+            self.view = crate::native::app::View::Topology;
+            self.toast(
+                format!(
+                    "Medio {} listo: {} en el lienzo para crear el cable",
+                    cable_spec(medium).label,
+                    if self.port_pick.is_some() {
+                        "selecciona el puerto destino"
+                    } else {
+                        "selecciona dos puertos"
+                    }
+                ),
+                false,
+            );
         }
     }
 
@@ -170,6 +393,7 @@ impl NativeApp {
             .resizable(true)
             .default_width(760.0)
             .default_height(600.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(
@@ -363,6 +587,7 @@ impl NativeApp {
                                 },
                                 kind: PlanWallKind::Wall,
                                 capacity: 0,
+                                ..Default::default()
                             });
                         }
                         ui.add_space(SPACE_XS);
@@ -474,9 +699,13 @@ impl NativeApp {
                     );
                     for alert in critical.iter().take(4) {
                         ui.label(
-                            egui::RichText::new(format!("• {}", alert.message))
-                                .small()
-                                .color(palette().err),
+                            egui::RichText::new(format!(
+                                "{} {}",
+                                egui_phosphor::regular::DOT,
+                                alert.message
+                            ))
+                            .small()
+                            .color(palette().err),
                         );
                     }
                     ui.checkbox(
@@ -576,6 +805,7 @@ impl NativeApp {
             .collapsible(false)
             .resizable(true)
             .default_width(620.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.strong(&form.cable_name);
@@ -983,6 +1213,7 @@ impl NativeApp {
         .collapsible(false)
         .resizable(true)
         .default_width(480.0)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .open(&mut open)
         .show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -1047,6 +1278,7 @@ impl NativeApp {
             .collapsible(false)
             .resizable(false)
             .default_width(520.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(
@@ -1127,6 +1359,7 @@ impl NativeApp {
             .collapsible(false)
             .resizable(false)
             .default_width(540.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(
@@ -1217,6 +1450,7 @@ impl NativeApp {
             .collapsible(false)
             .resizable(false)
             .default_width(540.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(

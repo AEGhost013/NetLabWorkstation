@@ -11,7 +11,8 @@
 - Módulos `bridge`, `tun`, `veth` y `8021q` (el instalador los precarga).
 - `/dev/kvm` para aceleración; si falta, QEMU usa TCG (lento).
 - Opcional: `sudo` con la regla sudoers del instalador para el uplink
-  autorizado; `iptables` para el NAT opcional.
+  autorizado; `iptables` para el NAT opcional y `dnsmasq` para el servidor DHCP
+  del uplink.
 - Opcional (plugin Wireshark): `tcpdump`, `nsenter`, `python3`, `ip` y
   `wireshark` (paquete p. ej. `wireshark-qt`). Sin Wireshark el plugin sigue
   disponible para diagnóstico y capturas `.pcap`.
@@ -91,8 +92,11 @@ muestra la ayuda y las variables; las opciones desconocidas fallan con código 2
      en `/usr/local/share/netlab-workstation/plugins` y un lanzador en el menú
      (`/usr/local/bin/netlab-workstation-launch`) que abre el frontend nativo
      (`gui`, con backend embebido) en la sesión del usuario con estado en
-     `~/.netlab-workstation`. No crea usuario `netlab`, servicio systemd ni
-     helper de uplink.
+     `~/.netlab-workstation`. No crea usuario `netlab` ni servicio systemd.
+     Si se ejecuta con `sudo` desde una cuenta normal, instala
+     `/etc/sudoers.d/netlab-workstation` autorizando solo a esa cuenta a invocar
+     `/usr/local/bin/netlab-workstation uplink-helper` sin contraseña. Así puede
+     autorizar uplinks desde la aplicación sin ejecutar el backend como root.
    - **Servicio del sistema** (opción por defecto): crea el usuario `netlab`
      (o reutiliza uno existente respetando su home), su estado
      `/home/netlab/.netlab-workstation`, el servicio
@@ -120,6 +124,15 @@ para poder reinstalar sin fallos si el servicio está en marcha y sin dejar
 archivos a medias si algo falla. Los plugins se copian de forma atómica por
 directorio.
 
+Para habilitar el uplink, instala o reinstala desde la sesión de la cuenta que
+ejecuta la aplicación con `sudo ./install.sh`. Si se inicia el instalador desde
+una sesión root que no proporciona `SUDO_USER`, no puede asociar la regla al
+usuario de escritorio y avisa que el uplink no quedará autorizado. La opción
+«solo binario» también necesita esa regla: `sudo -n` no solicita ni acepta una
+contraseña durante la autorización del uplink. Inicia la app desde el launcher
+instalado para que `sudoers` autorice la misma ruta de binario; ejecutar una
+copia de desarrollo con `cargo run` usa otra ruta y no hereda ese permiso.
+
 Si el usuario que invocó `sudo` (`SUDO_USER`) tiene una copia antigua en
 `~/.local/bin/netlab-workstation` o `~/bin/netlab-workstation`, esa ruta suele ir
 antes que `/usr/local/bin` en `PATH` y hace que `netlab-workstation` siga
@@ -142,7 +155,7 @@ En ambos modos se añade:
 
 Antes de instalar se comprueban las dependencias obligatorias (`ip`, `unshare`,
 `nsenter`, `qemu-system-x86_64`, `qemu-img`) y se avisa de user namespaces,
-`/dev/net/tun`, `/dev/kvm`, `iptables`, `modprobe` o `xorriso` si faltan.
+`/dev/net/tun`, `/dev/kvm`, `iptables`, `dnsmasq`, `modprobe` o `xorriso` si faltan.
 
 Ejemplo:
 

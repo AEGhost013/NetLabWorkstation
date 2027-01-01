@@ -1,0 +1,1 @@
+[{"header": "terminal-serial", "question": "¿Qué tan prioritaria es esta mejora en comparación con las otras dos tareas? (1 = alta, 2 = media, 3 = baja)"}]

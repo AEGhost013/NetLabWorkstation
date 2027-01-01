@@ -647,17 +647,15 @@ impl ApiClient {
         )
     }
 
-    pub fn create_uplink(
-        &self,
-        lab: &str,
-        nat: bool,
-        host_if: Option<String>,
-        l2: bool,
-    ) -> Result<Value, String> {
-        self.post_ok(
-            &format!("/api/labs/{}/uplink", enc(lab)),
-            json!({ "nat": nat, "host_if": host_if, "l2": l2 }),
-        )
+    /// Autoriza o actualiza el uplink del laboratorio (`POST /uplink`).
+    pub fn create_uplink(&self, lab: &str, req: &UplinkRequest) -> Result<Value, String> {
+        let body = serde_json::to_value(req).map_err(|e| e.to_string())?;
+        self.post_ok(&format!("/api/labs/{}/uplink", enc(lab)), body)
+    }
+
+    /// Desactiva el uplink del laboratorio (`DELETE /uplink`).
+    pub fn disable_uplink(&self, lab: &str) -> Result<Value, String> {
+        self.delete_ok(&format!("/api/labs/{}/uplink", enc(lab)))
     }
 
     pub fn add_vm(&self, lab: &str, spec: &VmSpec) -> Result<Value, String> {
@@ -710,6 +708,21 @@ impl ApiClient {
         self.post_ok(
             &format!("/api/labs/{}/vms/{}/iso", enc(lab), enc(name)),
             json!({ "iso": iso }),
+        )
+    }
+
+    /// Actualiza RAM, vCPUs y/o disco de una VM detenida (`PUT .../config`).
+    pub fn set_vm_config(
+        &self,
+        lab: &str,
+        name: &str,
+        config: &crate::protocol::VmConfigUpdate,
+    ) -> Result<Value, String> {
+        let body = serde_json::to_value(config).map_err(|e| e.to_string())?;
+        self.request(
+            "PUT",
+            &format!("/api/labs/{}/vms/{}/config", enc(lab), enc(name)),
+            Some(&body),
         )
     }
 

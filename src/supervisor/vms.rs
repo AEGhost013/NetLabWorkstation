@@ -550,6 +550,72 @@ impl Sup {
         }))
     }
 
+    /// Actualiza RAM, vCPUs y/o tamaño de disco de una VM detenida. El disco
+    /// solo puede ampliarse: se redimensiona el qcow2 con `qemu-img resize`
+    /// antes de actualizar la especificación para no dejar estado parcial.
+    pub(super) fn set_vm_config(&mut self, name: &str, config: VmConfigUpdate) -> Result<Value> {
+        if config.memory_mb.is_none() && config.cpus.is_none() && config.disk_gb.is_none() {
+            bail!("indica al menos un cambio de configuración");
+        }
+        if let Some(memory_mb) = config.memory_mb {
+            if !(128..=65536).contains(&memory_mb) {
+                bail!("memoria fuera de rango (128 MiB – 64 GiB)");
+            }
+        }
+        if let Some(cpus) = config.cpus {
+            if !(1..=64).contains(&cpus) {
+                bail!("CPUs fuera de rango (1 – 64)");
+            }
+        }
+        if let Some(disk_gb) = config.disk_gb {
+            if !(1..=512).contains(&disk_gb) {
+                bail!("disco fuera de rango (1 – 512 GiB)");
+            }
+        }
+        let rt = self
+            .vms
+            .get_mut(name)
+            .ok_or_else(|| anyhow!("la VM {name} no existe"))?;
+        if rt.is_running() {
+            bail!("detén la VM antes de cambiar su configuración");
+        }
+        let memory_mb = config.memory_mb.unwrap_or(rt.spec.memory_mb);
+        let cpus = config.cpus.unwrap_or(rt.spec.cpus);
+        let disk_gb = config.disk_gb.unwrap_or(rt.spec.disk_gb);
+        if disk_gb < rt.spec.disk_gb {
+            bail!(
+                "el disco no puede reducirse ({} GiB -> {disk_gb} GiB)",
+                rt.spec.disk_gb
+            );
+        }
+        if disk_gb > rt.spec.disk_gb {
+            if !rt.disk.is_file() {
+                bail!("falta el disco de la VM: {}", rt.disk.display());
+            }
+            let out = Command::new("qemu-img")
+                .arg("resize")
+                .arg(&rt.disk)
+                .arg(format!("{disk_gb}G"))
+                .output()
+                .context("ejecutando qemu-img resize")?;
+            if !out.status.success() {
+                bail!(
+                    "qemu-img resize falló: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+        }
+        rt.spec.memory_mb = memory_mb;
+        rt.spec.cpus = cpus;
+        rt.spec.disk_gb = disk_gb;
+        Ok(json!({
+            "name": name,
+            "memory_mb": rt.spec.memory_mb,
+            "cpus": rt.spec.cpus,
+            "disk_gb": rt.spec.disk_gb,
+        }))
+    }
+
     /* ---------------- instantáneas (QMP / qemu-img) ---------------- */
 
     pub(super) fn snapshot_vm(&mut self, name: &str, snapshot: &str) -> Result<Value> {
@@ -772,6 +838,10 @@ impl Sup {
                 rt.pid = None;
                 rt.cleanup_runtime();
             }
+        }
+        if let Some(mut child) = self.uplink_dhcp.take() {
+            let _ = child.kill();
+            let _ = child.wait();
         }
         for (_, mut rt) in self.routers.drain() {
             let _ = rt.child.kill();

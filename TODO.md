@@ -1,7 +1,65 @@
 # TODO — Seguimiento de tareas
 
+## Checklist de Verificación Final — NetLab Workstation v2.0.0
+
+- [x] Versión `2.0.0` en `Cargo.toml`/`Cargo.lock`, barra de estado solo con `v2.0.0`, y diálogo `Acerca de` con logotipo, versión, descripción y autor.
+- [x] Nomenclatura y estilo `Tema Flat` (`Oscuro (Tema Flat)`/`Claro (Tema Flat)`), sin referencias a «Office»; radios 0–2 px, jerarquía tonal, barra de menús continua y sin glifos rotos.
+- [x] Cabecera en orden menús → ribbon (contraíble) → pestañas de documento; abrir laboratorio desde Inicio cambia el ribbon a Topología; etiquetas de grupo centradas y Topología/Simulación separadas; cajón inferior redimensionable con `Id` estable y diálogos movibles.
+- [x] `Inicio`: lista completa de laboratorios con scroll y salud del entorno en dos columnas con insignias explícitas `OK`/`WARN`/`FALLO`.
+- [x] `Explorador` solo con inventario del laboratorio activo, botón «Cambiar» a Inicio y terminología adaptada al tipo de laboratorio; `Inspector` con un único botón `← Resumen del lab`, resúmenes contextuales y edición in-place de nombre, color e icono.
+- [x] `Recursos` separado de `Ajustes`; colores estándar por tipo de cable configurables y persistentes en Ajustes.
+- [x] Catálogo de cables con miniaturas, botón «Seleccionar» por tarjeta y ficha `(i)` dividida entre simulador y vida real.
+- [x] Plano 2D realista con cables en curvas Bézier cúbicas ancladas exactamente a los puertos y waypoints por doble clic, arrastre y clic derecho.
+- [x] Descripciones de hover en la barra de estado, modo «¿Qué es esto?» (`Shift+F1`) y manual integrado sobre los `.md` del repositorio.
+- [x] Verificación completa: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo check`, `cargo test`, `bash -n install.sh plugins/wireshark/run` y búsqueda de antipatrones de UI.
+
+## Terminal: pegado y tamaño dinámico
+
+- [x] Pegado fiable en consolas seriales y shells (Ctrl+V, Ctrl+Shift+V, botón y menú contextual, consumiendo el pegado pendiente aunque cambie el foco).
+- [x] Rejilla adaptativa al tamaño de la ventana/cajón con conservación de contenido y aviso de `winsize` a las PTY (lab, router y host).
+- [x] Pruebas unitarias, documentación sincronizada y verificación completa.
+
+## Corrección de autorización de uplink
+
+- [x] Corregir la regla sudoers de uplink en instalación de solo binario y mejorar el diagnóstico del error de autorización.
+- [x] Sincronizar documentación de instalación/uplink y verificar formato, lint, tests y scripts.
+
+## Edición de configuración de VM (RAM, vCPU y disco)
+
+- [x] Backend, supervisor, API, cliente, MCP y pruebas: `Request::SetVmConfig`, `PUT /api/labs/{id}/vms/{name}/config` con cambios parciales, ampliación de disco vía `qemu-img resize` solo con la VM detenida, persistencia y `netlab_set_vm_config`.
+- [x] Frontend nativo: diálogo «Configuración…» para RAM, vCPUs y disco desde Máquinas, menú contextual, Bajo el capó y la topología.
+- [x] Documentación sincronizada (`README.md`, `docs/04-api.md`, `docs/07-frontend.md`) y verificación completa.
+
+## Uplink autorizado: modos NAT/puente, subred configurable y DHCP
+
+- [x] Modelo y protocolo retrocompatibles: `UplinkMode`, prefijo `/24`–`/30`, `dhcp_server`/`dhcp_client` en `UplinkInfo`, `LogicalPort.dhcp`, `Request::ClearUplink` y `UplinkRequest` de API.
+- [x] Helper root (`src/uplink.rs`): modo `nat` (veth, subred configurable, NAT, servidor DHCP `dnsmasq`) y modo `bridge` (macvlan L2 sobre interfaz física), validaciones y limpieza de estado/recursos.
+- [x] Cliente DHCPv4 mínimo (`src/dhcp.rs` y subcomando oculto `dhcp-client`): DISCOVER/OFFER/REQUEST/ACK, aplicación de IP/ruta y renovación dentro del netns del router.
+- [x] Backend y supervisor: autorizar/reaplicar/desactivar uplink (`POST`/`DELETE /api/labs/{id}/uplink`), limpieza previa, colocación del extremo en router/bridge/VM, IP estática con prefijo o DHCP y preservación de configuración DHCP en `sync_router_node`.
+- [x] Cliente HTTP y MCP: `create_uplink`/`disable_uplink` y herramientas `netlab_create_uplink` (nuevos parámetros) y `netlab_disable_uplink`.
+- [x] Frontend nativo: diálogo de uplink con selector de modo y descripciones, prefijo, NAT, DHCP servidor/cliente, reaplicar, desactivar con confirmación, y resúmenes en vista de red e inspector.
+- [x] Documentación sincronizada (`README.md`, `AGENTS.md`, `docs/`) y pruebas unitarias/E2E de validación y parseo.
+- [x] Verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release`, `bash -n install.sh plugins/wireshark/run`).
+
+---
+
+## Laboratorio realista: UX, visor 3D y núcleo físico P0/P1
+
+- [x] A1. Barra de estado: reservar ancho fijo a la derecha, truncar la ayuda contextual con elipsis, mover zoom (`-`, porcentaje editable con presets, `+`, ajustar) a la esquina derecha y retirar zoom duplicado de ribbon/plano.
+- [x] A2. Ribbon de Topología en modo Realista como barra de herramientas unificada (`Seleccionar/Mover`, `Dibujar cable`, `Dibujar pared`, `Colocar puerta/paso`, `Dibujar bandeja`, `Dibujar interferencia EMI`, `Dibujar línea eléctrica`, catálogo y editor de plano) con herramientas activas dibujables en el lienzo y barra interna del plano simplificada.
+- [x] A3. Pestaña de documento `Presupuesto` para laboratorios realistas: desglose completo con desperdicio configurable, conectores/transceptores, equipos, edición rápida de costos/márgenes y exportación CSV/JSON; retirar la pestaña duplicada del cajón y actualizar textos del inspector.
+- [x] B1. Módulo `src/native/scene3d.rs` con matemática pura de cámara orbital, proyección/picking, geometría 3D de la escena (suelo, paredes con huecos de puertas, equipos, bandejas, EMI, líneas eléctricas y cables) y tests unitarios.
+- [x] C1. Evaluación física del enlace (`Ok`/`Degraded`/`Down`) en `src/realistic.rs` acoplada a geometría/validación y aplicación de `tc netem` con penalizaciones (retardo por longitud, pérdida/jitter por EMI, caída con errores bloqueantes), incluida `shaping_signature` completa y tests unitarios.
+- [x] C2. Observabilidad de simulación en el estado (`LabState`: enlaces y qdiscs `netem` observados), errores de `tc` no silenciados, `set_port_connector` con revalidación/reaplicación y test E2E real de `tc` en `tests/realistic.rs`.
+- [x] C3. Modelo retrocompatible de espesor/altura de pared, huella/altura y perfiles de equipo con conectores por defecto, y A* que prefiere puertas, evita EMI/línea eléctrica y suaviza codos.
+- [x] B2. Visor/editor 3D integrado en la vista realista con conmutador `2D | 3D`, cámara orbital/pan/zoom, botones `Isométrica`/`Superior`/`Frontal`/`Centrar` y picking sincronizado con el inspector.
+- [x] D. Documentación sincronizada (`AGENTS.md`, `README.md`, `docs/`) y verificación completa (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `bash -n install.sh plugins/wireshark/run`).
+
+---
+
 ## Fase 4 — Laboratorio Realista ampliado (simulación, alertas, edición y exportación)
 
+- [x] Frontend nativo: colores configurables de cables, miniaturas y selección de medio en el catálogo, flujo de agregar cable en Inspector y etiquetas de hover con estado/longitud.
 - [x] Protocolo, núcleo realista (`src/realistic.rs`) y biblioteca de recursos (`src/resources.rs`): parámetros de simulación (`tc netem`), conectores con velocidad mínima, radio de curvatura, capacidad de bandejas, línea eléctrica, cable personalizado, BOM con mano de obra/descuento/impuestos, ruta automática A*, exportación SVG y categoría `planos/`.
 - [x] Backend, supervisor y cliente (`src/supervisor/`, `src/server.rs`, `src/client.rs`): aplicación/limpieza best-effort de `tc qdisc netem`, `SetRealisticPlan` con `force`, inferencia de medio al conectar cables, endpoints `/api/resources/export-plan` e `/api/resources/import-plan` y tests E2E.
 - [x] Frontend nativo (`src/native/`): capacidad de bandejas, línea eléctrica, mano de obra/descuento/impuestos, undo/redo (`Ctrl+Z`/`Ctrl+Y`), arrastre directo de vértices, snap a rejilla, ruta automática, cable personalizado, confirmación para forzar errores y diálogo de exportar/importar plano.
@@ -154,7 +212,7 @@
 ## Sistema de temas del frontend nativo
 
 > Decisiones acordadas con el usuario:
-> - Temas integrados: `dark` (Office 2013 Dark actual), `light`, `system` (sigue al
+> - Temas integrados: `dark` (Tema Flat oscuro), `light` (Tema Flat claro), `system` (sigue al
 >   SO), `contrast` (alto contraste claro) y `contrast-dark` (alto contraste oscuro).
 > - Temas personalizados en JSON (`<home>/temas/*.json`), sin editor de paleta en UI.
 > - Personalización de tema y color de acento, persistida en `<home>/settings.json`.

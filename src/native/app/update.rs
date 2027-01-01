@@ -31,6 +31,10 @@ impl NativeApp {
         self.node_rename = None;
         self.topo_zoom = 1.0;
         self.topo_pan = egui::Vec2::ZERO;
+        self.realistic_view_3d = false;
+        self.realistic_camera = crate::native::scene3d::Camera3D::default();
+        self.realistic_camera_preset = crate::native::scene3d::CameraPreset::Isometric;
+        self.realistic_camera_key = None;
         self.drag_node = None;
         self.drag_connect = None;
         self.hood_drag = None;
@@ -174,6 +178,9 @@ impl NativeApp {
             }
             Msg::Action { label, result } => match result {
                 Ok(detail) => {
+                    if label == "Conectar cable" {
+                        self.pending_cable_medium = None;
+                    }
                     if !label.is_empty() {
                         let text = if detail.is_empty() {
                             format!("{label}: hecho")
@@ -372,6 +379,11 @@ impl NativeApp {
                 format!("Se desconectará el cable lógico «{cable}» y se borrarán sus primitivas auxiliares."),
                 false,
             ),
+            ConfirmAction::DisableUplink { .. } => (
+                "Desactivar uplink",
+                "Se retirará la configuración de red del uplink en el laboratorio y el helper root eliminará el veth o macvlan, las reglas NAT y el servidor DHCP del host. El cable del nodo Internet se conserva para poder reautorizarlo.".to_string(),
+                false,
+            ),
             ConfirmAction::RestoreSnapshot { vm, snap, .. } => (
                 "Restaurar instantánea",
                 format!("Se restaurará la instantánea «{snap}» de «{vm}». El estado actual de la VM se perderá."),
@@ -401,6 +413,11 @@ impl NativeApp {
                     )
                 }
             }
+            ConfirmAction::Exit => (
+                "Cerrar NetLab Workstation",
+                "Se cerrará la aplicación y se cerrarán las ventanas de consolas abiertas. ¿Quieres salir?".to_string(),
+                false,
+            ),
         };
         self.confirm = Some(ConfirmDialog {
             title: title.to_string(),
@@ -453,6 +470,16 @@ impl NativeApp {
                     Ok(String::new())
                 });
             }
+            ConfirmAction::DisableUplink { lab } => {
+                self.spawn_action("Desactivar uplink", move |c| {
+                    let res = c.disable_uplink(&lab)?;
+                    Ok(res
+                        .get("detail")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("uplink desactivado")
+                        .to_string())
+                });
+            }
             ConfirmAction::RestoreSnapshot { lab, vm, snap } => {
                 self.spawn_action("Restaurar instantánea", move |c| {
                     c.restore_snapshot(&lab, &vm, &snap)?;
@@ -485,6 +512,9 @@ impl NativeApp {
                     let name = path.rsplit('/').next().unwrap_or(&path).to_string();
                     Ok(name)
                 });
+            }
+            ConfirmAction::Exit => {
+                self.exit_confirmed = true;
             }
         }
     }
