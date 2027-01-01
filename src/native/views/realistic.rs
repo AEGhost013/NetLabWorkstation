@@ -109,31 +109,96 @@ fn point_polyline_distance(ptr: Pos2, points: &[Pos2]) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
-/// Segmento de una polilínea en pantalla más cercano al puntero.
+/// Punto de una curva Bézier cúbica para el parámetro `t` en `[0, 1]`.
+fn cubic_point(points: [Pos2; 4], t: f32) -> Pos2 {
+    let u = 1.0 - t;
+    let a = u * u * u;
+    let b = 3.0 * u * u * t;
+    let c = 3.0 * u * t * t;
+    let d = t * t * t;
+    Pos2::new(
+        points[0].x * a + points[1].x * b + points[2].x * c + points[3].x * d,
+        points[0].y * a + points[1].y * b + points[2].y * c + points[3].y * d,
+    )
+}
+
+/// Curva Bézier cúbica del segmento `index` de una ruta de cable.
 ///
-/// Devuelve el índice del segmento (`windows(2)`) y su distancia en píxeles.
-fn nearest_polyline_segment(ptr: Pos2, points: &[Pos2]) -> Option<(usize, f32)> {
-    points
-        .windows(2)
-        .enumerate()
-        .map(|(idx, seg)| {
-            let a = seg[0];
-            let b = seg[1];
-            let ab = b - a;
-            let len2 = ab.length_sq();
-            let dist = if len2 <= f32::EPSILON {
-                (ptr - a).length()
-            } else {
-                let t = ((ptr - a).dot(ab) / len2).clamp(0.0, 1.0);
-                (ptr - (a + ab * t)).length()
-            };
-            (idx, dist)
+/// Usa una spline de Catmull-Rom convertida a Bézier para que la ruta pase
+/// exactamente por los extremos de los puertos y por cada punto de ruta.
+fn cable_segment_curve(anchors: &[Pos2], index: usize) -> [Pos2; 4] {
+    let p1 = anchors[index];
+    let p2 = anchors[index + 1];
+    let p0 = if index == 0 { p1 } else { anchors[index - 1] };
+    let p3 = if index + 2 >= anchors.len() {
+        p2
+    } else {
+        anchors[index + 2]
+    };
+    let c1 = p1 + (p2 - p0) / 6.0;
+    let c2 = p2 - (p3 - p1) / 6.0;
+    [p1, c1, c2, p2]
+}
+
+fn cable_segment_polyline(anchors: &[Pos2], index: usize, steps: usize) -> Vec<Pos2> {
+    let curve = cable_segment_curve(anchors, index);
+    let steps = steps.max(1);
+    (0..=steps)
+        .map(|step| cubic_point(curve, step as f32 / steps as f32))
+        .collect()
+}
+
+/// Distancia mínima del puntero a la curva suavizada del cable.
+fn point_cable_distance(ptr: Pos2, anchors: &[Pos2]) -> f32 {
+    if anchors.len() < 2 {
+        return f32::INFINITY;
+    }
+    (0..anchors.len() - 1)
+        .map(|index| point_polyline_distance(ptr, &cable_segment_polyline(anchors, index, 24)))
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// Segmento de la curva del cable más cercano al puntero.
+///
+/// Devuelve el índice de segmento (que coincide con la posición de inserción
+/// en `waypoints`) y su distancia en píxeles.
+fn nearest_cable_segment(ptr: Pos2, anchors: &[Pos2]) -> Option<(usize, f32)> {
+    if anchors.len() < 2 {
+        return None;
+    }
+    (0..anchors.len() - 1)
+        .map(|index| {
+            let dist = point_polyline_distance(ptr, &cable_segment_polyline(anchors, index, 24));
+            (index, dist)
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
+fn realistic_port_screen(
+    lab: &crate::protocol::LabState,
+    positions: &HashMap<String, PlanPoint>,
+    endpoint: &crate::protocol::CableEndpoint,
+    rect: Rect,
+    pan: Vec2,
+    px_per_m: f32,
+    zoom: f32,
+) -> Option<Pos2> {
+    let node = lab.logical.nodes.iter().find(|n| n.id == endpoint.node)?;
+    let p = positions.get(&node.id)?;
+    let center = meters_to_screen(rect, pan, px_per_m, *p);
+    let node_rect = realistic_node_rect(center, zoom);
+    let ports = realistic_node_ports(node, node_rect, zoom);
+    if endpoint.port.is_empty() {
+        return Some(Pos2::new(node_rect.center().x, node_rect.max.y));
+    }
+    ports
+        .into_iter()
+        .find(|(id, _)| id == &endpoint.port)
+        .map(|(_, pos)| pos)
+}
+
 /// Índice (en `install.waypoints`) del primer vértice intermedio de la
-/// polilínea en pantalla que esté dentro de `radius` del puntero.
+/// ruta en pantalla que esté dentro de `radius` del puntero.
 fn hit_waypoint_index(points: &[Pos2], ptr: Pos2, radius: f32) -> Option<usize> {
     if points.len() < 3 {
         return None;
@@ -167,7 +232,7 @@ fn hit_cable_waypoint(
     })
 }
 
-/// Inserta un punto de ruta en el segmento indicado de la polilínea del cable.
+/// Inserta un punto de ruta en el segmento indicado de la curva del cable.
 ///
 /// El índice de segmento coincide con la posición de inserción dentro de
 /// `waypoints` (el extremo A y el extremo B no son puntos de ruta). Devuelve
@@ -519,10 +584,24 @@ impl NativeApp {
                     pts.push(b);
                     Some(pts)
                 })?;
-                let screen = route
+                let mut screen: Vec<Pos2> = route
                     .iter()
                     .map(|p| meters_to_screen(rect, pan, px_per_m, *p))
                     .collect();
+                if let Some(port) =
+                    realistic_port_screen(lab, &positions, &cable.a, rect, pan, px_per_m, zoom)
+                {
+                    if let Some(first) = screen.first_mut() {
+                        *first = port;
+                    }
+                }
+                if let Some(port) =
+                    realistic_port_screen(lab, &positions, &cable.b, rect, pan, px_per_m, zoom)
+                {
+                    if let Some(last) = screen.last_mut() {
+                        *last = port;
+                    }
+                }
                 Some((cable.id.clone(), route, screen))
             })
             .collect();
@@ -669,7 +748,7 @@ impl NativeApp {
                     .iter()
                     .filter(|(_, _, screen)| screen.len() >= 2)
                     .filter_map(|(id, _, screen)| {
-                        let (seg, dist) = nearest_polyline_segment(ptr, screen)?;
+                        let (seg, dist) = nearest_cable_segment(ptr, screen)?;
                         (dist <= 8.0).then_some((id.clone(), seg, dist))
                     })
                     .min_by(|a, b| a.2.total_cmp(&b.2));
@@ -789,7 +868,7 @@ impl NativeApp {
                 } else if active_tool == RealisticTool::Select {
                     let mut hit_cable = None;
                     for (id, _, screen) in &cable_routes {
-                        if screen.len() >= 2 && point_polyline_distance(ptr, screen) <= 9.0 {
+                        if screen.len() >= 2 && point_cable_distance(ptr, screen) <= 9.0 {
                             hit_cable = Some(id.clone());
                             break;
                         }
@@ -1097,12 +1176,19 @@ impl NativeApp {
                 Color32::from_rgba_unmultiplied(r, g, b, 112)
             };
             let stroke = Stroke::new(if selected { 3.5 } else { 2.2 }, color);
-            if active {
-                for seg in screen.windows(2) {
-                    painter.line_segment([seg[0], seg[1]], stroke);
+            for index in 0..screen.len().saturating_sub(1) {
+                let curve = cable_segment_curve(screen, index);
+                if active {
+                    painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                        curve,
+                        false,
+                        Color32::TRANSPARENT,
+                        stroke,
+                    ));
+                } else {
+                    let points = cable_segment_polyline(screen, index, 16);
+                    draw_dashed_polyline(&painter, &points, stroke, 7.0, 5.0);
                 }
-            } else {
-                crate::native::topology::draw_dashed_polyline(&painter, screen, stroke, 7.0, 5.0);
             }
             for (idx, p) in screen.iter().enumerate() {
                 if idx == 0 || idx + 1 == screen.len() {
@@ -1112,7 +1198,7 @@ impl NativeApp {
                 }
             }
             if cable_hover.is_none()
-                && pointer.is_some_and(|ptr| point_polyline_distance(ptr, screen) <= 8.0)
+                && pointer.is_some_and(|ptr| point_cable_distance(ptr, screen) <= 8.0)
             {
                 cable_hover = Some(cable_hover_label_with_length(lab, cable, Some(length)));
             }
@@ -2304,19 +2390,46 @@ mod tests {
     }
 
     #[test]
-    fn segmento_mas_cercano_de_polilinea_en_pantalla() {
+    fn segmento_mas_cercano_de_curva_bezier_en_pantalla() {
         let screen = [
             Pos2::new(0.0, 0.0),
             Pos2::new(100.0, 0.0),
             Pos2::new(100.0, 100.0),
         ];
-        let (seg, dist) = nearest_polyline_segment(Pos2::new(40.0, 5.0), &screen).unwrap();
+        let curve = cable_segment_curve(&screen, 0);
+        assert_eq!(curve[0], screen[0]);
+        assert_eq!(curve[3], screen[1]);
+        // Puntos medios exactos de las curvas de ambos segmentos.
+        let (seg, dist) = nearest_cable_segment(Pos2::new(50.0, -6.25), &screen).unwrap();
         assert_eq!(seg, 0);
-        assert!((dist - 5.0).abs() < 1e-3);
-        let (seg, dist) = nearest_polyline_segment(Pos2::new(105.0, 70.0), &screen).unwrap();
+        assert!(dist < 0.1);
+        let (seg, dist) = nearest_cable_segment(Pos2::new(106.25, 50.0), &screen).unwrap();
         assert_eq!(seg, 1);
-        assert!((dist - 5.0).abs() < 1e-3);
-        assert!(nearest_polyline_segment(Pos2::new(0.0, 0.0), &[]).is_none());
+        assert!(dist < 0.1);
+        let straight = [Pos2::new(0.0, 0.0), Pos2::new(100.0, 0.0)];
+        let (seg, dist) = nearest_cable_segment(Pos2::new(40.0, 5.0), &straight).unwrap();
+        assert_eq!(seg, 0);
+        assert!((dist - 5.0).abs() < 0.1);
+        assert!(nearest_cable_segment(Pos2::new(0.0, 0.0), &[]).is_none());
+        assert_eq!(point_cable_distance(screen[0], &screen).round(), 0.0);
+    }
+
+    #[test]
+    fn la_curva_pasa_por_los_extremos_y_por_cada_waypoint() {
+        let anchors = [
+            Pos2::new(10.0, 20.0),
+            Pos2::new(60.0, 90.0),
+            Pos2::new(140.0, 30.0),
+        ];
+        for index in 0..anchors.len() - 1 {
+            let curve = cable_segment_curve(&anchors, index);
+            assert_eq!(curve[0], anchors[index]);
+            assert_eq!(curve[3], anchors[index + 1]);
+        }
+        let first = cable_segment_polyline(&anchors, 0, 8);
+        assert!(first.iter().any(|p| (*p - anchors[0]).length() < 1e-3));
+        let second = cable_segment_polyline(&anchors, 1, 8);
+        assert!(second.iter().any(|p| (*p - anchors[2]).length() < 1e-3));
     }
 
     #[test]

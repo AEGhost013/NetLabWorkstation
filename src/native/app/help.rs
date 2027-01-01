@@ -231,7 +231,7 @@ pub(in crate::native) fn detail_for(title: &str, short: &str) -> String {
             "Muestra el listado completo de atajos globales: documentos, paneles, zoom, ejecución de VMs y edición."
         }
         "Acerca de NetLab Workstation" => {
-            "Muestra la versión, el motor de interfaz y el propósito de NetLab Workstation."
+            "Muestra la versión, el autor y el propósito de NetLab Workstation."
         }
         _ => "",
     };

@@ -36,32 +36,13 @@ impl NativeApp {
                             &back,
                             "Resumen del laboratorio",
                             back_short,
-                            "Limpia la selección de nodo o cable y muestra las métricas y el inventario del laboratorio.",
+                            "Limpia la selección de nodo o cable, cancela el cableado en curso y muestra las métricas y el inventario del laboratorio.",
                         ) {
                             self.selected_node = None;
                             self.selected_cable = None;
                             self.hood_selected = None;
+                            self.port_pick = None;
                         }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let clear = ui.button(format!(
-                                "{} Deseleccionar",
-                                egui_phosphor::regular::X
-                            ));
-                            let clear_short = "Quitar la selección actual del inspector";
-                            help::note(ui, &clear, clear_short);
-                            if help::clicked(
-                                ui,
-                                &clear,
-                                "Deseleccionar",
-                                clear_short,
-                                "Cierra el detalle del nodo o cable seleccionado y también cancela cualquier cableado en curso.",
-                            ) {
-                                self.selected_node = None;
-                                self.selected_cable = None;
-                                self.hood_selected = None;
-                                self.port_pick = None;
-                            }
-                        });
                     });
                     ui.separator();
                 }

@@ -1,4 +1,4 @@
-//! Barra de título azul y menús «Archivo» / «Ayuda» de la cabecera Office 2013.
+//! Barra de título azul y menús «Archivo» / «Ayuda» de la cabecera Flat.
 
 use super::*;
 use crate::native::window_layout::{LayoutTemplate, WindowKind, WindowMode};
@@ -107,9 +107,7 @@ impl NativeApp {
                 .size(13.0)
                 .color(palette().header_text),
         )
-        .fill(palette().header_dark)
-        .stroke(egui::Stroke::NONE)
-        .corner_radius(egui::CornerRadius::same(RADIUS_SM));
+        .frame(false);
         let (menu_response, _) =
             MenuButton::from_button(button).ui(ui, |ui| self.file_menu_items(ui));
         help::note(
@@ -127,9 +125,7 @@ impl NativeApp {
                 .size(13.0)
                 .color(palette().header_text),
         )
-        .fill(palette().header_dark)
-        .stroke(egui::Stroke::NONE)
-        .corner_radius(egui::CornerRadius::same(RADIUS_SM));
+        .frame(false);
         let (menu_response, _) =
             MenuButton::from_button(button).ui(ui, |ui| self.view_menu_items(ui));
         help::note(
@@ -179,9 +175,7 @@ impl NativeApp {
                 .size(13.0)
                 .color(palette().header_text),
         )
-        .fill(palette().header_dark)
-        .stroke(egui::Stroke::NONE)
-        .corner_radius(egui::CornerRadius::same(RADIUS_SM));
+        .frame(false);
         let ctx = ui.ctx().clone();
         let lab_open = self.current_lab.is_some();
         let vms: Vec<(String, bool, bool)> = self
@@ -513,7 +507,7 @@ impl NativeApp {
             ),
             (
                 "Acerca de NetLab Workstation",
-                "Muestra la versión, el motor egui y el propósito de la aplicación",
+                "Muestra la versión, el autor y el propósito de la aplicación",
             ),
         ];
         for (label, short) in entries {

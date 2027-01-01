@@ -356,19 +356,25 @@ impl NativeApp {
 
         if let Some(preflight) = &self.preflight {
             ui.add_space(SPACE_SM);
-            let col_width = ((column_width - SPACE_SM * 3.0) / 2.0).max(120.0);
+            // Dos columnas con margen interno de 6 px por tarjeta y separación
+            // SPACE_SM: el ancho debe caber exactamente sin recortar la derecha.
+            let col_width = ((column_width - SPACE_SM - 24.0) / 2.0).max(120.0);
             egui::Grid::new("welcome-health-grid")
                 .num_columns(2)
                 .spacing(egui::vec2(SPACE_SM, SPACE_SM))
                 .show(ui, |ui| {
                     for (index, check) in preflight.checks.iter().enumerate() {
                         ui.push_id(("welcome-health", index), |ui| {
-                            let (icon, color) = if check.ok {
-                                (egui_phosphor::regular::CHECK_CIRCLE, palette().running)
+                            let (icon, badge, color) = if check.ok {
+                                (
+                                    egui_phosphor::regular::CHECK_CIRCLE,
+                                    "OK",
+                                    palette().running,
+                                )
                             } else if check.required {
-                                (egui_phosphor::regular::X_CIRCLE, palette().err)
+                                (egui_phosphor::regular::X_CIRCLE, "FALLO", palette().err)
                             } else {
-                                (egui_phosphor::regular::WARNING, palette().warn)
+                                (egui_phosphor::regular::WARNING, "WARN", palette().warn)
                             };
                             egui::Frame::new()
                                 .fill(palette().panel_fill)
@@ -379,8 +385,21 @@ impl NativeApp {
                                     ui.set_width(col_width);
                                     ui.horizontal(|ui| {
                                         ui.label(egui::RichText::new(icon).color(color));
+                                        ui.label(
+                                            egui::RichText::new(badge)
+                                                .strong()
+                                                .small()
+                                                .color(color),
+                                        );
                                         ui.vertical(|ui| {
-                                            ui.strong(egui::RichText::new(&check.name).small());
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&check.name)
+                                                        .strong()
+                                                        .small(),
+                                                )
+                                                .truncate(),
+                                            );
                                             ui.label(
                                                 egui::RichText::new(&check.detail)
                                                     .small()

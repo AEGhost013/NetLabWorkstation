@@ -192,8 +192,8 @@ herramientas del plano realista, `Supr` eliminar con confirmación, `F2` renombr
 y `Esc` cancelar/deseleccionar) se documentan en Ayuda → Atajos de teclado y en
 [`docs/07-frontend.md`](docs/07-frontend.md).
 
-El cliente nativo incluye un **sistema de temas**: `dark` (Office 2013 Dark por
-defecto), `light`, `system` (sigue al SO), `contrast`, `contrast-dark` y temas
+El cliente nativo incluye un **sistema de temas**: `dark` (Tema Flat oscuro por
+defecto), `light` (Tema Flat claro), `system` (sigue al SO), `contrast`, `contrast-dark` y temas
 personalizados en `<home>/temas/*.json`; el color de acento se puede cambiar o
 restablecer al del tema. La apariencia se elige en **Ajustes → Apariencia**, en el
 menú **Ver → Tema**, en el selector rápido de la barra de estado o con
@@ -249,8 +249,10 @@ El detalle de vistas y estructura interna del frontend nativo está en
   `Dibujar cable`, `Dibujar pared`, `Colocar puerta/paso`, `Dibujar bandeja`,
   `Dibujar interferencia EMI`, `Dibujar línea eléctrica`, catálogo y editor de plano)
   con atajos `V`, `C`, `W`, `D`, `B`, `E`, `L`; arrastra en el lienzo para dibujar el
-  elemento activo. Haz doble clic sobre un cable (máx. 8 px) para insertar un waypoint
-  con snap, arrastra sus vértices y elimínalos con clic derecho. *Editar plano…* ajusta
+  elemento activo. Los cables se dibujan con curvas Bézier cúbicas (`CubicBezierShape`)
+  ancladas exactamente a los puertos y pasan por cada waypoint. Haz doble clic sobre un
+  cable (máx. 8 px) para insertar un waypoint con snap, arrastra sus vértices y
+  elimínalos con clic derecho. *Editar plano…* ajusta
   escala, sala, elementos constructivos, zonas EMI, costes de equipos, desperdicio,
   margen, mano de obra, descuento e impuestos, con deshacer/rehacer (`Ctrl+Z`/`Ctrl+Y`)
   y confirmación para forzar errores. El conmutador **2D | 3D** abre el visor 3D
@@ -258,7 +260,7 @@ El detalle de vistas y estructura interna del frontend nativo está en
   comparte zoom con el 2D y los botones **Isométrica**/**Superior**/**Frontal**/**Centrar**
   recolocan la cámara; el clic selecciona equipos o cables y sincroniza el inspector.
 - **Evaluación física, validación y simulación real**: la longitud real suma los tramos
-  de la polilínea entre equipos más la holgura (`slack_m`). El plano avisa de distancia
+  de la ruta entre equipos y sus waypoints más la holgura (`slack_m`). El plano avisa de distancia
   máxima, cruce de pared/tabique, radio de curvatura, capacidad de bandeja, proximidad a
   EMI o línea eléctrica en medios no inmunes y conector incompatible o lento. Cada
   enlace se evalúa como `Correcto`, `Degradado` o `Caído`: los errores bloqueantes lo

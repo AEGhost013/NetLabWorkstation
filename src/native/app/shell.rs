@@ -268,8 +268,8 @@ impl NativeApp {
     pub(super) fn show_shell(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.handle_shortcuts(ctx);
 
-        // Cabecera azul tipo Office 2013: barra de título + pestañas del ribbon.
-        egui::Panel::top("office-header")
+        // Cabecera azul del Tema Flat: barra de título + pestañas del ribbon.
+        egui::Panel::top("app-header")
             .frame(
                 egui::Frame::new()
                     .fill(palette().header_fill)
@@ -737,14 +737,81 @@ impl NativeApp {
                 .resizable(false)
                 .open(&mut self.show_about)
                 .show(ctx, |ui| {
-                    ui.heading("NetLab Workstation");
-                    ui.label(format!(
-                        "v{} · interfaz nativa egui",
-                        env!("CARGO_PKG_VERSION")
-                    ));
-                    ui.label("Laboratorios de red aislados con namespaces y QEMU/KVM.");
+                    ui.horizontal(|ui| {
+                        paint_app_logo(ui, 64.0);
+                        ui.add_space(SPACE_MD);
+                        ui.vertical(|ui| {
+                            ui.heading("NetLab Workstation");
+                            ui.label(
+                                egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                    .strong(),
+                            );
+                            ui.label("Laboratorios de red aislados con namespaces y QEMU/KVM.");
+                            ui.add_space(SPACE_XS);
+                            ui.label(
+                                egui::RichText::new("Creado por andyequinteroo@gmail.com")
+                                    .small()
+                                    .color(palette().muted),
+                            );
+                        });
+                    });
                 });
         }
+    }
+}
+
+/// Dibuja el logotipo vectorial de la aplicación (red de nodos sobre fondo
+/// oscuro) con el tamaño indicado, sin depender de recursos externos.
+fn paint_app_logo(ui: &mut egui::Ui, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let radius = egui::CornerRadius::same(RADIUS_SM);
+    painter.rect_filled(rect, radius, egui::Color32::from_rgb(0x16, 0x36, 0x5c));
+    painter.rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(1.5, egui::Color32::from_rgb(0x7d, 0xd3, 0xfc)),
+        egui::StrokeKind::Inside,
+    );
+    let p = |x: f32, y: f32| egui::pos2(rect.min.x + x * size, rect.min.y + y * size);
+    let grid = egui::Stroke::new(
+        1.0,
+        egui::Color32::from_rgba_unmultiplied(0x7d, 0xd3, 0xfc, 42),
+    );
+    for y in [0.31, 0.5, 0.69] {
+        painter.line_segment([p(0.2, y), p(0.8, y)], grid);
+    }
+    let link = egui::Stroke::new(1.8, egui::Color32::from_rgb(0x94, 0xa3, 0xb8));
+    for (a, b) in [
+        ((0.33, 0.31), (0.67, 0.5)),
+        ((0.67, 0.5), (0.38, 0.69)),
+        ((0.33, 0.31), (0.38, 0.69)),
+    ] {
+        painter.line_segment([p(a.0, a.1), p(b.0, b.1)], link);
+    }
+    painter.line_segment(
+        [p(0.67, 0.5), p(0.78, 0.31)],
+        egui::Stroke::new(1.8, egui::Color32::from_rgb(0x38, 0xbd, 0xf8)),
+    );
+    for (pos, radius_p, fill) in [
+        (
+            (0.33, 0.31),
+            0.07,
+            egui::Color32::from_rgb(0x0e, 0xa5, 0xe9),
+        ),
+        ((0.67, 0.5), 0.07, egui::Color32::from_rgb(0x81, 0x8c, 0xf8)),
+        (
+            (0.38, 0.69),
+            0.07,
+            egui::Color32::from_rgb(0x10, 0xb9, 0x81),
+        ),
+        (
+            (0.78, 0.31),
+            0.045,
+            egui::Color32::from_rgb(0x6e, 0xe7, 0xb7),
+        ),
+    ] {
+        painter.circle_filled(p(pos.0, pos.1), radius_p * size, fill);
     }
 }
 

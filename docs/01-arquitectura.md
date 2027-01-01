@@ -55,7 +55,7 @@ Backend Axum (usuario sin privilegios de red en el host)
 | `settings.rs` | Ajustes persistentes (`settings.json`): `iso_dir`, `recent_isos`, `theme` y `accent`, con validadores de tema y acento |
 | `pty.rs` | PTY para shell del laboratorio y del host |
 | `protocol.rs` | Tipos compartidos backend ↔ supervisor ↔ UI |
-| `native/` | **Frontend único** (egui/eframe): `api.rs` reexporta `client`, `app/` (estado, tema, shell modular Office 2013, barra de título/menús, ribbon, bienvenida, explorador, inspector, cajón inferior, barra de estado, tareas, actualización, ayuda contextual (`help.rs`), manual integrado (`manual.rs`), terminología/capacidades por tipo de laboratorio y selectores nativos de archivos en `files.rs`), `views/`, `dialogs/`, `topology.rs` (lienzo lógico), `scene3d.rs` (visor 3D del plano realista), `terminal.rs`, `term_emu.rs`, `vnc.rs`, `window_layout.rs` (plantillas y persistencia de ventanas), `windows.rs` (consolas serial/VNC en ventanas flotantes integradas o nativas del SO), `boot.rs` (arranque en segundo plano y eventos de la pantalla de carga) y `mod.rs` (ventana nativa y coordinación del arranque) |
+| `native/` | **Frontend único** (egui/eframe): `api.rs` reexporta `client`, `app/` (estado, tema, shell modular del Tema Flat, barra de título/menús, ribbon, bienvenida, explorador, inspector, cajón inferior, barra de estado, tareas, actualización, ayuda contextual (`help.rs`), manual integrado (`manual.rs`), terminología/capacidades por tipo de laboratorio y selectores nativos de archivos en `files.rs`), `views/`, `dialogs/`, `topology.rs` (lienzo lógico), `scene3d.rs` (visor 3D del plano realista), `terminal.rs`, `term_emu.rs`, `vnc.rs`, `window_layout.rs` (plantillas y persistencia de ventanas), `windows.rs` (consolas serial/VNC en ventanas flotantes integradas o nativas del SO), `boot.rs` (arranque en segundo plano y eventos de la pantalla de carga) y `mod.rs` (ventana nativa y coordinación del arranque) |
 
 ### Frontend nativo (`src/native/`)
 
@@ -70,7 +70,7 @@ backend Axum con `server::run_until` o conectarse a un `serve` existente
 (`--connect-only`). Incluye vista «Bajo el capó» con layout `hood` en servidor,
 VNC nativo por RFB sobre el WebSocket de QEMU, subida en streaming de ISOs/discos
 y emulador de terminal VT/ANSI mínimo. La shell sigue el modelo de
-navegación por pestañas de Office 2013: cabecera azul con acciones rápidas y
+navegación por pestañas del Tema Flat: cabecera azul con acciones rápidas y
 pestañas de ribbon (Archivo, Inicio, Topología, Simulación, Diagnóstico, Vista),
 cuerpo contextual con grupos e iconos, y pestañas de documento para topología,
 máquinas, red y recursos. En **Recursos**, la shell oculta los paneles laterales

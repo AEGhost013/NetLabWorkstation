@@ -1,4 +1,4 @@
-//! Pestañas del ribbon, cuerpo contextual y pestañas de documento Office 2013.
+//! Pestañas del ribbon, cuerpo contextual y pestañas de documento del Tema Flat.
 
 use super::*;
 use crate::native::window_layout::{LayoutTemplate, WindowKind, WindowMode};
@@ -322,7 +322,6 @@ impl NativeApp {
                     .id_salt("resources-ribbon-breadcrumb")
                     .auto_shrink([false, true])
                     .max_width(320.0)
-                    .max_height(28.0)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;

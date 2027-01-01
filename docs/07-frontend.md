@@ -93,8 +93,12 @@ netlab-workstation gui --connect-only --port 8787
     (que sustituyen a las del laboratorio) y pestañas de documento (las vistas
     temporales Ajustes/Plugins muestran solo su pestaña y «Volver al espacio de trabajo»).
   - `welcome.rs`, `explorer.rs`, `inspector.rs`, `bottom_drawer.rs` y `status_bar.rs`:
-    módulos de presentación de cada zona de la shell; Inicio consume la lista real y el
-    preflight, y el Workspace solo inventaría el laboratorio seleccionado. Las tarjetas
+    módulos de presentación de cada zona de la shell; Inicio consume la lista real de
+    laboratorios con desplazamiento vertical y muestra la salud del entorno en una
+    grilla de dos columnas con insignias explícitas `OK`/`WARN`/`FALLO`, y el Workspace
+    solo inventaría el laboratorio seleccionado. El explorador incluye el botón
+    «Cambiar» para volver a Inicio y el inspector ofrece un único botón
+    «← Resumen del lab» cuando hay nodo o cable seleccionado. Las tarjetas
     de Inicio y la barra de estado muestran una insignia con el tipo del laboratorio y
     adaptan el inventario y los títulos («Equipos»/«Puertos»/«Enlaces» en alto nivel;
     «Recursos Linux»/«Interfaces»/«Veth y enlaces» y VMs QEMU, bridges, netns en bajo
@@ -130,7 +134,9 @@ netlab-workstation gui --connect-only --port 8787
   el icono y el color elegidos. La terminología del lienzo, leyenda, menús y vacíos se
   adapta al tipo de laboratorio; en alto nivel «Bajo el capó» queda como inspección
   técnica secundaria en Diagnóstico y el cajón. En un laboratorio realista,
-  `view_topology` delega en `views/realistic.rs`: plano 2D editable y visor 3D
+  `view_topology` delega en `views/realistic.rs`: plano 2D editable (cables con curvas
+  Bézier cúbicas ancladas a los puertos exactos y puntos de ruta arrastrables, con doble
+  clic para insertar y clic derecho para eliminar) y visor 3D
   conmutable (`2D | 3D`) con cámara orbital (arrastre derecho), paneo (botón
   central o `Mayús`+derecho), zoom de rueda compartido con el 2D, botones
   **Isométrica**/**Superior**/**Frontal**/**Centrar** y picking de equipos/cables
@@ -204,7 +210,9 @@ netlab-workstation gui --connect-only --port 8787
   del backend de ventana se traducen a Ctrl+C/Ctrl+X, Ctrl+V pega y AltGr escribe
   caracteres. El pegado funciona con Ctrl+V, Ctrl+Shift+V, el botón «Pegar» y el
   menú contextual (la petición de pegado pendiente se consume aunque el foco de
-  teclado llegue en el frame siguiente). La rejilla se adapta al ancho y alto de
+  teclado llegue en el frame siguiente); `eframe` se compila con la feature
+  `clipboard` para leer y escribir el portapapeles del sistema (X11/Wayland).
+  La rejilla se adapta al ancho y alto de
   la ventana o del cajón: recalcula columnas y filas, conserva el contenido al
   cambiar de tamaño y avisa al PTY del shell (lab, router y host) para aplicar el
   nuevo `winsize`. La sesión toma el foco al abrirse y al pulsar un botón rápido
@@ -262,7 +270,7 @@ netlab-workstation gui --connect-only --port 8787
 
 #### Temas y apariencia
 
-- Temas integrados: **Oscuro (Office 2013)** por defecto, **Claro (Office 2013)**,
+- Temas integrados: **Oscuro (Tema Flat)** por defecto, **Claro (Tema Flat)**,
   **Sistema** (alterna claro/oscuro siguiendo `egui::Context::system_theme()`),
   **Alto contraste** y **Alto contraste oscuro**.
 - Toda la interfaz nativa (shell, vistas, diálogos, lienzos, consola y barra de estado)
@@ -286,6 +294,11 @@ netlab-workstation gui --connect-only --port 8787
   `dark` o `base` (`dark`/`light`/`contrast`/`contrast-dark`) y `colors` con overrides
   de la paleta. Los archivos inválidos o con `id` duplicado no rompen la UI y se
   listan como avisos en Ajustes.
+- **Estilo Flat y «Acerca de»**: radios de esquina de 0–2 px, jerarquía tonal plana
+  por zonas, barra de menús continua sin bordes de botón y diálogos movibles
+  (`movable(true)`/`collapsible(false)`). La barra de estado muestra solo la versión
+  (`v2.0.0`) y el diálogo **Ayuda → Acerca de** incluye el logotipo vectorial, la versión,
+  una descripción breve y el autor (`andyequinteroo@gmail.com`).
 
 #### Explorador de recursos (`views/resources.rs` y `dialogs/resources.rs`)
 

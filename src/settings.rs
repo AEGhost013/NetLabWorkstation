@@ -15,7 +15,7 @@ const MAX_RECENT: usize = 8;
 /// Identificadores de los temas integrados en el frontend nativo.
 pub const BUILTIN_THEMES: &[&str] = &["dark", "light", "system", "contrast", "contrast-dark"];
 
-/// Tema integrado por defecto (Office 2013 Dark).
+/// Tema integrado por defecto (Tema Flat oscuro).
 pub const DEFAULT_THEME: &str = "dark";
 
 /// Acento vacío = usar el color de acento propio del tema seleccionado.

@@ -60,7 +60,7 @@ Estructura del frontend nativo (`src/native/`):
   `manual.rs` (manual integrado y renderizador Markdown ligero),
   `files.rs` (botones «Examinar…» con ventanas nativas `rfd`),
   `theme.rs` (paleta, tokens de espaciado,
-  estilos, botones Office 2013 y filas de menú contextual), `ui.rs` (bucle eframe y toasts) y
+  estilos, botones Flat y filas de menú contextual), `ui.rs` (bucle eframe y toasts) y
   `shell.rs` (composición de la cabecera azul, paneles y mapa `SHORTCUTS` de atajos y su ayuda). La presentación se divide en
   `menu_bar.rs` (barra de título y menús Archivo/Ventanas/Ayuda), `ribbon.rs` (pestañas del
   ribbon, cuerpo de grupos y pestañas de documento), `welcome.rs`, `explorer.rs`,
@@ -274,7 +274,7 @@ Notas:
 
 ## Reglas de UI/UX y Verificación Automática (eframe/egui)
 
-1. **Estilo Flat Design (Office 2013):**
+1. **Estilo Flat Design (Tema Flat):**
    - Mantener `CornerRadius` en `0.0`–`2.0` (evitar cápsulas o bordes muy redondeados).
    - Usar jerarquía tonal plana por zonas (`Menu/Ribbon Tabs`, `Ribbon Body`, `SidePanels`, `CentralPanel`, `StatusBar` con color de acento).
    - Prohibido usar caracteres Unicode sin soporte de fuente (evitar glifos `▯`); usar siempre `egui_phosphor::regular::*` o dibujo vectorial con `Painter`.

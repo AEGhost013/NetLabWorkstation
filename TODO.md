@@ -1,5 +1,18 @@
 # TODO — Seguimiento de tareas
 
+## Checklist de Verificación Final — NetLab Workstation v2.0.0
+
+- [x] Versión `2.0.0` en `Cargo.toml`/`Cargo.lock`, barra de estado solo con `v2.0.0`, y diálogo `Acerca de` con logotipo, versión, descripción y autor.
+- [x] Nomenclatura y estilo `Tema Flat` (`Oscuro (Tema Flat)`/`Claro (Tema Flat)`), sin referencias a «Office»; radios 0–2 px, jerarquía tonal, barra de menús continua y sin glifos rotos.
+- [x] Cabecera en orden menús → ribbon (contraíble) → pestañas de documento; abrir laboratorio desde Inicio cambia el ribbon a Topología; etiquetas de grupo centradas y Topología/Simulación separadas; cajón inferior redimensionable con `Id` estable y diálogos movibles.
+- [x] `Inicio`: lista completa de laboratorios con scroll y salud del entorno en dos columnas con insignias explícitas `OK`/`WARN`/`FALLO`.
+- [x] `Explorador` solo con inventario del laboratorio activo, botón «Cambiar» a Inicio y terminología adaptada al tipo de laboratorio; `Inspector` con un único botón `← Resumen del lab`, resúmenes contextuales y edición in-place de nombre, color e icono.
+- [x] `Recursos` separado de `Ajustes`; colores estándar por tipo de cable configurables y persistentes en Ajustes.
+- [x] Catálogo de cables con miniaturas, botón «Seleccionar» por tarjeta y ficha `(i)` dividida entre simulador y vida real.
+- [x] Plano 2D realista con cables en curvas Bézier cúbicas ancladas exactamente a los puertos y waypoints por doble clic, arrastre y clic derecho.
+- [x] Descripciones de hover en la barra de estado, modo «¿Qué es esto?» (`Shift+F1`) y manual integrado sobre los `.md` del repositorio.
+- [x] Verificación completa: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo check`, `cargo test`, `bash -n install.sh plugins/wireshark/run` y búsqueda de antipatrones de UI.
+
 ## Terminal: pegado y tamaño dinámico
 
 - [x] Pegado fiable en consolas seriales y shells (Ctrl+V, Ctrl+Shift+V, botón y menú contextual, consumiendo el pegado pendiente aunque cambie el foco).
@@ -199,7 +212,7 @@
 ## Sistema de temas del frontend nativo
 
 > Decisiones acordadas con el usuario:
-> - Temas integrados: `dark` (Office 2013 Dark actual), `light`, `system` (sigue al
+> - Temas integrados: `dark` (Tema Flat oscuro), `light` (Tema Flat claro), `system` (sigue al
 >   SO), `contrast` (alto contraste claro) y `contrast-dark` (alto contraste oscuro).
 > - Temas personalizados en JSON (`<home>/temas/*.json`), sin editor de paleta en UI.
 > - Personalización de tema y color de acento, persistida en `<home>/settings.json`.
